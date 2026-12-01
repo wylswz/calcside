@@ -20,6 +20,6 @@ application MCP path.
 
 Workspace `/mcp` also exposes `application`, `read_application_section`,
 `read_application_section`, `write_section`, `delete_section`,
-`update_settings`, `test`, application test-case tools, `check_release` and
+`update_settings`, `test`, `check_release` and
 `invoke`, all keyed by `application_id`. This lets an App development key complete the draft loop on
 one MCP connection. `/mcp/applications/{id}` remains for resource keys.

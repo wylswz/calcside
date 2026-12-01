@@ -114,7 +114,7 @@ func TestApplicationMCPAuthorization(t *testing.T) {
 			t.Fatalf("invoke-only key missing %s: %v", want, invokeTools)
 		}
 	}
-	for _, gone := range []string{"write_section", "delete_section", "update_settings", "test", "run_test_cases", "check_release"} {
+	for _, gone := range []string{"write_section", "delete_section", "update_settings", "test", "list_test_cases", "save_test_case", "delete_test_case", "run_test_cases", "check_release"} {
 		if slices.Contains(invokeTools, gone) {
 			t.Fatalf("invoke-only key exposed %s: %v", gone, invokeTools)
 		}
@@ -196,32 +196,6 @@ func TestApplicationMCPDevelop(t *testing.T) {
 		t.Fatalf("debug entry: %s", out)
 	}
 
-	if out, isErr := call(t, cs, "save_test_case", map[string]any{"name": "four", "input": map[string]any{"n": 4}, "expected_output": map[string]any{"total": 12}}); isErr {
-		t.Fatalf("save case: %s", out)
-	}
-	out, isErr := call(t, cs, "run_test_cases", map[string]any{})
-	if isErr || !strings.Contains(out, "1/1 passed") {
-		t.Fatalf("suite: %s", out)
-	}
-	out, _ = call(t, cs, "list_test_cases", map[string]any{})
-	var listed struct {
-		Cases []struct {
-			ID string `json:"id"`
-		} `json:"test_cases"`
-		Latest *struct {
-			Status string `json:"status"`
-		} `json:"latest_run"`
-	}
-	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Cases) != 1 || listed.Latest == nil {
-		t.Fatalf("list: %s", out)
-	}
-
-	out, _ = call(t, cs, "check_release", map[string]any{})
-	var rc application.ReleaseCheckResult
-	if err := json.Unmarshal([]byte(out), &rc); err != nil || rc.Candidate == "" || rc.TestCaseCount != 1 {
-		t.Fatalf("check_release: %s", out)
-	}
-
 	if out, isErr := call(t, cs, "update_settings", map[string]any{"name": "pricing v2", "input_schema": map[string]any{"type": "object", "required": []string{"n"}}}); isErr {
 		t.Fatalf("settings: %s", out)
 	}
@@ -230,9 +204,6 @@ func TestApplicationMCPDevelop(t *testing.T) {
 	}
 	if _, isErr := call(t, cs, "delete_section", map[string]any{"name": "main"}); !isErr {
 		t.Fatal("deleted main")
-	}
-	if out, isErr := call(t, cs, "delete_test_case", map[string]any{"id": listed.Cases[0].ID}); isErr {
-		t.Fatalf("delete case: %s", out)
 	}
 	if out, isErr := call(t, cs, "delete_section", map[string]any{"name": "rates"}); isErr {
 		t.Fatalf("delete rates: %s", out)
@@ -282,33 +253,6 @@ def echo(input):
 		t.Fatalf("large integers rounded in settings: spec=%s schema=%s", v.Application.Spec, v.Application.InputSchema)
 	}
 
-	save := map[string]any{
-		"name":            "null assertion",
-		"input":           map[string]any{},
-		"expected_output": nil,
-		"interrupts": []any{map[string]any{
-			"expect_handler": "resume",
-			"expect_context": map[string]any{"id": big},
-			"event":          map[string]any{"id": big},
-		}},
-	}
-	if out, isErr := call(t, cs, "save_test_case", save); isErr {
-		t.Fatalf("save case: %s", out)
-	}
-	cases, _, err := e.apps.ListTestCases(context.Background(), e.owner, id)
-	if err != nil || len(cases) != 1 {
-		t.Fatalf("list cases: %v %v", cases, err)
-	}
-	tc := cases[0]
-	if string(tc.ExpectedOutput) != "null" {
-		t.Fatalf("explicit null expected output lost: %q", string(tc.ExpectedOutput))
-	}
-	if len(tc.Interrupts) != 1 || !strings.Contains(string(tc.Interrupts[0].ExpectContext), bigText) || !strings.Contains(string(tc.Interrupts[0].Event), bigText) {
-		t.Fatalf("interrupt payload rounded: %+v", tc.Interrupts)
-	}
-	if out, isErr := call(t, cs, "run_test_cases", map[string]any{}); !isErr || !strings.Contains(out, "0/1 passed") {
-		t.Fatalf("null output assertion did not run: %s", out)
-	}
 }
 
 func TestApplicationMCPInvoke(t *testing.T) {

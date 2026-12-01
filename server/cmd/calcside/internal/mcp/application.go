@@ -41,7 +41,7 @@ type Applications interface {
 	List(ctx context.Context, a service.Actor, after string, limit int) ([]*application.View, error)
 }
 
-const appInstructions = "Calcside application development: this is a DURABLE APPLICATION draft, not an ephemeral instance. The application is a Starlark notebook with a draft and immutable releases; section main defines main(input) and returns a JSON object. Treat sections as modules: one responsibility per section, shared constants/helpers in named sections, and main orchestrates; sections share top-level names through the dependency graph and page order is not execution order. Call application first for the outline. Edit with write_section / delete_section / update_settings, run the draft with test (entry is a debug call), keep regression cases with save_test_case + run_test_cases, and finish with check_release. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operations, parameters, config fields and dependencies; never guess. Every write is version-checked; pass the version you last read. help(name) inside code documents stdlib modules and capability ops. Publishing is a human action — there is no publish tool. Denied or policy_denied results mean the boundary refused the call — do not retry the same action." + appSpecGuide
+const appInstructions = "Calcside application development: this is a DURABLE APPLICATION draft, not an ephemeral instance. The application is a Starlark notebook with a draft and immutable releases; section main defines main(input) and returns a JSON object. Treat sections as modules: one responsibility per section, shared constants/helpers in named sections, and main orchestrates; sections share top-level names through the dependency graph and page order is not execution order. Call application first for the outline. Edit with write_section / delete_section / update_settings, run the draft with test (entry is a debug call), and finish with check_release. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operations, parameters, config fields and dependencies; never guess. Every write is version-checked; pass the version you last read. help(name) inside code documents stdlib modules and capability ops. Publishing is a human action — there is no publish tool. Denied or policy_denied results mean the boundary refused the call — do not retry the same action." + appSpecGuide
 
 const appInvokeInstructions = "Calcside application invoke: this server is pinned to ONE published application. Call application for its contract and published status, then invoke with the JSON input object to call the live release. Draft editing, publishing, rollback and deletion are not available to this key."
 
@@ -509,7 +509,7 @@ func newApplicationServer(apps Applications, cat Catalog, a service.Actor, id st
 			return text(fmt.Sprintf("saved settings · draft version %d", nv.Application.Version)), nil, nil
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "test",
-		Description: "Run the CURRENT draft once in a fresh ephemeral replica (the same boundary a release would get) and return output, stdout and error. input is the JSON object passed to main (default {}). entry names another top-level one-argument function to call as a debug run: input is passed verbatim, no schema checks, no run record. A main run that reaches interrupt.wait reports the waiting interrupt; resolve it in the console Inbox or cover it with a test case."},
+		Description: "Run the CURRENT draft once in a fresh ephemeral replica (the same boundary a release would get) and return output, stdout and error. input is the JSON object passed to main (default {}). entry names another top-level one-argument function to call as a debug run: input is passed verbatim, no schema checks, no run record. A main run that reaches interrupt.wait reports the waiting interrupt; resolve it in the console Inbox."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in appTestArgs) (*mcp.CallToolResult, any, error) {
 			v, err := get(ctx)
 			if err != nil {
@@ -525,67 +525,6 @@ func newApplicationServer(apps Applications, cat Catalog, a service.Actor, id st
 			}
 			res := text(runViewText(rv))
 			res.IsError = rv.Result.Error != nil
-			return res, nil, nil
-		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "list_test_cases",
-		Description: "List the application's saved test cases (JSON) and the latest full-suite result for the current draft candidate, if any."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			cases, latest, err := apps.ListTestCases(ctx, a, id)
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			res, err := jsonText(map[string]any{"test_cases": cases, "latest_run": latest})
-			return res, nil, err
-		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "save_test_case",
-		Description: "Create a test case, or update one when id is given. Fields: name, description, input (JSON object), interrupts (per interrupt.wait turn: expect_handler, expect_context, context_match_mode exact|subset, resolution resolved|expired, event), expect_status succeeded|error, expected_output (JSON), output_match_mode exact|subset, expected_error_code. A full-suite pass on the current candidate is what the publish gate checks."},
-		func(ctx context.Context, req *mcp.CallToolRequest, in saveTestCaseArgs) (*mcp.CallToolResult, any, error) {
-			var turns []store.ApplicationTestInterrupt
-			if raw, ok := rawToolArg(req, "interrupts"); ok {
-				if err := json.Unmarshal(raw, &turns); err != nil {
-					return errText(service.Errf(types.ErrCodeBadRequest, "interrupts: %v", err)), nil, nil
-				}
-			}
-			input, _ := rawToolArg(req, "input")
-			expectedOutput, _ := rawToolArg(req, "expected_output")
-			tc := application.TestCaseInput{
-				Name: in.Name, Description: in.Description, Input: input, Interrupts: turns,
-				ExpectStatus: in.ExpectStatus, ExpectedOutput: expectedOutput,
-				OutputMatchMode: in.OutputMatchMode, ExpectedErrorCode: in.ExpectedErrorCode,
-			}
-			var out *store.ApplicationTestCase
-			var err error
-			if in.ID != "" {
-				out, err = apps.UpdateTestCase(ctx, a, id, in.ID, tc)
-			} else {
-				out, err = apps.CreateTestCase(ctx, a, id, tc)
-			}
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			return text(fmt.Sprintf("saved test case %s (%s)", out.Name, out.ID)), nil, nil
-		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "delete_test_case",
-		Description: "Delete one test case by id."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in testCaseIDArgs) (*mcp.CallToolResult, any, error) {
-			if err := apps.DeleteTestCase(ctx, a, id, in.ID); err != nil {
-				return errText(err), nil, nil
-			}
-			return text("deleted"), nil, nil
-		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "run_test_cases",
-		Description: "Run saved test cases against the current draft in fresh sessions: all of them (recorded as the candidate's suite result for the publish gate) or only the given ids. Returns per-case pass/fail with expected vs actual output."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in runTestCasesArgs) (*mcp.CallToolResult, any, error) {
-			v, err := get(ctx)
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			run, err := apps.RunTestCases(ctx, a, id, v.Application.Version, in.IDs)
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			res := text(suiteText(run))
-			res.IsError = run.Status != "passed"
 			return res, nil, nil
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_release",

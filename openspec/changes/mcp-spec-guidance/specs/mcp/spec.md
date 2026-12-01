@@ -25,7 +25,7 @@ The workspace `create_application` tool SHALL accept optional `spec`, `input_sch
 ### Requirement: Workspace MCP supports application development by id
 
 Workspace `/mcp` SHALL expose application outline, section read/write/delete,
-settings, test, test-case, release-check and invoke tools keyed by
+settings, test, release-check and invoke tools keyed by
 `application_id` when the key's ACL grants the corresponding application
 action. Instance tools SHALL continue to accept only `ins_...` ids.
 

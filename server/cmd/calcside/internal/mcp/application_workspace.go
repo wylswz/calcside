@@ -119,16 +119,6 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			return errText(service.NotFound("section not found")), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "list_test_cases",
-		Description: "List one application's saved test cases and latest suite result. Read-only."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceAppArgs) (*mcp.CallToolResult, any, error) {
-			cases, latest, err := apps.ListTestCases(ctx, a, in.ApplicationID)
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			res, err := jsonText(map[string]any{"test_cases": cases, "latest_run": latest})
-			return res, nil, err
-		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_release",
 		Description: "Check whether one application draft is ready to publish. Read-only; publishing stays human."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceAppArgs) (*mcp.CallToolResult, any, error) {
@@ -283,54 +273,6 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			res := text(runViewText(rv))
 			res.IsError = rv.Result.Error != nil
-			return res, nil, nil
-		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "save_test_case",
-		Description: "Create or update one application test case. A full-suite pass on the current candidate is the publish gate."},
-		func(ctx context.Context, req *mcp.CallToolRequest, in workspaceSaveTestCaseArgs) (*mcp.CallToolResult, any, error) {
-			var turns []store.ApplicationTestInterrupt
-			if raw, ok := rawToolArg(req, "interrupts"); ok {
-				if err := json.Unmarshal(raw, &turns); err != nil {
-					return errText(service.Errf(types.ErrCodeBadRequest, "interrupts: %v", err)), nil, nil
-				}
-			}
-			input, _ := rawToolArg(req, "input")
-			expected, _ := rawToolArg(req, "expected_output")
-			tc := application.TestCaseInput{Name: in.Name, Description: in.Description, Input: input, Interrupts: turns,
-				ExpectStatus: in.ExpectStatus, ExpectedOutput: expected, OutputMatchMode: in.OutputMatchMode, ExpectedErrorCode: in.ExpectedErrorCode}
-			var out *store.ApplicationTestCase
-			var err error
-			if in.ID != "" {
-				out, err = apps.UpdateTestCase(ctx, a, in.ApplicationID, in.ID, tc)
-			} else {
-				out, err = apps.CreateTestCase(ctx, a, in.ApplicationID, tc)
-			}
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			return text(fmt.Sprintf("saved test case %s (%s)", out.Name, out.ID)), nil, nil
-		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "delete_test_case",
-		Description: "Delete one application test case by id."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceTestCaseIDArgs) (*mcp.CallToolResult, any, error) {
-			if err := apps.DeleteTestCase(ctx, a, in.ApplicationID, in.ID); err != nil {
-				return errText(err), nil, nil
-			}
-			return text("deleted"), nil, nil
-		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "run_test_cases",
-		Description: "Run one application's saved test cases against the current draft; all or the given ids. Returns per-case pass/fail."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceRunTestCasesArgs) (*mcp.CallToolResult, any, error) {
-			v, err := workspaceAppGet(ctx, apps, a, in.ApplicationID)
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			run, err := apps.RunTestCases(ctx, a, in.ApplicationID, v.Application.Version, in.IDs)
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			res := text(suiteText(run))
-			res.IsError = run.Status != "passed"
 			return res, nil, nil
 		})
 	if p.invoke {
