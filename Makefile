@@ -4,7 +4,7 @@ BINARIES := bin/calcside bin/calcside-worker
 # The Go module lives in server/; every go command runs there via -C.
 WIRE_PACKAGES := ./internal/node ./cmd/calcside ./cmd/calcside-worker
 
-.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test
+.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test e2e
 
 # First-run compose setup: generate docker/.env from .env.example
 # with random secrets, or copy docker/.env.example to fill in yourself.
@@ -27,6 +27,11 @@ web:
 
 test:
 	go -C server test -race ./...
+
+# Cucumber acceptance tests: builds the API/worker, applies SQLite
+# migrations and boots a disposable dev stack (needs atlas on PATH).
+e2e:
+	pnpm -C web test:e2e
 
 benchmark:
 	k6 run --no-usage-report benchmark/api.js
