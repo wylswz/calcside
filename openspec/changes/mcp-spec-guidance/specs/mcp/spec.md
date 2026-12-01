@@ -32,7 +32,7 @@ action. Instance tools SHALL continue to accept only `ins_...` ids.
 #### Scenario: An App development key develops without switching endpoints
 
 - **GIVEN** a workspace key with application create/edit ACL
-- **WHEN** it creates an application and calls write_application_section
+- **WHEN** it creates an application and calls write_section
 - **THEN** the section is written through the same `/mcp` connection
 
 #### Scenario: An app id is not an instance id

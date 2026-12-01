@@ -19,8 +19,7 @@ precision and explicit nulls survive. The tool returns the id, version and
 application MCP path.
 
 Workspace `/mcp` also exposes `application`, `read_application_section`,
-`write_application_section`, `delete_application_section`,
-`update_application_settings`, `test_application`, application test-case
-tools, `check_application_release` and `invoke_application`, all keyed by
-`application_id`. This lets an App development key complete the draft loop on
+`read_application_section`, `write_section`, `delete_section`,
+`update_settings`, `test`, application test-case tools, `check_release` and
+`invoke`, all keyed by `application_id`. This lets an App development key complete the draft loop on
 one MCP connection. `/mcp/applications/{id}` remains for resource keys.

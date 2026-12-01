@@ -119,7 +119,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			return errText(service.NotFound("section not found")), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "list_application_test_cases",
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_test_cases",
 		Description: "List one application's saved test cases and latest suite result. Read-only."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceAppArgs) (*mcp.CallToolResult, any, error) {
 			cases, latest, err := apps.ListTestCases(ctx, a, in.ApplicationID)
@@ -129,7 +129,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			res, err := jsonText(map[string]any{"test_cases": cases, "latest_run": latest})
 			return res, nil, err
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "check_application_release",
+	mcp.AddTool(srv, &mcp.Tool{Name: "check_release",
 		Description: "Check whether one application draft is ready to publish. Read-only; publishing stays human."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceAppArgs) (*mcp.CallToolResult, any, error) {
 			v, err := workspaceAppGet(ctx, apps, a, in.ApplicationID)
@@ -146,7 +146,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 	if !p.edit {
 		return
 	}
-	mcp.AddTool(srv, &mcp.Tool{Name: "write_application_section",
+	mcp.AddTool(srv, &mcp.Tool{Name: "write_section",
 		Description: "Create or replace one application draft section. Sections are modules: one responsibility each, shared helpers/constants in named sections, main orchestrates. Optional after places it (\"^\" first), optional version is CAS."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceWriteSectionArgs) (*mcp.CallToolResult, any, error) {
 			v, err := workspaceAppGet(ctx, apps, a, in.ApplicationID)
@@ -198,7 +198,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			return text(fmt.Sprintf("saved section %s · draft version %d", in.Name, nv.Application.Version)), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "delete_application_section",
+	mcp.AddTool(srv, &mcp.Tool{Name: "delete_section",
 		Description: "Delete one application draft section; main cannot be deleted. Optional version is CAS."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceDeleteSectionArgs) (*mcp.CallToolResult, any, error) {
 			if in.Name == "main" {
@@ -230,7 +230,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			return text(fmt.Sprintf("deleted section %s · draft version %d", in.Name, nv.Application.Version)), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "update_application_settings",
+	mcp.AddTool(srv, &mcp.Tool{Name: "update_settings",
 		Description: "Change one application's name, spec, input_schema or output_schema. Omitted fields stay unchanged; clear_* resets a schema; optional version is CAS."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in workspaceUpdateSettingsArgs) (*mcp.CallToolResult, any, error) {
 			v, err := workspaceAppGet(ctx, apps, a, in.ApplicationID)
@@ -266,7 +266,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			return text(fmt.Sprintf("saved settings · draft version %d", nv.Application.Version)), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "test_application",
+	mcp.AddTool(srv, &mcp.Tool{Name: "test",
 		Description: "Run one application's current draft once. input is the JSON object; entry calls another top-level one-argument function as a debug run."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in workspaceAppTestArgs) (*mcp.CallToolResult, any, error) {
 			v, err := workspaceAppGet(ctx, apps, a, in.ApplicationID)
@@ -285,7 +285,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			res.IsError = rv.Result.Error != nil
 			return res, nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "save_application_test_case",
+	mcp.AddTool(srv, &mcp.Tool{Name: "save_test_case",
 		Description: "Create or update one application test case. A full-suite pass on the current candidate is the publish gate."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in workspaceSaveTestCaseArgs) (*mcp.CallToolResult, any, error) {
 			var turns []store.ApplicationTestInterrupt
@@ -310,7 +310,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			return text(fmt.Sprintf("saved test case %s (%s)", out.Name, out.ID)), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "delete_application_test_case",
+	mcp.AddTool(srv, &mcp.Tool{Name: "delete_test_case",
 		Description: "Delete one application test case by id."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceTestCaseIDArgs) (*mcp.CallToolResult, any, error) {
 			if err := apps.DeleteTestCase(ctx, a, in.ApplicationID, in.ID); err != nil {
@@ -318,7 +318,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			}
 			return text("deleted"), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "run_application_test_cases",
+	mcp.AddTool(srv, &mcp.Tool{Name: "run_test_cases",
 		Description: "Run one application's saved test cases against the current draft; all or the given ids. Returns per-case pass/fail."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceRunTestCasesArgs) (*mcp.CallToolResult, any, error) {
 			v, err := workspaceAppGet(ctx, apps, a, in.ApplicationID)
@@ -334,7 +334,7 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			return res, nil, nil
 		})
 	if p.invoke {
-		mcp.AddTool(srv, &mcp.Tool{Name: "invoke_application",
+		mcp.AddTool(srv, &mcp.Tool{Name: "invoke",
 			Description: "Invoke one application's published release with a JSON input object. Draft edits are separate; publishing stays human."},
 			func(ctx context.Context, req *mcp.CallToolRequest, in workspaceAppInvokeArgs) (*mcp.CallToolResult, any, error) {
 				input := json.RawMessage(`{}`)

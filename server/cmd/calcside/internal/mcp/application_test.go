@@ -342,7 +342,7 @@ func TestWorkspaceApplicationDevTools(t *testing.T) {
 	}
 	t.Cleanup(func() { cs.Close() })
 	tools := mustTools(t, cs)
-	for _, want := range []string{"list_applications", "create_application", "application", "write_application_section", "test_application", "invoke_application", "extensions"} {
+	for _, want := range []string{"list_applications", "create_application", "application", "write_section", "test", "check_release", "invoke", "extensions"} {
 		if want == "extensions" {
 			continue
 		}
