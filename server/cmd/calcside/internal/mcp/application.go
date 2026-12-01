@@ -357,13 +357,14 @@ func suiteText(run *store.ApplicationTestSuiteRun) string {
 	return b.String()
 }
 
-func newApplicationServer(apps Applications, cat Catalog, a service.Actor, id string, develop bool) *mcp.Server {
+func newApplicationServer(apps Applications, intrs Interrupts, cat Catalog, a service.Actor, id string, develop bool) *mcp.Server {
 	inst := appInstructions
 	if !develop {
 		inst = appInvokeInstructions
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "calcside-application"}, &mcp.ServerOptions{Instructions: inst})
 	addExtensionTool(srv, cat)
+	addInterruptTools(srv, intrs, a)
 	get := func(ctx context.Context) (*application.View, error) { return apps.Get(ctx, a, id) }
 	save := func(ctx context.Context, r application.UpdateRequest) (*application.View, error) {
 		return apps.Update(ctx, a, id, r)
@@ -509,7 +510,7 @@ func newApplicationServer(apps Applications, cat Catalog, a service.Actor, id st
 			return text(fmt.Sprintf("saved settings · draft version %d", nv.Application.Version)), nil, nil
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "test",
-		Description: "Run the CURRENT draft once in a fresh ephemeral replica (the same boundary a release would get) and return output, stdout and error. input is the JSON object passed to main (default {}). entry names another top-level one-argument function to call as a debug run: input is passed verbatim, no schema checks, no run record. A main run that reaches interrupt.wait reports the waiting interrupt; resolve it in the console Inbox."},
+		Description: "Run the CURRENT draft once in a fresh ephemeral replica (the same boundary a release would get) and return output, stdout and error. input is the JSON object passed to main (default {}). entry names another top-level one-argument function to call as a debug run: input is passed verbatim, no schema checks, no run record. A main run that reaches interrupt.wait reports the waiting interrupt; call list_interrupts/get_interrupt and resume_interrupt to resolve it."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in appTestArgs) (*mcp.CallToolResult, any, error) {
 			v, err := get(ctx)
 			if err != nil {
@@ -547,14 +548,14 @@ func newApplicationServer(apps Applications, cat Catalog, a service.Actor, id st
 // ApplicationHandler serves the application development tools pinned to
 // one application. It requires an API key that may Configure that
 // application — in practice an application-bound develop key.
-func ApplicationHandler(apps Applications, ac *access.Checker, appID string, cat Catalog) http.Handler {
+func ApplicationHandler(apps Applications, ac *access.Checker, appID string, intrs Interrupts, cat Catalog) http.Handler {
 	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		p := auth.FromContext(r.Context())
 		if p == nil {
 			return nil
 		}
 		develop := p.KeyDevelop || p.KeyACL.Applications.Edit
-		return newApplicationServer(apps, cat, p.Actor(), appID, develop)
+		return newApplicationServer(apps, intrs, cat, p.Actor(), appID, develop)
 	}, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: 256 << 10})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := auth.FromContext(r.Context())

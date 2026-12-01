@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"calcside/cmd/calcside/internal/service/catalog"
+	runsvc "calcside/cmd/calcside/internal/service/run"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -64,9 +65,69 @@ type Catalog interface {
 	Extensions(ctx context.Context) catalog.ExtensionsView
 }
 
+type Interrupts interface {
+	ListInterrupts(ctx context.Context, a service.Actor, status string, resumable bool, before string, limit int) ([]*runsvc.InterruptView, string, error)
+	GetInterrupt(ctx context.Context, a service.Actor, id string) (*runsvc.InterruptView, error)
+	Resume(ctx context.Context, a service.Actor, id string, event json.RawMessage) error
+}
+
+type interruptListArgs struct {
+	Status    string `json:"status,omitempty"`
+	Resumable bool   `json:"resumable,omitempty"`
+	Before    string `json:"before,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
+type interruptIDArgs struct {
+	ID string `json:"id"`
+}
+
+type interruptResumeArgs struct {
+	ID    string `json:"id"`
+	Event any    `json:"event,omitempty"`
+}
+
+func addInterruptTools(srv *mcp.Server, intrs Interrupts, a service.Actor) {
+	if intrs == nil {
+		return
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_interrupts",
+		Description: "List the workspace interrupt inbox. resumable=true keeps only interrupts this key may resume; status=pending|resolved|expired filters; before is a cursor."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in interruptListArgs) (*mcp.CallToolResult, any, error) {
+			views, next, err := intrs.ListInterrupts(ctx, a, in.Status, in.Resumable, in.Before, in.Limit)
+			if err != nil {
+				return errText(err), nil, nil
+			}
+			res, err := jsonText(map[string]any{"interrupts": views, "next": next})
+			return res, nil, err
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_interrupt",
+		Description: "Read one interrupt with its decrypted context and event, resume eligibility and resume URL."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in interruptIDArgs) (*mcp.CallToolResult, any, error) {
+			v, err := intrs.GetInterrupt(ctx, a, in.ID)
+			if err != nil {
+				return errText(err), nil, nil
+			}
+			res, err := jsonText(v)
+			return res, nil, err
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "resume_interrupt",
+		Description: "Resume a pending interrupt with a JSON object event. The first resume wins; already_resolved is final. Use list_interrupts/get_interrupt first."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in interruptResumeArgs) (*mcp.CallToolResult, any, error) {
+			event := json.RawMessage(`{}`)
+			if raw, ok := rawToolArg(req, "event"); ok {
+				event = raw
+			}
+			if err := intrs.Resume(ctx, a, in.ID, event); err != nil {
+				return errText(err), nil, nil
+			}
+			return text("resumed"), nil, nil
+		})
+}
+
 const appSpecGuide = " Application spec: {} means compute only. Top-level keys are ttl_seconds, labels, capabilities, modules, policies, limits, secrets and environment. capabilities may contain fs, net and ext; ext is alias -> {source: \"family@version\", config: {...}} and must come from the extensions tool (use its config fields and dependencies, never guess). modules is alias -> {name, version}; policies is a list (omitted = defaults, [] = none); secrets is name -> {ref: \"VAULT_SECRET\"}; limits holds exec_timeout_ms, max_steps and max_output_bytes. input_schema and output_schema are separate JSON Schema values, not spec keys. create_application accepts spec, input_schema and output_schema; later use update_settings. Never pass an app_ id to instance tools; use application_id with the application tools."
 
-const instructions = "Calcside has two resource kinds. An INSTANCE is an ephemeral, TTL-bound sandbox for exploration: create_instance, exec, run_sections and add_section act on it, and notebook sections are its code units. An APPLICATION is a durable service with a draft and immutable releases: use list_applications and create_application, then edit the draft on this same /mcp connection with application, read_application_section, write_section, delete_section, update_settings, test and check_release. /mcp/applications/{id} remains for an application-bound resource key. Publishing stays human. Do not treat an application as a throwaway instance. Sections are modules: give each one responsibility, put shared constants/helpers in named sections, and let main orchestrate; names flow through the dependency graph, not page order. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operation names/parameters, config fields and dependencies; never guess an operation or config shape. Denied or policy_denied results mean the boundary refused the call — do not retry the same action." + appSpecGuide
+const instructions = "Calcside has two resource kinds. An INSTANCE is an ephemeral, TTL-bound sandbox for exploration: create_instance, exec, run_sections and add_section act on it, and notebook sections are its code units. An APPLICATION is a durable service with a draft and immutable releases: use list_applications and create_application, then edit the draft on this same /mcp connection with application, read_application_section, write_section, delete_section, update_settings, test and check_release. /mcp/applications/{id} remains for an application-bound resource key. Publishing stays human. If a run waits, use list_interrupts/get_interrupt and resume_interrupt. Do not treat an application as a throwaway instance. Sections are modules: give each one responsibility, put shared constants/helpers in named sections, and let main orchestrate; names flow through the dependency graph, not page order. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operation names/parameters, config fields and dependencies; never guess an operation or config shape. Denied or policy_denied results mean the boundary refused the call — do not retry the same action." + appSpecGuide
 
 const readOnlyInstructions = "Calcside read-only MCP access: this key may inspect instance notebooks and files but cannot create instances or run code. An instance is an ephemeral sandbox; an application is a durable service reached at /mcp/applications/{id}. Call notebook for an instance outline, read_section for one section, and list_files / read_file for files. Mutating and execution tools are intentionally absent."
 
@@ -298,9 +359,10 @@ func addExtensionTool(srv *mcp.Server, cat Catalog) {
 // from the request. The tool surface follows the actor's authority:
 // full access gets every tool, restricted keys keep the service-enforced
 // spec scope, and view-only keys get read-only tools.
-func newServer(sb Sandbox, apps Applications, cat Catalog, a service.Actor, r Renderer) *mcp.Server {
+func newServer(sb Sandbox, apps Applications, intrs Interrupts, cat Catalog, a service.Actor, r Renderer) *mcp.Server {
 	srv := newServerMode(sb, a, "", nil, "", cat, r)
 	addWorkspaceApplicationTools(srv, apps, a)
+	addInterruptTools(srv, intrs, a)
 	return srv
 }
 
@@ -607,13 +669,13 @@ func firstLine(s string) string {
 // use it; the tool surface follows the key's authority. Keys bound to an
 // instance or application use their scoped URL instead. r is the optional
 // chart renderer for images=true tool arguments.
-func Handler(sb Sandbox, apps Applications, cat Catalog, ren Renderer) http.Handler {
+func Handler(sb Sandbox, apps Applications, intrs Interrupts, cat Catalog, ren Renderer) http.Handler {
 	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		p := auth.FromContext(r.Context())
 		if p == nil {
 			return nil
 		}
-		return newServer(sb, apps, cat, p.Actor(), ren)
+		return newServer(sb, apps, intrs, cat, p.Actor(), ren)
 	}, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: sandbox.MaxCodeBytes + 64<<10})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := auth.FromContext(r.Context())

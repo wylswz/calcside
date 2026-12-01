@@ -67,7 +67,7 @@ func newAppEnv(t *testing.T) *appEnv {
 		if p, err := authsvc.Resolve(r.Context(), r); err == nil && p != nil {
 			r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 		}
-		ApplicationHandler(apps, ac, strings.TrimPrefix(r.URL.Path, "/mcp/applications/"), nil).ServeHTTP(w, r)
+		ApplicationHandler(apps, ac, strings.TrimPrefix(r.URL.Path, "/mcp/applications/"), nil, nil).ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
 	u, _ := st.UpsertUserByEmail(ctx, "dev@x.com", "", "")
@@ -275,7 +275,7 @@ func TestWorkspaceApplicationDevTools(t *testing.T) {
 		UserID: e.owner.UserID, WorkspaceID: e.owner.WorkspaceID, Kind: types.AuthAPIKey,
 		KeyACL: store.KeyACL{Applications: store.KeyApplicationACL{View: true, Invoke: true, Create: true, Edit: true}},
 	}
-	srv := newServer(nil, e.apps, nil, a, nil)
+	srv := newServer(nil, e.apps, nil, nil, a, nil)
 	ct, st := sdkmcp.NewInMemoryTransports()
 	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
 		t.Fatal(err)

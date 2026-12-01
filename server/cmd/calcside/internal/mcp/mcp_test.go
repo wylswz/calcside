@@ -73,7 +73,7 @@ func newEnv(t *testing.T, ren ...Renderer) (*httptest.Server, store.Store, *audi
 			InstanceHandler(sbx, ac, strings.TrimPrefix(r.URL.Path, "/mcp/instances/"), nil, renderer).ServeHTTP(w, r)
 			return
 		}
-		Handler(sbx, nil, nil, renderer).ServeHTTP(w, r)
+		Handler(sbx, nil, nil, nil, renderer).ServeHTTP(w, r)
 	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
