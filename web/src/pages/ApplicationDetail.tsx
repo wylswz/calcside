@@ -248,6 +248,28 @@ function Editor({ app, role, userID, qc }: Props) {
   latest.current = draft
   const latestBase = useRef(base)
   latestBase.current = base
+  const adoptServer = useCallback((next: Application) => {
+    const fresh: Saved = { draft: draftOf(next), version: next.version, fp: fp(draftOf(next)) }
+    setDraft(fresh.draft)
+    setBase(fresh)
+    persist(scope, fresh)
+    setFailedFp(null)
+    setWarn('')
+    setOutdated(false)
+    specSeen.current = false
+    setSpecErrs([])
+    setInitialSpec(parseSpec(fresh.draft.spec))
+    setSpecKey((k) => k + 1)
+  }, [scope])
+  // MCP/another tab may advance the draft while this editor is open.
+  // A clean editor adopts the new server draft; local edits stay put and
+  // surface the existing "Saved elsewhere" reload prompt.
+  useEffect(() => {
+    const cur = latestBase.current
+    if (app.version <= cur.version) return
+    if (fp(latest.current) === cur.fp) adoptServer(app)
+    else setReloadOpen((prev) => prev?.version === app.version ? prev : app)
+  }, [app, adoptServer])
   useEffect(() => { mounted.current = true; return () => {
     mounted.current = false
     streamCtl.current.dev?.abort()
@@ -970,9 +992,8 @@ function Editor({ app, role, userID, qc }: Props) {
       {reloadOpen && (
         <Confirm title="Saved elsewhere" confirm="Reload" pending="Loading…" onClose={() => setReloadOpen(null)}
           action={async () => {
-            const a2 = reloadOpen
-            const fresh: Saved = { draft: draftOf(a2), version: a2.version, fp: fp(draftOf(a2)) }
-            setDraft(fresh.draft); setBase(fresh); persist(scope, fresh); setReloadOpen(null); setWarn('')
+            adoptServer(reloadOpen)
+            setReloadOpen(null)
           }}>
           Reload the version saved by another session?
         </Confirm>
