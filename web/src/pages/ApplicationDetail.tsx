@@ -295,7 +295,7 @@ function Editor({ app, role, userID, qc }: Props) {
     try { curParsed = JSON.parse(cur.trim() || 'null') } catch { return } // keep unparseable stored text
     if (!sameJSON(curParsed, built.spec)) edit({ spec: JSON.stringify(built.spec) })
   }, [])
-  type Result = { id: string; output?: unknown; error?: { code: string; message: string }; duration_ms: number; steps: number; streaming?: boolean; stream_items?: number; stream_bytes?: number }
+  type Result = { id: string; output?: unknown; error?: { code: string; message: string }; duration_ms: number; steps: number; streaming?: boolean; stream_items?: number; stream_bytes?: number; sections?: { name: string; status: string }[] }
   type RunView = { result: Result; output_json?: string; run_id?: string; run_status?: string; waiting?: { interrupt_id: string; console_url: string } }
   type StreamView = { started: boolean; text: string; count: number; bytes: number; truncated: boolean; done?: RunView; error?: string; stopped?: boolean }
   // The Invoke card owns its own input/result; neither touches the draft.
@@ -817,6 +817,11 @@ function Editor({ app, role, userID, qc }: Props) {
           busy={busy}
           canRun={canRun}
           onRunEntry={onRunEntry}
+          canRunDraft={canRun}
+          runBusy={busy === 'run'}
+          runLabel={busy === 'run' ? 'Running…' : 'Run draft'}
+          onRunDraft={() => onRun('main')}
+          runTrace={outdated ? undefined : run?.result.sections}
           onPublish={onPublish}
           onChange={(update) => edit((cur) => ({ sections: update(cur.sections ?? []) }))}
           saveStatus={<SwapLabel show={saveState} options={['Saved', 'Saving…', 'Unsaved', "Couldn't save"]} />}

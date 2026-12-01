@@ -32,6 +32,11 @@ interface Props {
   busy: string
   canRun: boolean
   onRunEntry: (name: string) => void
+  canRunDraft?: boolean
+  runBusy?: boolean
+  runLabel?: string
+  onRunDraft?: () => void
+  runTrace?: { name: string; status: string }[]
   onPublish: () => void
   onChange: (update: (sections: Section[]) => Section[]) => void
   test: ReactNode
@@ -248,7 +253,7 @@ function AppSectionCard({ sec, index, count, ids, movable, canDelete, canAdd, ex
   )
 }
 
-export function ApplicationNotebook({ sections, saved, extensions, readOnly, canRun, onRunEntry, onChange, test, testControls, saveStatus, settingsOpen, setSettingsOpen, settings, visible }: Props) {
+export function ApplicationNotebook({ sections, saved, extensions, readOnly, canRun, onRunEntry, canRunDraft, runBusy, runLabel, onRunDraft, runTrace, onChange, test, testControls, saveStatus, settingsOpen, setSettingsOpen, settings, visible }: Props) {
   const [params, setParams] = useSearchParams()
   const view = params.get('nbview') === 'graph' ? 'graph' : 'code'
   const selected = params.get('section') ?? ''
@@ -765,7 +770,12 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
           onSelect={(n) => navigate('graph', n)}
           onClear={() => navigate('graph', '')}
           onOpenCode={openGraphCode}
-          entryLabels={entryLabels} />
+          entryLabels={entryLabels}
+          canRunDraft={canRunDraft}
+          runBusy={runBusy}
+          runLabel={runLabel}
+          onRunDraft={onRunDraft}
+          runTrace={runTrace} />
       </NotebookGraphPane>
 
       <div className="appnb-utility" hidden={!testVisible}>
