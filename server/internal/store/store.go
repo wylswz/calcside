@@ -181,6 +181,9 @@ type APIKey struct {
 	// Develop raises an application-bound key's ceiling to Configure on
 	// that application only: edit the draft, test, manage test cases.
 	Develop bool `json:"-"`
+	// ACL is the workspace authority of an unbound workspace key. Empty
+	// keeps legacy key behavior; resource keys ignore it.
+	ACL KeyACL `json:"acl,omitempty"`
 }
 
 type Session struct {

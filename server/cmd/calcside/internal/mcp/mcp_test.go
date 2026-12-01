@@ -19,9 +19,11 @@ import (
 	_ "calcside/cmd/calcside/internal/gormstore"
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
+	"calcside/cmd/calcside/internal/service/catalog"
 	"calcside/cmd/calcside/internal/service/sandbox"
 	"calcside/cmd/calcside/internal/service/vault"
 	"calcside/internal/capability"
+	capext "calcside/internal/capability/ext"
 	capfs "calcside/internal/capability/fs"
 	capio "calcside/internal/capability/io"
 	"calcside/internal/engine"
@@ -68,10 +70,10 @@ func newEnv(t *testing.T, ren ...Renderer) (*httptest.Server, store.Store, *audi
 			r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 		}
 		if strings.HasPrefix(r.URL.Path, "/mcp/instances/") {
-			InstanceHandler(sbx, ac, strings.TrimPrefix(r.URL.Path, "/mcp/instances/"), renderer).ServeHTTP(w, r)
+			InstanceHandler(sbx, ac, strings.TrimPrefix(r.URL.Path, "/mcp/instances/"), nil, renderer).ServeHTTP(w, r)
 			return
 		}
-		Handler(sbx, renderer).ServeHTTP(w, r)
+		Handler(sbx, nil, nil, renderer).ServeHTTP(w, r)
 	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -120,20 +122,33 @@ func toolText(t *testing.T, res *sdkmcp.CallToolResult) string {
 }
 
 func TestMCPTools(t *testing.T) {
-	srv, st, _, secret, fullSecret, _, _, _ := newEnv(t)
+	srv, st, _, secret, fullSecret, _, _, full := newEnv(t)
 
-	// full-access key rejected
-	code := 0
-	req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"0"}}}`))
-	req.Header.Set("Authorization", "Bearer "+fullSecret)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err == nil {
-		code = resp.StatusCode
-		resp.Body.Close()
+	// full-access key gets the complete workspace tool surface
+	fullCS := connect(t, srv.URL, fullSecret)
+	for _, want := range []string{"create_instance", "exec", "notebook", "read_section", "run_sections", "add_section", "list_files", "read_file", "delete_instance"} {
+		if !slices.Contains(mustTools(t, fullCS), want) {
+			t.Fatalf("full-access key missing %s: %v", want, mustTools(t, fullCS))
+		}
 	}
-	if code != http.StatusForbidden {
-		t.Fatalf("full-access key: %d", code)
+	// view-only key gets read-only tools only
+	viewSecret, viewKey := auth.NewAPIKey(full.UserID, "vk", nil)
+	viewKey.WorkspaceID = full.WorkspaceID
+	viewKey.ViewOnly = true
+	if err := st.CreateAPIKey(context.Background(), viewKey); err != nil {
+		t.Fatal(err)
+	}
+	viewCS := connect(t, srv.URL, viewSecret)
+	viewTools := mustTools(t, viewCS)
+	for _, want := range []string{"notebook", "read_section", "list_files", "read_file"} {
+		if !slices.Contains(viewTools, want) {
+			t.Fatalf("view-only key missing %s: %v", want, viewTools)
+		}
+	}
+	for _, gone := range []string{"create_instance", "exec", "run_sections", "add_section", "delete_instance"} {
+		if slices.Contains(viewTools, gone) {
+			t.Fatalf("view-only key exposed %s: %v", gone, viewTools)
+		}
 	}
 	// unauthenticated → 401
 	resp2, err := http.Post(srv.URL+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"0"}}}`))
@@ -879,5 +894,36 @@ func TestMCPChartImagesFailedExec(t *testing.T) {
 	}
 	if len(imageContents(res)) != 1 {
 		t.Fatalf("failed exec images: %+v", res.Content)
+	}
+}
+
+type fakeCatalog struct{ view catalog.ExtensionsView }
+
+func (f fakeCatalog) Extensions(context.Context) catalog.ExtensionsView { return f.view }
+
+func TestExtensionDiscoveryTool(t *testing.T) {
+	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "test"}, nil)
+	addExtensionTool(srv, fakeCatalog{view: catalog.ExtensionsView{Extensions: []capext.Info{{
+		Source: "contrib/demo@0.1.0", Family: "contrib/demo", Version: "0.1.0", Name: "demo",
+		Description: "demo extension", Ops: []capext.OpSpec{{Name: "echo", Params: []string{"value"}}},
+	}}}})
+	ct, st := sdkmcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "client"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	if !slices.Contains(mustTools(t, cs), "extensions") {
+		t.Fatal("extensions tool missing")
+	}
+	res, err := cs.CallTool(context.Background(), &sdkmcp.CallToolParams{Name: "extensions", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("extensions: %v %+v", err, res)
+	}
+	if out := toolText(t, res); !strings.Contains(out, "contrib/demo@0.1.0") || !strings.Contains(out, `"echo"`) {
+		t.Fatalf("extensions output: %s", out)
 	}
 }

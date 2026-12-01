@@ -511,7 +511,7 @@ func (s *Service) Create(ctx context.Context, a service.Actor, rawSpec []byte) (
 	if a.Restricted() {
 		return s.createRestricted(ctx, a, rawSpec)
 	}
-	if err := s.access.Workspace(ctx, a, a.WorkspaceID, access.Run); err != nil {
+	if err := s.access.InstanceCreate(ctx, a, a.WorkspaceID); err != nil {
 		return nil, err
 	}
 	spec, resolved, secs, mods, err := s.validateSpec(ctx, a, rawSpec, false, true)
@@ -554,7 +554,7 @@ func (s *Service) createRestricted(ctx context.Context, a service.Actor, rawSpec
 			return nil, service.Forbidden("a restricted key's create accepts only labels and ttl_seconds")
 		}
 	}
-	if err := s.access.Workspace(ctx, a, a.WorkspaceID, access.Run); err != nil {
+	if err := s.access.InstanceCreate(ctx, a, a.WorkspaceID); err != nil {
 		return nil, err
 	}
 	spec, resolved, secs, mods, err := s.validateSpec(ctx, a, a.KeySpec, false, true)

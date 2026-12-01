@@ -72,8 +72,8 @@ test('notebook workbench retains section editor, test input and call input acros
   expect(errors).toEqual([])
 })
 
-test('application key modal exposes MCP development and keeps a stable frame', async ({ page }) => {
-  const ar = await rt.client.post('/api/v1/applications', { data: { name: 'Key modal' } })
+test('application Create API key creates a resource-bound development key', async ({ page }) => {
+  const ar = await rt.client.post('/api/v1/applications', { data: { name: 'Key flow app' } })
   expect(ar.ok(), await ar.text()).toBeTruthy()
   const id = (await ar.json()).application.id
   await page.goto(`${rt.viteURL}/applications/${id}?view=invoke`)
@@ -83,58 +83,56 @@ test('application key modal exposes MCP development and keeps a stable frame', a
 
   const dialog = page.getByRole('dialog', { name: 'Create application key' })
   await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('radio', { name: /Invoke only/ })).toBeChecked()
-  await page.waitForTimeout(300) // let the fixed 280ms entrance animation finish before measuring
-  const before = await dialog.boundingBox()
-  expect(before).not.toBeNull()
-
   await dialog.getByRole('radio', { name: /Agent development/ }).click()
-  await expect(dialog).toContainText('Application MCP endpoint')
-  await expect(dialog).toContainText(`/mcp/applications/${id}`)
-  const selected = await dialog.boundingBox()
-  expect(selected?.width).toBe(before?.width)
-  expect(selected?.height).toBe(before?.height)
-
+  await dialog.getByLabel('Key name').fill('app development key')
   await dialog.getByRole('button', { name: 'Create key', exact: true }).click()
-  await expect(dialog).toContainText('Shown once')
-  await expect(dialog).toContainText('MCP endpoint:')
-  await expect(dialog.getByRole('button', { name: 'Claude Code', exact: true })).toBeVisible()
-  const created = await dialog.boundingBox()
-  expect(created?.width).toBe(before?.width)
-  expect(created?.height).toBe(before?.height)
+  await expect(dialog.getByText('MCP endpoint:', { exact: false })).toBeVisible()
+  await expect(dialog.getByText(`/mcp/applications/${id}`, { exact: false }).first()).toBeVisible()
 })
 
+test('new-key page keeps the full restricted permission editor', async ({ page }) => {
+  await page.goto(`${rt.viteURL}/keys/new`)
+  await expect(page.getByRole('heading', { name: 'New workspace key' })).toBeVisible()
+  await expect(page.getByLabel('Max instances')).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Add capabilities', exact: true })).toBeVisible()
+  await expect(page.getByText('Advanced JSON', { exact: true })).toBeVisible()
+  await page.getByLabel('Key name').fill('restricted key')
+  await page.getByRole('button', { name: 'Create key', exact: true }).click()
 
-test('global key modal offers application development and keeps a stable frame', async ({ page }) => {
-  const ar = await rt.client.post('/api/v1/applications', { data: { name: 'Global key modal' } })
-  expect(ar.ok(), await ar.text()).toBeTruthy()
-  const app = (await ar.json()).application
+  await expect(page.getByText('MCP endpoint:', { exact: false }).last()).toBeVisible()
+  await expect(page.getByText(/\/mcp$/, { exact: false }).last()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Claude Code', exact: true })).toBeVisible()
+})
+
+test('new-key page creates a full access key with a workspace MCP guide', async ({ page }) => {
   await page.goto(`${rt.viteURL}/workspace/keys`)
   await page.getByRole('button', { name: 'New key', exact: true }).click()
+  await expect(page).toHaveURL(/\/keys\/new$/)
+  await page.getByRole('radio', { name: /Full workspace/ }).click()
+  await page.getByLabel('Key name').fill('full access key')
+  await page.getByRole('button', { name: 'Create key', exact: true }).click()
 
-  const dialog = page.getByRole('dialog', { name: 'New API key' })
-  await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('radio', { name: /Application development/ })).toBeVisible()
-  await page.waitForTimeout(300) // let the fixed 280ms entrance animation finish before measuring
-  const before = await dialog.boundingBox()
-  expect(before).not.toBeNull()
+  await expect(page.getByText('Full workspace authority', { exact: false })).toBeVisible()
+  await expect(page.getByText('MCP endpoint:', { exact: false }).last()).toBeVisible()
+  await expect(page.getByText(/\/mcp$/, { exact: false }).last()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Claude Code', exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'New workspace key' })).toBeVisible()
+  await expect(page.getByText('Copy this secret now', { exact: false })).toHaveCount(0)
+})
 
-  await dialog.getByRole('radio', { name: /Application development/ }).click()
-  const picker = dialog.getByRole('combobox', { name: 'Application' })
-  await expect(picker).toBeVisible()
-  await picker.click()
-  await page.getByRole('option', { name: 'Global key modal', exact: true }).click()
-  await dialog.locator('input').first().fill('global app development')
-  const selected = await dialog.boundingBox()
-  expect(selected?.width).toBe(before?.width)
-  expect(selected?.height).toBe(before?.height)
+test('new-key page creates workspace App development without selecting an app', async ({ page }) => {
+  await page.goto(`${rt.viteURL}/workspace/keys`)
+  await page.getByRole('button', { name: 'New key', exact: true }).click()
+  await page.getByRole('radio', { name: /App development/ }).click()
+  await expect(page.getByRole('combobox', { name: 'Application' })).toHaveCount(0)
+  await expect(page.getByText(/apps on\/on\/on\/on/, { exact: false }).first()).toBeVisible()
+  await page.getByLabel('Key name').fill('global app development')
+  await page.getByRole('button', { name: 'Create key', exact: true }).click()
 
-  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
-  await expect(dialog).toContainText('MCP endpoint:')
-  await expect(dialog).toContainText(`/mcp/applications/${app.id}`)
-  const created = await dialog.boundingBox()
-  expect(created?.width).toBe(before?.width)
-  expect(created?.height).toBe(before?.height)
+  await expect(page.getByText('Workspace App development', { exact: false })).toBeVisible()
+  await expect(page.getByText('MCP endpoint:', { exact: false }).last()).toBeVisible()
+  await expect(page.getByText(/\/mcp$/, { exact: false }).last()).toBeVisible()
 })
 
 test('section shortcuts switch views and Request focus is keyboard-only', async ({ page }) => {

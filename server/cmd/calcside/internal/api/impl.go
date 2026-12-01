@@ -664,6 +664,7 @@ func (s *strictImpl) CreateKey(ctx context.Context, req gen.CreateKeyRequestObje
 	var instanceID string
 	var applicationID string
 	var develop bool
+	var acl store.KeyACL
 	if req.Body != nil {
 		name = req.Body.Name
 		if req.Body.ExpiresInSeconds != nil {
@@ -689,12 +690,27 @@ func (s *strictImpl) CreateKey(ctx context.Context, req gen.CreateKeyRequestObje
 		if req.Body.Develop != nil {
 			develop = *req.Body.Develop
 		}
+		if req.Body.Acl != nil {
+			b := func(v *bool) bool { return v != nil && *v }
+			if req.Body.Acl.Instances != nil {
+				acl.Instances = store.KeyInstanceACL{
+					View: b(req.Body.Acl.Instances.View), Run: b(req.Body.Acl.Instances.Run),
+					Create: b(req.Body.Acl.Instances.Create), Delete: b(req.Body.Acl.Instances.Delete),
+				}
+			}
+			if req.Body.Acl.Applications != nil {
+				acl.Applications = store.KeyApplicationACL{
+					View: b(req.Body.Acl.Applications.View), Invoke: b(req.Body.Acl.Applications.Invoke),
+					Create: b(req.Body.Acl.Applications.Create), Edit: b(req.Body.Acl.Applications.Edit),
+				}
+			}
+		}
 	}
 	a, err := s.actor(ctx, p, req.Params.Workspace)
 	if err != nil {
 		return createKeyResp{fail(err)}, nil
 	}
-	key, secret, err := s.d.IAM.CreateKey(ctx, a, name, expiresIn, spec, maxInstances, viewOnly, instanceID, applicationID, develop)
+	key, secret, err := s.d.IAM.CreateKey(ctx, a, name, expiresIn, spec, maxInstances, viewOnly, instanceID, applicationID, develop, acl)
 	if err != nil {
 		return createKeyResp{fail(err)}, nil
 	}

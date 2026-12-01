@@ -66,7 +66,7 @@ func (s *Service) ListKeys(ctx context.Context, a service.Actor) ([]*store.APIKe
 // maxInstances must be absent. instanceID or applicationID binds the
 // key to that one resource; develop (application keys only) lets the
 // key edit and test that application's draft.
-func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, expiresInSeconds int64, spec json.RawMessage, maxInstances int, viewOnly bool, instanceID, applicationID string, develop bool) (*store.APIKey, string, error) {
+func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, expiresInSeconds int64, spec json.RawMessage, maxInstances int, viewOnly bool, instanceID, applicationID string, develop bool, acl store.KeyACL) (*store.APIKey, string, error) {
 	if err := s.session(ctx, a); err != nil {
 		return nil, "", err
 	}
@@ -92,6 +92,13 @@ func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, e
 	}
 	if develop && applicationID == "" {
 		return nil, "", service.Errf(types.ErrCodeBadSpec, "develop requires application_id")
+	}
+	if !acl.Empty() {
+		if instanceID != "" || applicationID != "" || viewOnly || develop {
+			return nil, "", service.Errf(types.ErrCodeBadSpec, "acl is for unbound workspace keys only")
+		}
+	} else if maxInstances != 0 && len(spec) == 0 {
+		return nil, "", service.Errf(types.ErrCodeBadSpec, "max_instances requires a spec")
 	}
 	var boundIn *store.Instance
 	var boundApp *store.Application
@@ -138,6 +145,7 @@ func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, e
 	key.WorkspaceID = a.WorkspaceID
 	key.ViewOnly = viewOnly
 	key.Develop = develop
+	key.ACL = acl
 	if boundIn != nil {
 		key.BoundID = boundIn.ID
 		key.WorkspaceID = boundIn.WorkspaceID

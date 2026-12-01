@@ -67,7 +67,7 @@ func newAppEnv(t *testing.T) *appEnv {
 		if p, err := authsvc.Resolve(r.Context(), r); err == nil && p != nil {
 			r = r.WithContext(auth.WithPrincipal(r.Context(), p))
 		}
-		ApplicationHandler(apps, ac, strings.TrimPrefix(r.URL.Path, "/mcp/applications/")).ServeHTTP(w, r)
+		ApplicationHandler(apps, ac, strings.TrimPrefix(r.URL.Path, "/mcp/applications/"), nil).ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
 	u, _ := st.UpsertUserByEmail(ctx, "dev@x.com", "", "")
@@ -86,7 +86,7 @@ func (e *appEnv) app(t *testing.T, name string) string {
 
 func (e *appEnv) key(t *testing.T, appID string, develop bool) string {
 	t.Helper()
-	_, secret, err := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, false, "", appID, develop)
+	_, secret, err := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, false, "", appID, develop, store.KeyACL{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +107,17 @@ func call(t *testing.T, cs *sdkmcp.ClientSession, name string, args any) (string
 func TestApplicationMCPAuthorization(t *testing.T) {
 	e := newAppEnv(t)
 	id, other := e.app(t, "a"), e.app(t, "b")
-	if code := postInitialize(t, e.url(id), e.key(t, id, false)); code != http.StatusForbidden {
-		t.Fatalf("invoke-only key: %d", code)
+	invokeCS := connect(t, e.url(id), e.key(t, id, false))
+	invokeTools := mustTools(t, invokeCS)
+	for _, want := range []string{"application", "invoke"} {
+		if !slices.Contains(invokeTools, want) {
+			t.Fatalf("invoke-only key missing %s: %v", want, invokeTools)
+		}
+	}
+	for _, gone := range []string{"write_section", "delete_section", "update_settings", "test", "run_test_cases", "check_release"} {
+		if slices.Contains(invokeTools, gone) {
+			t.Fatalf("invoke-only key exposed %s: %v", gone, invokeTools)
+		}
 	}
 	if code := postInitialize(t, e.url(id), e.key(t, other, true)); code != http.StatusNotFound {
 		t.Fatalf("develop key bound elsewhere: %d", code)
@@ -117,15 +126,18 @@ func TestApplicationMCPAuthorization(t *testing.T) {
 		t.Fatalf("bad key: %d", code)
 	}
 	// develop needs an application binding and cannot mix with view_only.
-	if _, _, err := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, false, "", "", true); err == nil {
+	if _, _, err := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, false, "", "", true, store.KeyACL{}); err == nil {
 		t.Fatal("unbound develop key accepted")
 	}
-	if _, _, err := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, true, "", id, true); err == nil {
+	if _, _, err := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, true, "", id, true, store.KeyACL{}); err == nil {
 		t.Fatal("view-only develop key accepted")
 	}
 
 	cs := connect(t, e.url(id), e.key(t, id, true))
 	tools := mustTools(t, cs)
+	if !slices.Contains(tools, "write_section") || !slices.Contains(tools, "invoke") {
+		t.Fatalf("develop tools: %v", tools)
+	}
 	for _, n := range []string{"publish", "rollback", "delete_application", "create_instance", "exec"} {
 		if slices.Contains(tools, n) {
 			t.Fatalf("tool %s exposed: %v", n, tools)
@@ -133,7 +145,7 @@ func TestApplicationMCPAuthorization(t *testing.T) {
 	}
 	// The develop ceiling covers the draft only: release mutations and
 	// deletion stay with console sessions even at the service layer.
-	devKey, _, _ := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, false, "", id, true)
+	devKey, _, _ := e.iam.CreateKey(context.Background(), e.owner, "k", 0, nil, 0, false, "", id, true, store.KeyACL{})
 	a := service.Actor{UserID: e.owner.UserID, WorkspaceID: e.owner.WorkspaceID, Kind: types.AuthAPIKey, KeyID: devKey.ID, KeyBoundID: id, KeyDevelop: true}
 	v, err := e.apps.Get(context.Background(), a, id)
 	if err != nil {
@@ -296,5 +308,19 @@ def echo(input):
 	}
 	if out, isErr := call(t, cs, "run_test_cases", map[string]any{}); !isErr || !strings.Contains(out, "0/1 passed") {
 		t.Fatalf("null output assertion did not run: %s", out)
+	}
+}
+
+func TestApplicationMCPInvoke(t *testing.T) {
+	e := newAppEnv(t)
+	id := e.app(t, "invokable")
+	cs := connect(t, e.url(id), e.key(t, id, false))
+	tools := mustTools(t, cs)
+	if !slices.Contains(tools, "invoke") || slices.Contains(tools, "write_section") {
+		t.Fatalf("invoke tools: %v", tools)
+	}
+	out, isErr := call(t, cs, "invoke", map[string]any{"input": map[string]any{"name": "MCP"}})
+	if !isErr || !strings.Contains(out, "not published") {
+		t.Fatalf("invoke should reach the published-release path: %s", out)
 	}
 }

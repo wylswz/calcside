@@ -2511,6 +2511,26 @@ components:
           type: array
           items: { $ref: '#/components/schemas/ExtensionDiagnostic' }
           description: Filesystem candidates rejected during catalog admission.
+    KeyInstanceACL:
+      type: object
+      properties:
+        view: { type: boolean }
+        run: { type: boolean }
+        create: { type: boolean }
+        delete: { type: boolean }
+    KeyApplicationACL:
+      type: object
+      properties:
+        view: { type: boolean }
+        invoke: { type: boolean }
+        create: { type: boolean }
+        edit: { type: boolean }
+    KeyACL:
+      type: object
+      description: workspace authority of an unbound workspace key
+      properties:
+        instances: { $ref: '#/components/schemas/KeyInstanceACL' }
+        applications: { $ref: '#/components/schemas/KeyApplicationACL' }
     APIKey:
       type: object
       required: [id, user_id, name, prefix, created_at]
@@ -2532,6 +2552,7 @@ components:
         instance_id: { type: string, description: when set the key can only reach this instance }
         application_id: { type: string, description: when set the key can only reach this application }
         develop: { type: boolean, description: application key that may also edit and test the draft (never publish) }
+        acl: { $ref: '#/components/schemas/KeyACL' }
     CreateKeyRequest:
       type: object
       required: [name]
@@ -2556,6 +2577,9 @@ components:
         develop:
           type: boolean
           description: with application_id, also lets the key edit the draft, run draft tests and manage test cases (requires editor); publish, rollback and delete stay console-only
+        acl:
+          $ref: '#/components/schemas/KeyACL'
+          description: workspace ACL for an unbound workspace key; resource keys must not set it
     MemberRole:
       type: string
       enum: [viewer, editor, owner]

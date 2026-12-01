@@ -134,7 +134,7 @@ func (s *Service) draftBoundary(ctx context.Context, a service.Actor, appWS stri
 }
 
 func (s *Service) Create(ctx context.Context, a service.Actor, r CreateRequest) (*View, error) {
-	if err := s.o.Access.Workspace(ctx, a, a.WorkspaceID, access.Configure); err != nil {
+	if err := s.o.Access.ApplicationCreate(ctx, a, a.WorkspaceID); err != nil {
 		return nil, err
 	}
 	name := strings.TrimSpace(r.Name)

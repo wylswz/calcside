@@ -911,6 +911,9 @@ type APIErrorCode string
 
 // APIKey defines model for APIKey.
 type APIKey struct {
+	// Acl workspace authority of an unbound workspace key
+	Acl *KeyACL `json:"acl,omitempty"`
+
 	// ApplicationId when set the key can only reach this application
 	ApplicationId *string   `json:"application_id,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -1372,6 +1375,9 @@ type ContractDocument struct {
 
 // CreateKeyRequest defines model for CreateKeyRequest.
 type CreateKeyRequest struct {
+	// Acl workspace authority of an unbound workspace key
+	Acl *KeyACL `json:"acl,omitempty"`
+
 	// ApplicationId bind the key to this application only (view + invoke); mutually exclusive with spec, view_only and instance_id
 	ApplicationId *string `json:"application_id,omitempty"`
 
@@ -1798,6 +1804,28 @@ type InterruptWaiting struct {
 type InterruptsResponse struct {
 	Interrupts *[]Interrupt `json:"interrupts,omitempty"`
 	NextBefore *string      `json:"next_before,omitempty"`
+}
+
+// KeyACL workspace authority of an unbound workspace key
+type KeyACL struct {
+	Applications *KeyApplicationACL `json:"applications,omitempty"`
+	Instances    *KeyInstanceACL    `json:"instances,omitempty"`
+}
+
+// KeyApplicationACL defines model for KeyApplicationACL.
+type KeyApplicationACL struct {
+	Create *bool `json:"create,omitempty"`
+	Edit   *bool `json:"edit,omitempty"`
+	Invoke *bool `json:"invoke,omitempty"`
+	View   *bool `json:"view,omitempty"`
+}
+
+// KeyInstanceACL defines model for KeyInstanceACL.
+type KeyInstanceACL struct {
+	Create *bool `json:"create,omitempty"`
+	Delete *bool `json:"delete,omitempty"`
+	Run    *bool `json:"run,omitempty"`
+	View   *bool `json:"view,omitempty"`
 }
 
 // KeysResponse defines model for KeysResponse.

@@ -1514,6 +1514,23 @@ export interface components {
             /** @description Filesystem candidates rejected during catalog admission. */
             diagnostics: components["schemas"]["ExtensionDiagnostic"][];
         };
+        KeyInstanceACL: {
+            view?: boolean;
+            run?: boolean;
+            create?: boolean;
+            delete?: boolean;
+        };
+        KeyApplicationACL: {
+            view?: boolean;
+            invoke?: boolean;
+            create?: boolean;
+            edit?: boolean;
+        };
+        /** @description workspace authority of an unbound workspace key */
+        KeyACL: {
+            instances?: components["schemas"]["KeyInstanceACL"];
+            applications?: components["schemas"]["KeyApplicationACL"];
+        };
         APIKey: {
             id: string;
             user_id: string;
@@ -1541,6 +1558,7 @@ export interface components {
             application_id?: string;
             /** @description application key that may also edit and test the draft (never publish) */
             develop?: boolean;
+            acl?: components["schemas"]["KeyACL"];
         };
         CreateKeyRequest: {
             name: string;
@@ -1558,6 +1576,8 @@ export interface components {
             application_id?: string;
             /** @description with application_id, also lets the key edit the draft, run draft tests and manage test cases (requires editor); publish, rollback and delete stay console-only */
             develop?: boolean;
+            /** @description workspace ACL for an unbound workspace key; resource keys must not set it */
+            acl?: components["schemas"]["KeyACL"];
         };
         /** @enum {string} */
         MemberRole: "viewer" | "editor" | "owner";

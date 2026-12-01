@@ -30,15 +30,20 @@ type Applications interface {
 	Get(ctx context.Context, a service.Actor, id string) (*application.View, error)
 	Update(ctx context.Context, a service.Actor, id string, r application.UpdateRequest) (*application.View, error)
 	Test(ctx context.Context, a service.Actor, id string, version int64, input json.RawMessage, entry string) (*application.RunView, error)
+	Invoke(ctx context.Context, a service.Actor, id string, input json.RawMessage) (*application.RunView, error)
 	ListTestCases(ctx context.Context, a service.Actor, appID string) ([]*store.ApplicationTestCase, *store.ApplicationTestSuiteRun, error)
 	CreateTestCase(ctx context.Context, a service.Actor, appID string, req application.TestCaseInput) (*store.ApplicationTestCase, error)
 	UpdateTestCase(ctx context.Context, a service.Actor, appID, caseID string, req application.TestCaseInput) (*store.ApplicationTestCase, error)
 	DeleteTestCase(ctx context.Context, a service.Actor, appID, caseID string) error
 	RunTestCases(ctx context.Context, a service.Actor, appID string, version int64, caseIDs []string) (*store.ApplicationTestSuiteRun, error)
 	CheckRelease(ctx context.Context, a service.Actor, id string, draftVersion int64) (*application.ReleaseCheckResult, error)
+	Create(ctx context.Context, a service.Actor, r application.CreateRequest) (*application.View, error)
+	List(ctx context.Context, a service.Actor, after string, limit int) ([]*application.View, error)
 }
 
 const appInstructions = "Calcside application development: this server edits ONE application's real draft — a Starlark notebook of sections. Section main must define main(input): it receives the JSON input object and returns a JSON object. Sections share top-level names through the dependency graph (a section reads names other sections define); there is no execution order by position. Call application first for the outline (sections, defines, reads name ← provider, entries, diagnostics, contract and spec). Edit with write_section / delete_section / update_settings, run the draft with test (entry runs any top-level one-argument function as a debug call), keep regression cases with save_test_case + run_test_cases, and finish with check_release. Every write is version-checked; pass the version you last read to avoid clobbering a concurrent console edit. help(name) inside code documents stdlib modules and capability ops. Publishing is a human action in the console — there is no publish tool. Denied or policy_denied results mean the boundary refused the call — do not retry the same action."
+
+const appInvokeInstructions = "Calcside application invoke: this server is pinned to ONE published application. Call application for its contract and published status, then invoke with the JSON input object to call the live release. Draft editing, publishing, rollback and deletion are not available to this key."
 
 type appVersionArgs struct {
 	Version int64 `json:"version,omitempty"`
@@ -73,6 +78,76 @@ type updateSettingsArgs struct {
 type appTestArgs struct {
 	Input any    `json:"input,omitempty"`
 	Entry string `json:"entry,omitempty"`
+}
+
+type appInvokeArgs struct {
+	Input any `json:"input,omitempty"`
+}
+
+type appCreateArgs struct {
+	Name string `json:"name,omitempty"`
+}
+
+type appSummary struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Version int64  `json:"version"`
+	MCPPath string `json:"mcp_path"`
+}
+
+func workspaceApplicationACL(a service.Actor) (view, create bool) {
+	if a.HasWorkspaceACL() {
+		return a.KeyACL.Applications.View, a.KeyACL.Applications.Create
+	}
+	if a.ViaKey() && a.KeyBoundID == "" && !a.Restricted() {
+		return true, !a.KeyViewOnly
+	}
+	return false, false
+}
+
+func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.Actor) {
+	if apps == nil {
+		return
+	}
+	view, create := workspaceApplicationACL(a)
+	if !view && !create {
+		return
+	}
+	if view {
+		mcp.AddTool(srv, &mcp.Tool{Name: "list_applications",
+			Description: "List applications in this workspace with their status, draft version and application MCP path. Read-only."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+				rows, err := apps.List(ctx, a, "", 200)
+				if err != nil {
+					return errText(err), nil, nil
+				}
+				out := make([]appSummary, 0, len(rows))
+				for _, v := range rows {
+					out = append(out, appSummary{
+						ID: v.Application.ID, Name: v.Application.Name, Status: v.Status,
+						Version: v.Application.Version, MCPPath: "/mcp/applications/" + v.Application.ID,
+					})
+				}
+				res, err := jsonText(out)
+				return res, nil, err
+			})
+	}
+	if create {
+		mcp.AddTool(srv, &mcp.Tool{Name: "create_application",
+			Description: "Create an application draft in this workspace. Returns the application id, draft version and its /mcp/applications/{id} path. Publishing stays human."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in appCreateArgs) (*mcp.CallToolResult, any, error) {
+				v, err := apps.Create(ctx, a, application.CreateRequest{Name: in.Name})
+				if err != nil {
+					return errText(err), nil, nil
+				}
+				res, err := jsonText(appSummary{
+					ID: v.Application.ID, Name: v.Application.Name, Status: v.Status,
+					Version: v.Application.Version, MCPPath: "/mcp/applications/" + v.Application.ID,
+				})
+				return res, nil, err
+			})
+	}
 }
 
 type saveTestCaseArgs struct {
@@ -265,8 +340,13 @@ func suiteText(run *store.ApplicationTestSuiteRun) string {
 	return b.String()
 }
 
-func newApplicationServer(apps Applications, a service.Actor, id string) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "calcside-application"}, &mcp.ServerOptions{Instructions: appInstructions})
+func newApplicationServer(apps Applications, cat Catalog, a service.Actor, id string, develop bool) *mcp.Server {
+	inst := appInstructions
+	if !develop {
+		inst = appInvokeInstructions
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "calcside-application"}, &mcp.ServerOptions{Instructions: inst})
+	addExtensionTool(srv, cat)
 	get := func(ctx context.Context) (*application.View, error) { return apps.Get(ctx, a, id) }
 	save := func(ctx context.Context, r application.UpdateRequest) (*application.View, error) {
 		return apps.Update(ctx, a, id, r)
@@ -281,6 +361,24 @@ func newApplicationServer(apps Applications, a service.Actor, id string) *mcp.Se
 			}
 			return text(appOutline(v)), nil, nil
 		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "invoke",
+		Description: "Invoke the published release with a JSON input object (default {}). Returns the same output, stdout and error shape as the REST invoke path. Draft edits and release mutations are unavailable here."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in appInvokeArgs) (*mcp.CallToolResult, any, error) {
+			input := json.RawMessage(`{}`)
+			if raw, ok := rawToolArg(req, "input"); ok {
+				input = raw
+			}
+			rv, err := apps.Invoke(ctx, a, id, input)
+			if err != nil {
+				return errText(err), nil, nil
+			}
+			res := text(runViewText(rv))
+			res.IsError = rv.Result.Error != nil
+			return res, nil, nil
+		})
+	if !develop {
+		return srv
+	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "read_section",
 		Description: "Read one draft section's code by name."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in appSectionArgs) (*mcp.CallToolResult, any, error) {
@@ -493,13 +591,14 @@ func newApplicationServer(apps Applications, a service.Actor, id string) *mcp.Se
 // ApplicationHandler serves the application development tools pinned to
 // one application. It requires an API key that may Configure that
 // application — in practice an application-bound develop key.
-func ApplicationHandler(apps Applications, ac *access.Checker, appID string) http.Handler {
+func ApplicationHandler(apps Applications, ac *access.Checker, appID string, cat Catalog) http.Handler {
 	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		p := auth.FromContext(r.Context())
 		if p == nil {
 			return nil
 		}
-		return newApplicationServer(apps, p.Actor(), appID)
+		develop := p.KeyDevelop || p.KeyACL.Applications.Edit
+		return newApplicationServer(apps, cat, p.Actor(), appID, develop)
 	}, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: 256 << 10})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := auth.FromContext(r.Context())
@@ -511,13 +610,17 @@ func ApplicationHandler(apps Applications, ac *access.Checker, appID string) htt
 			writeErr(w, http.StatusForbidden, types.ErrCodeForbidden, "API key required")
 			return
 		}
-		if _, err := ac.Application(r.Context(), p.Actor(), appID, access.Configure); err != nil {
+		act := access.Run
+		if p.KeyDevelop || p.KeyACL.Applications.Edit {
+			act = access.Configure
+		}
+		if _, err := ac.Application(r.Context(), p.Actor(), appID, act); err != nil {
 			var se *service.Error
 			if errors.As(err, &se) && se.Code == types.ErrCodeNotFound {
 				writeErr(w, http.StatusNotFound, types.ErrCodeNotFound, "application not found")
 				return
 			}
-			writeErr(w, http.StatusForbidden, types.ErrCodeForbidden, "application MCP requires a develop key bound to this application")
+			writeErr(w, http.StatusForbidden, types.ErrCodeForbidden, "application MCP requires an application key bound to this application")
 			return
 		}
 		h.ServeHTTP(w, r)

@@ -245,13 +245,13 @@ func Handler(d Deps) http.Handler {
 	// Empty and single-slash cover the workspace endpoint; deeper paths
 	// 404 — streamable HTTP has no subpaths.
 	mcpGroup.Any("/instances/:id", func(c *gin.Context) {
-		mcpapi.InstanceHandler(d.Sandbox, d.Access, c.Param("id"), d.Render).ServeHTTP(c.Writer, c.Request)
+		mcpapi.InstanceHandler(d.Sandbox, d.Access, c.Param("id"), d.Catalog, d.Render).ServeHTTP(c.Writer, c.Request)
 	})
 	mcpGroup.Any("/applications/:id", func(c *gin.Context) {
-		mcpapi.ApplicationHandler(d.Application, d.Access, c.Param("id")).ServeHTTP(c.Writer, c.Request)
+		mcpapi.ApplicationHandler(d.Application, d.Access, c.Param("id"), d.Catalog).ServeHTTP(c.Writer, c.Request)
 	})
-	mcpGroup.Any("", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Render)))
-	mcpGroup.Any("/", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Render)))
+	mcpGroup.Any("", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Catalog, d.Render)))
+	mcpGroup.Any("/", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Catalog, d.Render)))
 
 	r.NoRoute(d.noRoute())
 	return d.Previews.Wrap(r)

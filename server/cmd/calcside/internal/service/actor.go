@@ -6,6 +6,7 @@ package service
 import (
 	"encoding/json"
 
+	"calcside/internal/store"
 	"calcside/internal/types"
 )
 
@@ -28,6 +29,9 @@ type Actor struct {
 	// KeyDevelop raises an application-bound key's ceiling to Configure
 	// on its bound application (never publish, delete or other objects).
 	KeyDevelop bool
+	// KeyACL is the workspace authority of an unbound workspace key.
+	// Empty keeps legacy key behavior; resource keys ignore it.
+	KeyACL store.KeyACL
 	// KeyBoundID binds the key to one resource — an instance or an
 	// application, distinguished by id prefix; everything else is hidden.
 	KeyBoundID string
@@ -43,3 +47,8 @@ func (a Actor) ViaKey() bool { return a.Kind == types.AuthAPIKey }
 // Restricted reports whether the actor is an API key carrying an
 // instance spec — it may only create and use instances from that spec.
 func (a Actor) Restricted() bool { return len(a.KeySpec) > 0 }
+
+// HasWorkspaceACL reports whether the actor is an unbound key with an ACL.
+func (a Actor) HasWorkspaceACL() bool {
+	return a.ViaKey() && a.KeyBoundID == "" && !a.KeyACL.Empty()
+}
