@@ -111,28 +111,31 @@ func updateFrom(app *store.Application, version int64) application.UpdateRequest
 	}
 }
 
-// rawArg re-encodes a free-form JSON tool argument; nil stays nil.
-func rawArg(v any) json.RawMessage {
-	if v == nil {
-		return nil
+// rawToolArg extracts one free-form argument from the original request.
+// Decoding through any would round large integers through float64 and would
+// erase the difference between an omitted field and an explicit null.
+func rawToolArg(req *mcp.CallToolRequest, name string) (json.RawMessage, bool) {
+	if req == nil || req.Params == nil || len(req.Params.Arguments) == 0 {
+		return nil, false
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(req.Params.Arguments, &fields); err != nil {
+		return nil, false
 	}
-	return b
+	raw, ok := fields[name]
+	return raw, ok
 }
 
 // schemaArg maps an update_settings schema argument: clear resets it to
 // the default open object, absent keeps the current schema.
-func schemaArg(arg any, clear bool, cur json.RawMessage) json.RawMessage {
+func schemaArg(raw json.RawMessage, present, clear bool, cur json.RawMessage) json.RawMessage {
 	switch {
 	case clear:
 		return nil
-	case arg == nil:
+	case !present:
 		return cur
 	}
-	return rawArg(arg)
+	return raw
 }
 
 // appOutline renders the draft for an agent: header, contract, spec,
@@ -364,7 +367,7 @@ func newApplicationServer(apps Applications, a service.Actor, id string) *mcp.Se
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "update_settings",
 		Description: "Change the draft's name, spec (capabilities, modules, secrets refs, policies, limits — the full object replaces the current spec) and/or input_schema / output_schema (JSON Schema objects; clear_input_schema / clear_output_schema reset to the default open object). Omitted fields are unchanged. Optional version guards against concurrent edits."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in updateSettingsArgs) (*mcp.CallToolResult, any, error) {
+		func(ctx context.Context, req *mcp.CallToolRequest, in updateSettingsArgs) (*mcp.CallToolResult, any, error) {
 			v, err := get(ctx)
 			if err != nil {
 				return errText(err), nil, nil
@@ -377,11 +380,13 @@ func newApplicationServer(apps Applications, a service.Actor, id string) *mcp.Se
 			if strings.TrimSpace(in.Name) != "" {
 				r.Name = in.Name
 			}
-			if in.Spec != nil {
-				r.Spec = rawArg(in.Spec)
+			if spec, ok := rawToolArg(req, "spec"); ok {
+				r.Spec = spec
 			}
-			r.InputSchema = schemaArg(in.InputSchema, in.ClearInputSchema, r.InputSchema)
-			r.OutputSchema = schemaArg(in.OutputSchema, in.ClearOutputSchema, r.OutputSchema)
+			inSchema, hasInSchema := rawToolArg(req, "input_schema")
+			outSchema, hasOutSchema := rawToolArg(req, "output_schema")
+			r.InputSchema = schemaArg(inSchema, hasInSchema, in.ClearInputSchema, r.InputSchema)
+			r.OutputSchema = schemaArg(outSchema, hasOutSchema, in.ClearOutputSchema, r.OutputSchema)
 			nv, err := save(ctx, r)
 			if err != nil {
 				return errText(err), nil, nil
@@ -390,14 +395,14 @@ func newApplicationServer(apps Applications, a service.Actor, id string) *mcp.Se
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "test",
 		Description: "Run the CURRENT draft once in a fresh ephemeral replica (the same boundary a release would get) and return output, stdout and error. input is the JSON object passed to main (default {}). entry names another top-level one-argument function to call as a debug run: input is passed verbatim, no schema checks, no run record. A main run that reaches interrupt.wait reports the waiting interrupt; resolve it in the console Inbox or cover it with a test case."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in appTestArgs) (*mcp.CallToolResult, any, error) {
+		func(ctx context.Context, req *mcp.CallToolRequest, in appTestArgs) (*mcp.CallToolResult, any, error) {
 			v, err := get(ctx)
 			if err != nil {
 				return errText(err), nil, nil
 			}
-			input := rawArg(in.Input)
-			if input == nil {
-				input = json.RawMessage(`{}`)
+			input := json.RawMessage(`{}`)
+			if raw, ok := rawToolArg(req, "input"); ok {
+				input = raw
 			}
 			rv, err := apps.Test(ctx, a, id, v.Application.Version, input, in.Entry)
 			if err != nil {
@@ -419,16 +424,18 @@ func newApplicationServer(apps Applications, a service.Actor, id string) *mcp.Se
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "save_test_case",
 		Description: "Create a test case, or update one when id is given. Fields: name, description, input (JSON object), interrupts (per interrupt.wait turn: expect_handler, expect_context, context_match_mode exact|subset, resolution resolved|expired, event), expect_status succeeded|error, expected_output (JSON), output_match_mode exact|subset, expected_error_code. A full-suite pass on the current candidate is what the publish gate checks."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in saveTestCaseArgs) (*mcp.CallToolResult, any, error) {
+		func(ctx context.Context, req *mcp.CallToolRequest, in saveTestCaseArgs) (*mcp.CallToolResult, any, error) {
 			var turns []store.ApplicationTestInterrupt
-			if in.Interrupts != nil {
-				if err := json.Unmarshal(rawArg(in.Interrupts), &turns); err != nil {
+			if raw, ok := rawToolArg(req, "interrupts"); ok {
+				if err := json.Unmarshal(raw, &turns); err != nil {
 					return errText(service.Errf(types.ErrCodeBadRequest, "interrupts: %v", err)), nil, nil
 				}
 			}
+			input, _ := rawToolArg(req, "input")
+			expectedOutput, _ := rawToolArg(req, "expected_output")
 			tc := application.TestCaseInput{
-				Name: in.Name, Description: in.Description, Input: rawArg(in.Input), Interrupts: turns,
-				ExpectStatus: in.ExpectStatus, ExpectedOutput: rawArg(in.ExpectedOutput),
+				Name: in.Name, Description: in.Description, Input: input, Interrupts: turns,
+				ExpectStatus: in.ExpectStatus, ExpectedOutput: expectedOutput,
 				OutputMatchMode: in.OutputMatchMode, ExpectedErrorCode: in.ExpectedErrorCode,
 			}
 			var out *store.ApplicationTestCase

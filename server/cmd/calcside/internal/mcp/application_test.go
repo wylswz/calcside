@@ -229,3 +229,72 @@ func TestApplicationMCPDevelop(t *testing.T) {
 		t.Fatalf("expected missing RATE diagnostic: %s", out)
 	}
 }
+
+func TestApplicationMCPJSONPayloads(t *testing.T) {
+	e := newAppEnv(t)
+	id := e.app(t, "json payloads")
+	cs := connect(t, e.url(id), e.key(t, id, true))
+	const big = int64(9007199254740993)
+	const bigText = "9007199254740993"
+
+	code := `def main(input):
+    return {"unexpected": True}
+
+def echo(input):
+    if input == None:
+        return {"kind": "null"}
+    return {"kind": "object", "n": input.get("n")}
+`
+	if out, isErr := call(t, cs, "write_section", map[string]any{"name": "main", "code": code}); isErr {
+		t.Fatalf("write main: %s", out)
+	}
+	if out, isErr := call(t, cs, "test", map[string]any{"input": map[string]any{"n": big}, "entry": "echo"}); isErr || !strings.Contains(out, bigText) {
+		t.Fatalf("large integer input rounded or run failed: %s", out)
+	}
+	if out, isErr := call(t, cs, "test", map[string]any{"input": nil, "entry": "echo"}); isErr || !strings.Contains(out, `"kind":"null"`) {
+		t.Fatalf("explicit null input became an object or run failed: %s", out)
+	}
+
+	settings := map[string]any{
+		"spec":         map[string]any{"capabilities": map[string]any{"io": map[string]any{"max_output_bytes": big}}},
+		"input_schema": map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"const": big}}},
+	}
+	if out, isErr := call(t, cs, "update_settings", settings); isErr {
+		t.Fatalf("settings: %s", out)
+	}
+	v, err := e.apps.Get(context.Background(), e.owner, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(v.Application.Spec), bigText) || !strings.Contains(string(v.Application.InputSchema), bigText) {
+		t.Fatalf("large integers rounded in settings: spec=%s schema=%s", v.Application.Spec, v.Application.InputSchema)
+	}
+
+	save := map[string]any{
+		"name":            "null assertion",
+		"input":           map[string]any{},
+		"expected_output": nil,
+		"interrupts": []any{map[string]any{
+			"expect_handler": "resume",
+			"expect_context": map[string]any{"id": big},
+			"event":          map[string]any{"id": big},
+		}},
+	}
+	if out, isErr := call(t, cs, "save_test_case", save); isErr {
+		t.Fatalf("save case: %s", out)
+	}
+	cases, _, err := e.apps.ListTestCases(context.Background(), e.owner, id)
+	if err != nil || len(cases) != 1 {
+		t.Fatalf("list cases: %v %v", cases, err)
+	}
+	tc := cases[0]
+	if string(tc.ExpectedOutput) != "null" {
+		t.Fatalf("explicit null expected output lost: %q", string(tc.ExpectedOutput))
+	}
+	if len(tc.Interrupts) != 1 || !strings.Contains(string(tc.Interrupts[0].ExpectContext), bigText) || !strings.Contains(string(tc.Interrupts[0].Event), bigText) {
+		t.Fatalf("interrupt payload rounded: %+v", tc.Interrupts)
+	}
+	if out, isErr := call(t, cs, "run_test_cases", map[string]any{}); !isErr || !strings.Contains(out, "0/1 passed") {
+		t.Fatalf("null output assertion did not run: %s", out)
+	}
+}
