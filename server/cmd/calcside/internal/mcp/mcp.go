@@ -64,11 +64,11 @@ type Catalog interface {
 	Extensions(ctx context.Context) catalog.ExtensionsView
 }
 
-const instructions = "Calcside runs Starlark in capability-gated instances with durable notebook sections — the notebook is a dependency graph: a section reads names other sections define, and running a section first runs every upstream section that is not fresh, in dependency order. Call create_instance first, follow the returned prompt, then exec on the returned instance_id — exec requires section={name, description}: every execution belongs to a section. notebook shows the outline (states, defines, reads name ← provider, blocked diagnostics); run_sections executes sections in dependency order; add_section writes code without running it. Denied or policy_denied results mean the boundary refused the call — do not retry the same action."
+const instructions = "Calcside has two resource kinds. An INSTANCE is an ephemeral, TTL-bound sandbox for exploration: create_instance, exec, run_sections and add_section act on it, and notebook sections are its code units. An APPLICATION is a durable service with a draft and immutable releases: list_applications and create_application discover/create one, then use its /mcp/applications/{id} endpoint to edit and test the draft; publishing stays human. Do not treat an application as a throwaway instance. Sections are modules: give each one responsibility, put shared constants/helpers in named sections, and let main orchestrate; names flow through the dependency graph, not page order. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operation names/parameters, config fields and dependencies; never guess an operation or config shape. Denied or policy_denied results mean the boundary refused the call — do not retry the same action."
 
-const readOnlyInstructions = "Calcside read-only MCP access: this key may inspect instance notebooks and files but cannot create instances or run code. Call notebook for an instance outline, read_section for one section, and list_files / read_file for files. Mutating and execution tools are intentionally absent."
+const readOnlyInstructions = "Calcside read-only MCP access: this key may inspect instance notebooks and files but cannot create instances or run code. An instance is an ephemeral sandbox; an application is a durable service reached at /mcp/applications/{id}. Call notebook for an instance outline, read_section for one section, and list_files / read_file for files. Mutating and execution tools are intentionally absent."
 
-const appWorkspaceInstructions = "Calcside workspace App development: use list_applications to inspect existing applications and create_application to create a draft. After creation, connect to its /mcp/applications/{id} endpoint to edit and test the draft. Publishing, rollback and deletion stay in the console."
+const appWorkspaceInstructions = "Calcside workspace App development: an APPLICATION is a durable service with a draft and immutable releases, not an ephemeral instance. Use list_applications to inspect existing applications and create_application to create a draft. After creation, connect to its /mcp/applications/{id} endpoint to edit and test the draft. Sections are modules: one responsibility each, shared helpers/constants in named sections, and main orchestrates. Before adding an extension, call extensions and use the returned source@version, operations, parameters, config fields and dependencies. Publishing, rollback and deletion stay in the console."
 
 func errText(err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
@@ -285,7 +285,7 @@ func addExtensionTool(srv *mcp.Server, cat Catalog) {
 		return
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "extensions",
-		Description: "List available extension sources, versions, descriptions, dependencies, operations, operation parameters and config fields. Read-only; secret values are never returned."},
+		Description: "Call this before adding or configuring an extension. Returns canonical sources, versions, descriptions, dependencies, operations, operation parameters and config fields. Read-only; secret values are never returned."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			res, err := jsonText(cat.Extensions(ctx))
 			return res, nil, err
@@ -328,7 +328,7 @@ func newServerMode(sb Sandbox, a service.Actor, bound string, boundIn *store.Ins
 	addExtensionTool(srv, cat)
 	if bound == "" && instCreate {
 		mcp.AddTool(srv, &mcp.Tool{Name: "create_instance",
-			Description: "Create an instance from this key's instance spec. Returns instance_id, expires_at and the agent prompt."},
+			Description: "Create an ephemeral sandbox instance (not a durable application) from this key's instance spec. Returns instance_id, expires_at and the agent prompt."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in createArgs) (*mcp.CallToolResult, any, error) {
 				body, _ := json.Marshal(in)
 				inst, err := sb.Create(ctx, a, body)

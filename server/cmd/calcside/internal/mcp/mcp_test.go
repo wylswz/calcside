@@ -927,3 +927,17 @@ func TestExtensionDiscoveryTool(t *testing.T) {
 		t.Fatalf("extensions output: %s", out)
 	}
 }
+
+func TestAgentGuidanceDistinguishesResourcesAndExtensions(t *testing.T) {
+	for name, text := range map[string]string{
+		"workspace": instructions,
+		"app":       appInstructions,
+		"appdev":    appWorkspaceInstructions,
+	} {
+		for _, want := range []string{"ephemeral", "durable", "extensions", "modules"} {
+			if !strings.Contains(strings.ToLower(text), want) {
+				t.Fatalf("%s guidance missing %q: %s", name, want, text)
+			}
+		}
+	}
+}

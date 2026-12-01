@@ -41,7 +41,7 @@ type Applications interface {
 	List(ctx context.Context, a service.Actor, after string, limit int) ([]*application.View, error)
 }
 
-const appInstructions = "Calcside application development: this server edits ONE application's real draft — a Starlark notebook of sections. Section main must define main(input): it receives the JSON input object and returns a JSON object. Sections share top-level names through the dependency graph (a section reads names other sections define); there is no execution order by position. Call application first for the outline (sections, defines, reads name ← provider, entries, diagnostics, contract and spec). Edit with write_section / delete_section / update_settings, run the draft with test (entry runs any top-level one-argument function as a debug call), keep regression cases with save_test_case + run_test_cases, and finish with check_release. Every write is version-checked; pass the version you last read to avoid clobbering a concurrent console edit. help(name) inside code documents stdlib modules and capability ops. Publishing is a human action in the console — there is no publish tool. Denied or policy_denied results mean the boundary refused the call — do not retry the same action."
+const appInstructions = "Calcside application development: this is a DURABLE APPLICATION draft, not an ephemeral instance. The application is a Starlark notebook with a draft and immutable releases; section main defines main(input) and returns a JSON object. Treat sections as modules: one responsibility per section, shared constants/helpers in named sections, and main orchestrates; sections share top-level names through the dependency graph and page order is not execution order. Call application first for the outline. Edit with write_section / delete_section / update_settings, run the draft with test (entry is a debug call), keep regression cases with save_test_case + run_test_cases, and finish with check_release. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operations, parameters, config fields and dependencies; never guess. Every write is version-checked; pass the version you last read. help(name) inside code documents stdlib modules and capability ops. Publishing is a human action — there is no publish tool. Denied or policy_denied results mean the boundary refused the call — do not retry the same action."
 
 const appInvokeInstructions = "Calcside application invoke: this server is pinned to ONE published application. Call application for its contract and published status, then invoke with the JSON input object to call the live release. Draft editing, publishing, rollback and deletion are not available to this key."
 
@@ -135,7 +135,7 @@ func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.
 	}
 	if create {
 		mcp.AddTool(srv, &mcp.Tool{Name: "create_application",
-			Description: "Create an application draft in this workspace. Returns the application id, draft version and its /mcp/applications/{id} path. Publishing stays human."},
+			Description: "Create a durable application draft (not an ephemeral instance) in this workspace. Returns the application id, draft version and its /mcp/applications/{id} path. Use sections as modules; publishing stays human."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in appCreateArgs) (*mcp.CallToolResult, any, error) {
 				v, err := apps.Create(ctx, a, application.CreateRequest{Name: in.Name})
 				if err != nil {
@@ -394,7 +394,7 @@ func newApplicationServer(apps Applications, cat Catalog, a service.Actor, id st
 			return errText(service.NotFound("section not found")), nil, nil
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "write_section",
-		Description: "Create or replace one draft section WITHOUT running it. Args: name ([a-z][a-z0-9_]{0,47}), code, optional after (place the section after this one; \"^\" puts it first; omitted keeps an existing section's position and appends a new one), optional version (the draft version you last read; a stale version fails instead of overwriting). Returns the new draft version and graph diagnostics for the section."},
+		Description: "Create or replace one draft section WITHOUT running it. Treat sections as modules: one responsibility each, shared helpers/constants in named sections, main orchestrates. Args: name ([a-z][a-z0-9_]{0,47}), code, optional after (\"^\" puts it first; omitted keeps position or appends), optional version. Returns the new draft version and graph diagnostics."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in writeSectionArgs) (*mcp.CallToolResult, any, error) {
 			v, err := get(ctx)
 			if err != nil {
