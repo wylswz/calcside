@@ -64,8 +64,9 @@ func (s *Service) ListKeys(ctx context.Context, a service.Actor) ([]*store.APIKe
 // spec makes a restricted key and requires maxInstances ≥ 1 (bounded by
 // the per-user limit when configured); a nil spec is full access and
 // maxInstances must be absent. instanceID or applicationID binds the
-// key to that one resource.
-func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, expiresInSeconds int64, spec json.RawMessage, maxInstances int, viewOnly bool, instanceID, applicationID string) (*store.APIKey, string, error) {
+// key to that one resource; develop (application keys only) lets the
+// key edit and test that application's draft.
+func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, expiresInSeconds int64, spec json.RawMessage, maxInstances int, viewOnly bool, instanceID, applicationID string, develop bool) (*store.APIKey, string, error) {
 	if err := s.session(ctx, a); err != nil {
 		return nil, "", err
 	}
@@ -89,6 +90,9 @@ func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, e
 	if viewOnly && len(spec) > 0 {
 		return nil, "", service.Errf(types.ErrCodeBadSpec, "view_only cannot combine with a restricted spec")
 	}
+	if develop && applicationID == "" {
+		return nil, "", service.Errf(types.ErrCodeBadSpec, "develop requires application_id")
+	}
 	var boundIn *store.Instance
 	var boundApp *store.Application
 	switch {
@@ -111,7 +115,11 @@ func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, e
 			return nil, "", service.Errf(types.ErrCodeBadSpec, "application_id cannot combine with spec or view_only")
 		}
 		var err error
-		boundApp, err = s.access.Application(ctx, a, applicationID, access.Run)
+		act := access.Run
+		if develop {
+			act = access.Configure
+		}
+		boundApp, err = s.access.Application(ctx, a, applicationID, act)
 		if err != nil {
 			return nil, "", err
 		}
@@ -129,6 +137,7 @@ func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, e
 	key.MaxInstances = maxInstances
 	key.WorkspaceID = a.WorkspaceID
 	key.ViewOnly = viewOnly
+	key.Develop = develop
 	if boundIn != nil {
 		key.BoundID = boundIn.ID
 		key.WorkspaceID = boundIn.WorkspaceID

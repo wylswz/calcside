@@ -129,7 +129,7 @@ func newRelease(app *store.Application, b *sandbox.Boundary, at time.Time) (*sto
 // audit -> reject failed prepare -> atomic store CAS. No DB write until
 // the program proves it can initialize.
 func (s *Service) Publish(ctx context.Context, a service.Actor, id string, version int64) (*View, error) {
-	app, err := s.o.Access.Application(ctx, a, id, access.Configure)
+	app, err := s.o.Access.ApplicationRelease(ctx, a, id)
 	if err != nil {
 		return nil, err
 	}

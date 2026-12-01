@@ -25,6 +25,9 @@ type Actor struct {
 	KeyMaxInstances int
 	// KeyViewOnly caps a key's ceiling at View.
 	KeyViewOnly bool
+	// KeyDevelop raises an application-bound key's ceiling to Configure
+	// on its bound application (never publish, delete or other objects).
+	KeyDevelop bool
 	// KeyBoundID binds the key to one resource — an instance or an
 	// application, distinguished by id prefix; everything else is hidden.
 	KeyBoundID string

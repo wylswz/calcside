@@ -641,7 +641,7 @@ func (s *Service) RollbackRelease(ctx context.Context, a service.Actor, id strin
 	if note != "" && (!utf8.ValidString(note) || utf8.RuneCountInString(note) > 500) {
 		return nil, nil, service.BadRequest("note exceeds 500 runes or is not UTF-8")
 	}
-	app, err := s.o.Access.Application(ctx, a, id, access.Configure)
+	app, err := s.o.Access.ApplicationRelease(ctx, a, id)
 	if err != nil {
 		return nil, nil, err
 	}

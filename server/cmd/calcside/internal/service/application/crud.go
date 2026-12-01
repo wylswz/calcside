@@ -256,7 +256,7 @@ func (s *Service) List(ctx context.Context, a service.Actor, after string, limit
 }
 
 func (s *Service) Delete(ctx context.Context, a service.Actor, id string, version int64) error {
-	app, err := s.o.Access.Application(ctx, a, id, access.Configure)
+	app, err := s.o.Access.ApplicationRelease(ctx, a, id)
 	if err != nil {
 		return err
 	}

@@ -81,6 +81,12 @@ func interruptBound(a service.Actor) bool {
 }
 
 func (c *Checker) check(ctx context.Context, a service.Actor, wsID string, act Action, hidden error) error {
+	return c.checkCeiling(ctx, a, wsID, act, ceiling(a), hidden)
+}
+
+// checkCeiling is check with an explicit key ceiling, for the one
+// object a develop key may configure.
+func (c *Checker) checkCeiling(ctx context.Context, a service.Actor, wsID string, act, ceil Action, hidden error) error {
 	if interruptBound(a) {
 		return hidden
 	}
@@ -94,7 +100,7 @@ func (c *Checker) check(ctx context.Context, a service.Actor, wsID string, act A
 		}
 		return service.Internal(err)
 	}
-	if act <= ceiling(a) && roleActions[role][act] {
+	if act <= ceil && roleActions[role][act] {
 		return nil
 	}
 	if roleActions[role][View] {
@@ -300,8 +306,8 @@ func (c *Checker) Instances(ctx context.Context, a service.Actor) (store.Instanc
 // ceiling rules as instances. Restricted keys never see apps; a bound
 // key only sees the app it is bound to — a key bound to an instance is
 // hidden everywhere because no app carries its bound id. A full key
-// may Run, a view-only key may View, sessions Configure when they hold
-// editor/owner.
+// may Run, a view-only key may View, a develop key may Configure its
+// bound application, sessions Configure when they hold editor/owner.
 func (c *Checker) Application(ctx context.Context, a service.Actor, id string, act Action) (*store.Application, error) {
 	hidden := service.NotFound("application not found")
 	if a.Restricted() || (a.KeyBoundID != "" && a.KeyBoundID != id) {
@@ -314,8 +320,26 @@ func (c *Checker) Application(ctx context.Context, a service.Actor, id string, a
 		}
 		return nil, service.Internal(err)
 	}
-	if err := c.check(ctx, a, row.WorkspaceID, act, hidden); err != nil {
+	ceil := ceiling(a)
+	if a.KeyDevelop && a.KeyBoundID == id && !a.KeyViewOnly {
+		ceil = Configure
+	}
+	if err := c.checkCeiling(ctx, a, row.WorkspaceID, act, ceil, hidden); err != nil {
 		return nil, err
+	}
+	return row, nil
+}
+
+// ApplicationRelease authorizes changing what an application serves
+// (publish, rollback) or deleting it: Configure, and never by API key —
+// a develop key edits and tests the draft, the human ships it.
+func (c *Checker) ApplicationRelease(ctx context.Context, a service.Actor, id string) (*store.Application, error) {
+	row, err := c.Application(ctx, a, id, Configure)
+	if err != nil {
+		return nil, err
+	}
+	if a.ViaKey() {
+		return nil, service.Forbidden("publish, rollback and delete require a console session")
 	}
 	return row, nil
 }

@@ -1539,6 +1539,8 @@ export interface components {
             instance_id?: string;
             /** @description when set the key can only reach this application */
             application_id?: string;
+            /** @description application key that may also edit and test the draft (never publish) */
+            develop?: boolean;
         };
         CreateKeyRequest: {
             name: string;
@@ -1554,6 +1556,8 @@ export interface components {
             instance_id?: string;
             /** @description bind the key to this application only (view + invoke); mutually exclusive with spec, view_only and instance_id */
             application_id?: string;
+            /** @description with application_id, also lets the key edit the draft, run draft tests and manage test cases (requires editor); publish, rollback and delete stay console-only */
+            develop?: boolean;
         };
         /** @enum {string} */
         MemberRole: "viewer" | "editor" | "owner";

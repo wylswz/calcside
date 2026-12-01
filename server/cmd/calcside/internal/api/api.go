@@ -247,6 +247,9 @@ func Handler(d Deps) http.Handler {
 	mcpGroup.Any("/instances/:id", func(c *gin.Context) {
 		mcpapi.InstanceHandler(d.Sandbox, d.Access, c.Param("id"), d.Render).ServeHTTP(c.Writer, c.Request)
 	})
+	mcpGroup.Any("/applications/:id", func(c *gin.Context) {
+		mcpapi.ApplicationHandler(d.Application, d.Access, c.Param("id")).ServeHTTP(c.Writer, c.Request)
+	})
 	mcpGroup.Any("", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Render)))
 	mcpGroup.Any("/", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Render)))
 

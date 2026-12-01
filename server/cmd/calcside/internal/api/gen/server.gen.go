@@ -912,10 +912,13 @@ type APIErrorCode string
 // APIKey defines model for APIKey.
 type APIKey struct {
 	// ApplicationId when set the key can only reach this application
-	ApplicationId *string    `json:"application_id,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	Id            string     `json:"id"`
+	ApplicationId *string   `json:"application_id,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+
+	// Develop application key that may also edit and test the draft (never publish)
+	Develop   *bool      `json:"develop,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Id        string     `json:"id"`
 
 	// InstanceId when set the key can only reach this instance
 	InstanceId *string    `json:"instance_id,omitempty"`
@@ -1370,8 +1373,11 @@ type ContractDocument struct {
 // CreateKeyRequest defines model for CreateKeyRequest.
 type CreateKeyRequest struct {
 	// ApplicationId bind the key to this application only (view + invoke); mutually exclusive with spec, view_only and instance_id
-	ApplicationId    *string `json:"application_id,omitempty"`
-	ExpiresInSeconds *int64  `json:"expires_in_seconds,omitempty"`
+	ApplicationId *string `json:"application_id,omitempty"`
+
+	// Develop with application_id, also lets the key edit the draft, run draft tests and manage test cases (requires editor); publish, rollback and delete stay console-only
+	Develop          *bool  `json:"develop,omitempty"`
+	ExpiresInSeconds *int64 `json:"expires_in_seconds,omitempty"`
 
 	// InstanceId bind the key to this instance only; mutually exclusive with spec, view_only and application_id
 	InstanceId *string `json:"instance_id,omitempty"`
