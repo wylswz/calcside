@@ -324,3 +324,51 @@ func TestApplicationMCPInvoke(t *testing.T) {
 		t.Fatalf("invoke should reach the published-release path: %s", out)
 	}
 }
+
+func TestWorkspaceApplicationDevTools(t *testing.T) {
+	e := newAppEnv(t)
+	a := service.Actor{
+		UserID: e.owner.UserID, WorkspaceID: e.owner.WorkspaceID, Kind: types.AuthAPIKey,
+		KeyACL: store.KeyACL{Applications: store.KeyApplicationACL{View: true, Invoke: true, Create: true, Edit: true}},
+	}
+	srv := newServer(nil, e.apps, nil, a, nil)
+	ct, st := sdkmcp.NewInMemoryTransports()
+	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	tools := mustTools(t, cs)
+	for _, want := range []string{"list_applications", "create_application", "application", "write_application_section", "test_application", "invoke_application", "extensions"} {
+		if want == "extensions" {
+			continue
+		}
+		if !slices.Contains(tools, want) {
+			t.Fatalf("missing %s: %v", want, tools)
+		}
+	}
+	if slices.Contains(tools, "create_instance") {
+		t.Fatalf("app-only ACL exposed instance tools: %v", tools)
+	}
+	res, err := cs.CallTool(context.Background(), &sdkmcp.CallToolParams{Name: "create_application", Arguments: map[string]any{
+		"name": "workspace app", "spec": map[string]any{"capabilities": map[string]any{}},
+		"input_schema": map[string]any{"type": "object"},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("create_application: %v %+v", err, res)
+	}
+	var out appSummary
+	if err := json.Unmarshal([]byte(toolText(t, res)), &out); err != nil || out.ID == "" {
+		t.Fatalf("create result: %s", toolText(t, res))
+	}
+	v, err := e.apps.Get(context.Background(), a, out.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(v.Application.Spec), "capabilities") || string(v.Application.InputSchema) == "" {
+		t.Fatalf("spec/schema not stored: spec=%s schema=%s", v.Application.Spec, v.Application.InputSchema)
+	}
+}

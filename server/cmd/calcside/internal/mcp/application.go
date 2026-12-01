@@ -41,7 +41,7 @@ type Applications interface {
 	List(ctx context.Context, a service.Actor, after string, limit int) ([]*application.View, error)
 }
 
-const appInstructions = "Calcside application development: this is a DURABLE APPLICATION draft, not an ephemeral instance. The application is a Starlark notebook with a draft and immutable releases; section main defines main(input) and returns a JSON object. Treat sections as modules: one responsibility per section, shared constants/helpers in named sections, and main orchestrates; sections share top-level names through the dependency graph and page order is not execution order. Call application first for the outline. Edit with write_section / delete_section / update_settings, run the draft with test (entry is a debug call), keep regression cases with save_test_case + run_test_cases, and finish with check_release. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operations, parameters, config fields and dependencies; never guess. Every write is version-checked; pass the version you last read. help(name) inside code documents stdlib modules and capability ops. Publishing is a human action — there is no publish tool. Denied or policy_denied results mean the boundary refused the call — do not retry the same action."
+const appInstructions = "Calcside application development: this is a DURABLE APPLICATION draft, not an ephemeral instance. The application is a Starlark notebook with a draft and immutable releases; section main defines main(input) and returns a JSON object. Treat sections as modules: one responsibility per section, shared constants/helpers in named sections, and main orchestrates; sections share top-level names through the dependency graph and page order is not execution order. Call application first for the outline. Edit with write_section / delete_section / update_settings, run the draft with test (entry is a debug call), keep regression cases with save_test_case + run_test_cases, and finish with check_release. Before adding or configuring an extension, call extensions and use the returned canonical source@version, operations, parameters, config fields and dependencies; never guess. Every write is version-checked; pass the version you last read. help(name) inside code documents stdlib modules and capability ops. Publishing is a human action — there is no publish tool. Denied or policy_denied results mean the boundary refused the call — do not retry the same action." + appSpecGuide
 
 const appInvokeInstructions = "Calcside application invoke: this server is pinned to ONE published application. Call application for its contract and published status, then invoke with the JSON input object to call the live release. Draft editing, publishing, rollback and deletion are not available to this key."
 
@@ -85,7 +85,10 @@ type appInvokeArgs struct {
 }
 
 type appCreateArgs struct {
-	Name string `json:"name,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Spec         any    `json:"spec,omitempty"`
+	InputSchema  any    `json:"input_schema,omitempty"`
+	OutputSchema any    `json:"output_schema,omitempty"`
 }
 
 type appSummary struct {
@@ -96,25 +99,28 @@ type appSummary struct {
 	MCPPath string `json:"mcp_path"`
 }
 
-func workspaceApplicationACL(a service.Actor) (view, create bool) {
+func workspaceApplicationACL(a service.Actor) workspaceAppPerms {
 	if a.HasWorkspaceACL() {
-		return a.KeyACL.Applications.View, a.KeyACL.Applications.Create
+		return workspaceAppPerms{
+			view: a.KeyACL.Applications.View, invoke: a.KeyACL.Applications.Invoke,
+			create: a.KeyACL.Applications.Create, edit: a.KeyACL.Applications.Edit,
+		}
 	}
 	if a.ViaKey() && a.KeyBoundID == "" && !a.Restricted() {
-		return true, !a.KeyViewOnly
+		return workspaceAppPerms{view: true, invoke: !a.KeyViewOnly, create: !a.KeyViewOnly, edit: !a.KeyViewOnly}
 	}
-	return false, false
+	return workspaceAppPerms{}
 }
 
 func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.Actor) {
 	if apps == nil {
 		return
 	}
-	view, create := workspaceApplicationACL(a)
-	if !view && !create {
+	p := workspaceApplicationACL(a)
+	if !p.view && !p.create {
 		return
 	}
-	if view {
+	if p.view {
 		mcp.AddTool(srv, &mcp.Tool{Name: "list_applications",
 			Description: "List applications in this workspace with their status, draft version and application MCP path. Read-only."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -133,11 +139,21 @@ func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.
 				return res, nil, err
 			})
 	}
-	if create {
+	if p.create {
 		mcp.AddTool(srv, &mcp.Tool{Name: "create_application",
-			Description: "Create a durable application draft (not an ephemeral instance) in this workspace. Returns the application id, draft version and its /mcp/applications/{id} path. Use sections as modules; publishing stays human."},
-			func(ctx context.Context, _ *mcp.CallToolRequest, in appCreateArgs) (*mcp.CallToolResult, any, error) {
-				v, err := apps.Create(ctx, a, application.CreateRequest{Name: in.Name})
+			Description: "Create a durable application draft (not an ephemeral instance) in this workspace. Optional spec, input_schema and output_schema follow the instruction guide; call extensions before configuring an extension. Returns the application id, draft version and its /mcp/applications/{id} path."},
+			func(ctx context.Context, req *mcp.CallToolRequest, in appCreateArgs) (*mcp.CallToolResult, any, error) {
+				cr := application.CreateRequest{Name: in.Name}
+				if raw, ok := rawToolArg(req, "spec"); ok {
+					cr.Spec = raw
+				}
+				if raw, ok := rawToolArg(req, "input_schema"); ok {
+					cr.InputSchema = raw
+				}
+				if raw, ok := rawToolArg(req, "output_schema"); ok {
+					cr.OutputSchema = raw
+				}
+				v, err := apps.Create(ctx, a, cr)
 				if err != nil {
 					return errText(err), nil, nil
 				}
@@ -148,6 +164,7 @@ func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.
 				return res, nil, err
 			})
 	}
+	addWorkspaceApplicationDevTools(srv, apps, a, p)
 }
 
 type saveTestCaseArgs struct {

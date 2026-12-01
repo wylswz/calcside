@@ -934,7 +934,7 @@ func TestAgentGuidanceDistinguishesResourcesAndExtensions(t *testing.T) {
 		"app":       appInstructions,
 		"appdev":    appWorkspaceInstructions,
 	} {
-		for _, want := range []string{"ephemeral", "durable", "extensions", "modules"} {
+		for _, want := range []string{"ephemeral", "durable", "extensions", "modules", "spec"} {
 			if !strings.Contains(strings.ToLower(text), want) {
 				t.Fatalf("%s guidance missing %q: %s", name, want, text)
 			}
