@@ -248,6 +248,28 @@ function Editor({ app, role, userID, qc }: Props) {
   latest.current = draft
   const latestBase = useRef(base)
   latestBase.current = base
+  const adoptServer = useCallback((next: Application) => {
+    const fresh: Saved = { draft: draftOf(next), version: next.version, fp: fp(draftOf(next)) }
+    setDraft(fresh.draft)
+    setBase(fresh)
+    persist(scope, fresh)
+    setFailedFp(null)
+    setWarn('')
+    setOutdated(false)
+    specSeen.current = false
+    setSpecErrs([])
+    setInitialSpec(parseSpec(fresh.draft.spec))
+    setSpecKey((k) => k + 1)
+  }, [scope])
+  // MCP/another tab may advance the draft while this editor is open.
+  // A clean editor adopts the new server draft; local edits stay put and
+  // surface the existing "Saved elsewhere" reload prompt.
+  useEffect(() => {
+    const cur = latestBase.current
+    if (app.version <= cur.version) return
+    if (fp(latest.current) === cur.fp) adoptServer(app)
+    else setReloadOpen((prev) => prev?.version === app.version ? prev : app)
+  }, [app, adoptServer])
   useEffect(() => { mounted.current = true; return () => {
     mounted.current = false
     streamCtl.current.dev?.abort()
@@ -295,7 +317,7 @@ function Editor({ app, role, userID, qc }: Props) {
     try { curParsed = JSON.parse(cur.trim() || 'null') } catch { return } // keep unparseable stored text
     if (!sameJSON(curParsed, built.spec)) edit({ spec: JSON.stringify(built.spec) })
   }, [])
-  type Result = { id: string; output?: unknown; error?: { code: string; message: string }; duration_ms: number; steps: number; streaming?: boolean; stream_items?: number; stream_bytes?: number }
+  type Result = { id: string; output?: unknown; error?: { code: string; message: string }; duration_ms: number; steps: number; streaming?: boolean; stream_items?: number; stream_bytes?: number; sections?: { name: string; status: string }[] }
   type RunView = { result: Result; output_json?: string; run_id?: string; run_status?: string; waiting?: { interrupt_id: string; console_url: string } }
   type StreamView = { started: boolean; text: string; count: number; bytes: number; truncated: boolean; done?: RunView; error?: string; stopped?: boolean }
   // The Invoke card owns its own input/result; neither touches the draft.
@@ -817,6 +839,9 @@ function Editor({ app, role, userID, qc }: Props) {
           busy={busy}
           canRun={canRun}
           onRunEntry={onRunEntry}
+          runBusy={busy === 'run'}
+          runLabel={busy === 'run' ? 'Running…' : 'Run section'}
+          runTrace={outdated ? undefined : run?.result.sections}
           onPublish={onPublish}
           onChange={(update) => edit((cur) => ({ sections: update(cur.sections ?? []) }))}
           saveStatus={<SwapLabel show={saveState} options={['Saved', 'Saving…', 'Unsaved', "Couldn't save"]} />}
@@ -965,9 +990,8 @@ function Editor({ app, role, userID, qc }: Props) {
       {reloadOpen && (
         <Confirm title="Saved elsewhere" confirm="Reload" pending="Loading…" onClose={() => setReloadOpen(null)}
           action={async () => {
-            const a2 = reloadOpen
-            const fresh: Saved = { draft: draftOf(a2), version: a2.version, fp: fp(draftOf(a2)) }
-            setDraft(fresh.draft); setBase(fresh); persist(scope, fresh); setReloadOpen(null); setWarn('')
+            adoptServer(reloadOpen)
+            setReloadOpen(null)
           }}>
           Reload the version saved by another session?
         </Confirm>

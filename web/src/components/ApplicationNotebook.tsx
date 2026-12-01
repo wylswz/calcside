@@ -32,6 +32,9 @@ interface Props {
   busy: string
   canRun: boolean
   onRunEntry: (name: string) => void
+  runBusy?: boolean
+  runLabel?: string
+  runTrace?: { name: string; status: string }[]
   onPublish: () => void
   onChange: (update: (sections: Section[]) => Section[]) => void
   test: ReactNode
@@ -248,7 +251,7 @@ function AppSectionCard({ sec, index, count, ids, movable, canDelete, canAdd, ex
   )
 }
 
-export function ApplicationNotebook({ sections, saved, extensions, readOnly, canRun, onRunEntry, onChange, test, testControls, saveStatus, settingsOpen, setSettingsOpen, settings, visible }: Props) {
+export function ApplicationNotebook({ sections, saved, extensions, readOnly, canRun, onRunEntry, runBusy, runLabel, runTrace, onChange, test, testControls, saveStatus, settingsOpen, setSettingsOpen, settings, visible }: Props) {
   const [params, setParams] = useSearchParams()
   const view = params.get('nbview') === 'graph' ? 'graph' : 'code'
   const selected = params.get('section') ?? ''
@@ -349,7 +352,18 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
     const target = name === mainRename?.from ? mainRename.to : name
     navigate('code', target)
   }, [mainRename, navigate])
-  const testVisible = testOpen && !settingsOpen && view === 'code'
+  const runSectionFromGraph = useCallback((section: string) => {
+    if (!canRun || readOnly) return
+    const entry = entryLabels.get(section)?.split(': ')[1]
+    if (!entry) return
+    setSettingsOpen(false)
+    setTestOpen(true)
+    requestAnimationFrame(() => {
+      document.getElementById('app-input')?.focus()
+    })
+    onRunEntry(entry)
+  }, [canRun, readOnly, entryLabels, onRunEntry, setSettingsOpen])
+  const testVisible = testOpen && !settingsOpen
   // Dock "Configure" opens the workspace — on the narrow layout the
   // rail overlay would cover it, so that one explicit path closes it.
   const openSettings = useCallback(() => {
@@ -765,7 +779,12 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
           onSelect={(n) => navigate('graph', n)}
           onClear={() => navigate('graph', '')}
           onOpenCode={openGraphCode}
-          entryLabels={entryLabels} />
+          entryLabels={entryLabels}
+          canRunSection={canRun}
+          runBusy={runBusy}
+          runLabel={runLabel}
+          onRunSection={runSectionFromGraph}
+          runTrace={runTrace} />
       </NotebookGraphPane>
 
       <div className="appnb-utility" hidden={!testVisible}>

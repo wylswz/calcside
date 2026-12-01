@@ -83,6 +83,11 @@ type ProgramError struct {
 
 // ProgramResult is the outcome of one call; Output is only set on
 // success. Stdout is bounded and secret-redacted.
+type SectionTrace struct {
+	Name   string
+	Status string
+}
+
 type ProgramResult struct {
 	ID     string
 	Output json.RawMessage
@@ -97,6 +102,7 @@ type ProgramResult struct {
 	Streaming   bool
 	StreamItems int64
 	StreamBytes int64
+	Sections    []SectionTrace
 }
 
 // Program is the immutable result of PrepareProgram: compiled sources,
@@ -264,7 +270,8 @@ func (e *Engine) PrepareProgram(ctx context.Context, config ProgramConfig, deps 
 		return nil, res
 	}
 	// Pure init: gate stays disarmed; denied calls fail the prepare.
-	globals, ierr := prog.initNotebook(scope.thread, s, "main")
+	globals, trace, ierr := prog.initNotebook(scope.thread, s, "main")
+	res.Sections = trace
 	if ierr == nil {
 		ierr = checkEntry(globals, "main")
 	}
@@ -437,7 +444,8 @@ func (e *Engine) InvokeProgram(ctx context.Context, program *Program, input json
 		res.Error = progErr("invalid_program", "handler "+entry+" is not a top-level one-argument function")
 		return res
 	}
-	globals, err := program.initNotebook(scope.thread, s, entry)
+	globals, trace, err := program.initNotebook(scope.thread, s, entry)
+	res.Sections = trace
 	if err == nil {
 		err = checkEntry(globals, entry)
 	}

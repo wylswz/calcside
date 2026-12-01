@@ -22,8 +22,10 @@ type APIKey struct {
 	Spec          json.RawMessage `json:"spec,omitempty"`
 	MaxInstances  int             `json:"max_instances,omitempty"`
 	ViewOnly      bool            `json:"view_only"`
+	Develop       bool            `json:"develop,omitempty"`
 	InstanceID    string          `json:"instance_id,omitempty"`
 	ApplicationID string          `json:"application_id,omitempty"`
+	ACL           *store.KeyACL   `json:"acl,omitempty"`
 }
 
 func NewAPIKey(k *store.APIKey) APIKey {
@@ -31,7 +33,11 @@ func NewAPIKey(k *store.APIKey) APIKey {
 		ID: k.ID, UserID: k.UserID, Name: k.Name, Prefix: k.Prefix,
 		CreatedAt: k.CreatedAt, LastUsedAt: k.LastUsedAt,
 		ExpiresAt: k.ExpiresAt, RevokedAt: k.RevokedAt,
-		Restricted: len(k.Spec) > 0, Spec: k.Spec, MaxInstances: k.MaxInstances, ViewOnly: k.ViewOnly,
+		Restricted: len(k.Spec) > 0, Spec: k.Spec, MaxInstances: k.MaxInstances, ViewOnly: k.ViewOnly, Develop: k.Develop,
+	}
+	if !k.ACL.Empty() {
+		acl := k.ACL
+		out.ACL = &acl
 	}
 	// The bound id's prefix names the resource kind — expose it under the
 	// same field the request used.

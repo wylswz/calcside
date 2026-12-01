@@ -2,7 +2,7 @@
 
 - **Status:** Draft — the acceptance reference for the console redesign
 - **Scope:** every console route (`web/`)
-- **Related:** [EP-0009](proposals/0009-console-for-supervising-agents.md), [EP-0016](proposals/0016-application-interrupts.md), [EP-0025](proposals/0025-application-notebooks.md), [interaction-stability.md](interaction-stability.md)
+- **Related:** [EP-0009](../openspec/changes/archive/console-supervising-agents/design.md), [EP-0016](../openspec/changes/archive/application-interrupts/design.md), [EP-0025](../openspec/changes/archive/application-notebooks/design.md), [interaction-stability.md](interaction-stability.md)
 
 The console is a developer tool, not a consumer app. Every screen exists to move
 a developer from "what am I doing" to "it is done". The stories below are written

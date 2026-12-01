@@ -296,7 +296,8 @@ test('extension with unmet dependency blocks submit (no auto-grant)', async ({ p
 test('restricted key: inline secret rejected through JSON path too', async ({ page }) => {
   await page.goto(`${consoleURL}/workspace/keys`)
   await page.getByRole('button', { name: 'New key' }).click()
-  await page.locator('input').first().fill('json-ban')
+  await expect(page).toHaveURL(/\/keys\/new$/)
+  await page.getByLabel('Key name').fill('json-ban')
   await page.getByText('Advanced JSON').click()
   await page.getByLabel('Instance spec JSON').fill('{ "secrets": { "T": { "value": "inline" } } }')
   let posted = false
@@ -304,7 +305,7 @@ test('restricted key: inline secret rejected through JSON path too', async ({ pa
     if (r.request().method() === 'POST') { posted = true; await r.fulfill({ status: 400, json: { error: 'should not reach' } }) }
     else await r.continue()
   })
-  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await page.getByRole('button', { name: 'Create key', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('inline values are forbidden')
   expect(posted).toBe(false)
 })

@@ -153,14 +153,14 @@ func (p *Program) compileNotebook(ctx context.Context, s *Session) *ProgramError
 // before export, so shared data stays read-only. The gate stays
 // disarmed — callers run this before arming the entry call. No
 // section state escapes the call.
-func (p *Program) initNotebook(thread *starlark.Thread, s *Session, entry string) (starlark.StringDict, error) {
+func (p *Program) initNotebook(thread *starlark.Thread, s *Session, entry string) (starlark.StringDict, []SectionTrace, error) {
 	target := p.notebook.entries[entry]
 	if target == "" {
-		return nil, fmt.Errorf("unknown entry %q", entry)
+		return nil, nil, fmt.Errorf("unknown entry %q", entry)
 	}
 	plan := p.notebook.graph.Plan(notebook.PlanInput{Targets: []string{target}})
 	if len(plan.Blocked) > 0 {
-		return nil, fmt.Errorf("notebook section graph is blocked")
+		return nil, nil, fmt.Errorf("notebook section graph is blocked")
 	}
 	ms := s.modules
 	if ms == nil {
@@ -170,28 +170,32 @@ func (p *Program) initNotebook(thread *starlark.Thread, s *Session, entry string
 	// resolve through the session's attached modules as usual.
 	thread.Load = ms.loadFunc(s.Predeclared, nil)
 	initialized := map[string]starlark.StringDict{}
+	var trace []SectionTrace
 	for _, node := range plan.Nodes {
 		if node.Action != notebook.ActionRun {
 			continue
 		}
+		trace = append(trace, SectionTrace{Name: strings.TrimSuffix(node.Name, ".star"), Status: "ok"})
 		pre := maps.Clone(s.Predeclared)
 		for _, e := range p.notebook.imports[node.Name] {
 			v, ok := initialized[e.From][e.Name]
 			if !ok {
-				return nil, fmt.Errorf("notebook provider did not export a dependency")
+				trace[len(trace)-1].Status = "error"
+				return nil, trace, fmt.Errorf("notebook provider did not export a dependency")
 			}
 			pre[e.Name] = v
 		}
 		globals, err := p.programs[node.Name].Init(thread, pre)
 		if err != nil {
-			return nil, err
+			trace[len(trace)-1].Status = "error"
+			return nil, trace, err
 		}
 		globals.Freeze()
 		initialized[node.Name] = globals
 	}
 	g, ok := initialized[target]
 	if !ok {
-		return nil, fmt.Errorf("entry section did not initialize")
+		return nil, trace, fmt.Errorf("entry section did not initialize")
 	}
-	return g, nil
+	return g, trace, nil
 }

@@ -81,6 +81,12 @@ func interruptBound(a service.Actor) bool {
 }
 
 func (c *Checker) check(ctx context.Context, a service.Actor, wsID string, act Action, hidden error) error {
+	return c.checkCeiling(ctx, a, wsID, act, ceiling(a), hidden)
+}
+
+// checkCeiling is check with an explicit key ceiling, for the one
+// object a develop key may configure.
+func (c *Checker) checkCeiling(ctx context.Context, a service.Actor, wsID string, act, ceil Action, hidden error) error {
 	if interruptBound(a) {
 		return hidden
 	}
@@ -94,7 +100,7 @@ func (c *Checker) check(ctx context.Context, a service.Actor, wsID string, act A
 		}
 		return service.Internal(err)
 	}
-	if act <= ceiling(a) && roleActions[role][act] {
+	if act <= ceil && roleActions[role][act] {
 		return nil
 	}
 	if roleActions[role][View] {
@@ -138,6 +144,28 @@ func (c *Checker) checkInstance(ctx context.Context, a service.Actor, in *store.
 	return service.Forbidden("forbidden")
 }
 
+// InstanceCreate authorizes creating an instance in the workspace.
+func (c *Checker) InstanceCreate(ctx context.Context, a service.Actor, wsID string) error {
+	if a.HasWorkspaceACL() {
+		if !a.KeyACL.Instances.Create {
+			return service.Forbidden("forbidden")
+		}
+		return c.checkCeiling(ctx, a, wsID, Run, Run, service.NotFound("workspace not found"))
+	}
+	return c.Workspace(ctx, a, wsID, Run)
+}
+
+// ApplicationCreate authorizes creating an application in the workspace.
+func (c *Checker) ApplicationCreate(ctx context.Context, a service.Actor, wsID string) error {
+	if a.HasWorkspaceACL() {
+		if !a.KeyACL.Applications.Create {
+			return service.Forbidden("forbidden")
+		}
+		return c.checkCeiling(ctx, a, wsID, Configure, Configure, service.NotFound("workspace not found"))
+	}
+	return c.Workspace(ctx, a, wsID, Configure)
+}
+
 // Workspace checks act on a workspace itself.
 func (c *Checker) Workspace(ctx context.Context, a service.Actor, wsID string, act Action) error {
 	// Bound keys cannot create or change workspace objects.
@@ -170,6 +198,16 @@ func (c *Checker) Instance(ctx context.Context, a service.Actor, id string, act 
 	if a.KeyBoundID != "" && in.ID != a.KeyBoundID {
 		return nil, service.NotFound("instance not found")
 	}
+	if a.HasWorkspaceACL() {
+		allowed := act == View && a.KeyACL.Instances.View || act == Run && a.KeyACL.Instances.Run
+		if !allowed {
+			return nil, service.Forbidden("forbidden")
+		}
+		if err := c.checkCeiling(ctx, a, in.WorkspaceID, act, Run, service.NotFound("instance not found")); err != nil {
+			return nil, err
+		}
+		return in, nil
+	}
 	if err := c.checkInstance(ctx, a, in, act); err != nil {
 		return nil, err
 	}
@@ -179,12 +217,21 @@ func (c *Checker) Instance(ctx context.Context, a service.Actor, id string, act 
 // Delete checks Run on the instance but additionally forbids bound
 // keys: the human owns the instance's lifetime.
 func (c *Checker) Delete(ctx context.Context, a service.Actor, id string) (*store.Instance, error) {
-	in, err := c.Instance(ctx, a, id, Run)
+	in, err := c.Instance(ctx, a, id, View)
 	if err != nil {
 		return nil, err
 	}
 	if a.KeyBoundID != "" {
 		return nil, service.Forbidden("forbidden")
+	}
+	if a.HasWorkspaceACL() {
+		if !a.KeyACL.Instances.Delete {
+			return nil, service.Forbidden("forbidden")
+		}
+		return in, nil
+	}
+	if _, err := c.Instance(ctx, a, id, Run); err != nil {
+		return nil, err
 	}
 	return in, nil
 }
@@ -287,6 +334,9 @@ func (c *Checker) Instances(ctx context.Context, a service.Actor) (store.Instanc
 		return store.InstanceFilter{}, service.NotFound("instances not found")
 	}
 	f := store.InstanceFilter{WorkspaceID: a.WorkspaceID}
+	if a.HasWorkspaceACL() && !a.KeyACL.Instances.View {
+		return store.InstanceFilter{}, service.Forbidden("forbidden")
+	}
 	if a.Restricted() {
 		f.KeyID = a.KeyID
 	}
@@ -300,8 +350,8 @@ func (c *Checker) Instances(ctx context.Context, a service.Actor) (store.Instanc
 // ceiling rules as instances. Restricted keys never see apps; a bound
 // key only sees the app it is bound to — a key bound to an instance is
 // hidden everywhere because no app carries its bound id. A full key
-// may Run, a view-only key may View, sessions Configure when they hold
-// editor/owner.
+// may Run, a view-only key may View, a develop key may Configure its
+// bound application, sessions Configure when they hold editor/owner.
 func (c *Checker) Application(ctx context.Context, a service.Actor, id string, act Action) (*store.Application, error) {
 	hidden := service.NotFound("application not found")
 	if a.Restricted() || (a.KeyBoundID != "" && a.KeyBoundID != id) {
@@ -314,8 +364,38 @@ func (c *Checker) Application(ctx context.Context, a service.Actor, id string, a
 		}
 		return nil, service.Internal(err)
 	}
-	if err := c.check(ctx, a, row.WorkspaceID, act, hidden); err != nil {
+	if a.HasWorkspaceACL() {
+		allowed := act == View && a.KeyACL.Applications.View ||
+			act == Run && a.KeyACL.Applications.Invoke ||
+			act == Configure && a.KeyACL.Applications.Edit
+		if !allowed {
+			return nil, service.Forbidden("forbidden")
+		}
+		if err := c.checkCeiling(ctx, a, row.WorkspaceID, act, Configure, hidden); err != nil {
+			return nil, err
+		}
+		return row, nil
+	}
+	ceil := ceiling(a)
+	if a.KeyDevelop && a.KeyBoundID == id && !a.KeyViewOnly {
+		ceil = Configure
+	}
+	if err := c.checkCeiling(ctx, a, row.WorkspaceID, act, ceil, hidden); err != nil {
 		return nil, err
+	}
+	return row, nil
+}
+
+// ApplicationRelease authorizes changing what an application serves
+// (publish, rollback) or deleting it: Configure, and never by API key —
+// a develop key edits and tests the draft, the human ships it.
+func (c *Checker) ApplicationRelease(ctx context.Context, a service.Actor, id string) (*store.Application, error) {
+	row, err := c.Application(ctx, a, id, Configure)
+	if err != nil {
+		return nil, err
+	}
+	if a.ViaKey() {
+		return nil, service.Forbidden("publish, rollback and delete require a console session")
 	}
 	return row, nil
 }
@@ -335,6 +415,8 @@ func (c *Checker) Applications(ctx context.Context, a service.Actor) (store.Appl
 			return store.ApplicationFilter{}, hidden
 		}
 		f.KeyApplicationID = a.KeyBoundID
+	case a.HasWorkspaceACL() && !a.KeyACL.Applications.View:
+		return store.ApplicationFilter{}, hidden
 	}
 	if err := c.check(ctx, a, a.WorkspaceID, View, hidden); err != nil {
 		return store.ApplicationFilter{}, err

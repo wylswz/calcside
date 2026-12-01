@@ -187,6 +187,8 @@ type keyRow struct {
 	MaxInstances int
 	WorkspaceID  string
 	ViewOnly     bool
+	Develop      bool
+	ACL          []byte
 	BoundID      string `gorm:"index"`
 }
 
@@ -198,7 +200,10 @@ func (k keyRow) toStore() *store.APIKey {
 		CreatedAt: k.CreatedAt.UTC(), LastUsedAt: k.LastUsedAt,
 		ExpiresAt: k.ExpiresAt, RevokedAt: k.RevokedAt,
 		Spec: k.Spec, MaxInstances: k.MaxInstances, WorkspaceID: k.WorkspaceID,
-		ViewOnly: k.ViewOnly, BoundID: k.BoundID,
+		ViewOnly: k.ViewOnly, Develop: k.Develop, BoundID: k.BoundID,
+	}
+	if len(k.ACL) > 0 {
+		_ = json.Unmarshal(k.ACL, &out.ACL)
 	}
 	utcPtr := func(t *time.Time) *time.Time {
 		if t == nil {
@@ -555,9 +560,13 @@ func (d *sqlDB) CreateAPIKey(ctx context.Context, k *store.APIKey) error {
 	if k.CreatedAt.IsZero() {
 		k.CreatedAt = time.Now().UTC()
 	}
+	acl, _ := json.Marshal(k.ACL)
+	if k.ACL.Empty() {
+		acl = nil
+	}
 	row := keyRow{
 		ID: k.ID, UserID: k.UserID, Name: k.Name, Prefix: k.Prefix, Hash: k.Hash,
-		ViewOnly:  k.ViewOnly,
+		ViewOnly: k.ViewOnly, Develop: k.Develop, ACL: acl,
 		CreatedAt: k.CreatedAt.UTC(), LastUsedAt: k.LastUsedAt,
 		ExpiresAt: k.ExpiresAt, RevokedAt: k.RevokedAt,
 		Spec: k.Spec, MaxInstances: k.MaxInstances, WorkspaceID: k.WorkspaceID,

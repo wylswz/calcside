@@ -465,10 +465,11 @@ func TestViewOnlyKey(t *testing.T) {
 	if code != 400 {
 		t.Fatalf("view_only+spec: %d", code)
 	}
-	// view_only key gets 403 on /mcp (restricted-only)
+	// view_only keys are accepted by /mcp; a bare POST may still be
+	// rejected by the MCP transport itself (415/400), never by auth.
 	code, _, _ = e.req("POST", "/mcp", `{}`, bearer, nil)
-	if code != 403 && code != 405 && code != 400 {
-		t.Fatalf("view-only mcp: %d", code)
+	if code == 403 || code == 401 {
+		t.Fatalf("view-only mcp auth: %d", code)
 	}
 }
 
@@ -535,5 +536,57 @@ func TestInstanceBoundKey(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("bound key missing")
+	}
+}
+
+func TestWorkspaceACLKey(t *testing.T) {
+	e := newEnv(t)
+	cookies := login(e, "acl@x.com")
+	csrf := map[string]string{"X-Requested-With": "calcside"}
+
+	code, m, _ := e.req("POST", "/api/v1/keys", `{"name":"appdev","acl":{"applications":{"view":true,"invoke":true,"create":true,"edit":true}}}`, csrf, cookies)
+	if code != 201 {
+		t.Fatalf("acl key create: %d %v", code, m)
+	}
+	if m["key"].(map[string]any)["acl"] == nil {
+		t.Fatal("acl missing from key dto")
+	}
+	appdev := map[string]string{"Authorization": "Bearer " + m["secret"].(string)}
+	code, m, _ = e.req("POST", "/api/v1/applications", `{"name":"acl app"}`, appdev, nil)
+	if code != 200 {
+		t.Fatalf("appdev create application: %d %v", code, m)
+	}
+	appID := m["application"].(map[string]any)["id"].(string)
+	code, _, _ = e.req("GET", "/api/v1/applications/"+appID, "", appdev, nil)
+	if code != 200 {
+		t.Fatalf("appdev read application: %d", code)
+	}
+	code, _, _ = e.req("POST", "/api/v1/instances", `{"capabilities":{}}`, appdev, nil)
+	if code != 403 {
+		t.Fatalf("appdev create instance: %d", code)
+	}
+
+	code, m, _ = e.req("POST", "/api/v1/keys", `{"name":"full-acl","acl":{"instances":{"view":true,"run":true,"create":true,"delete":true},"applications":{"view":true,"invoke":true,"create":true,"edit":true}}}`, csrf, cookies)
+	if code != 201 {
+		t.Fatalf("full acl key: %d %v", code, m)
+	}
+	full := map[string]string{"Authorization": "Bearer " + m["secret"].(string)}
+	code, _, _ = e.req("POST", "/api/v1/instances", `{"capabilities":{}}`, full, nil)
+	if code != 201 {
+		t.Fatalf("full acl create instance: %d", code)
+	}
+
+	code, m, _ = e.req("POST", "/api/v1/keys", `{"name":"view-acl","acl":{"instances":{"view":true},"applications":{"view":true}}}`, csrf, cookies)
+	if code != 201 {
+		t.Fatalf("view acl key: %d %v", code, m)
+	}
+	view := map[string]string{"Authorization": "Bearer " + m["secret"].(string)}
+	code, _, _ = e.req("GET", "/api/v1/applications/"+appID, "", view, nil)
+	if code != 200 {
+		t.Fatalf("view acl read application: %d", code)
+	}
+	code, _, _ = e.req("POST", "/api/v1/applications", `{"name":"nope"}`, view, nil)
+	if code != 403 {
+		t.Fatalf("view acl create application: %d", code)
 	}
 }

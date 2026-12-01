@@ -134,7 +134,7 @@ func (s *Service) draftBoundary(ctx context.Context, a service.Actor, appWS stri
 }
 
 func (s *Service) Create(ctx context.Context, a service.Actor, r CreateRequest) (*View, error) {
-	if err := s.o.Access.Workspace(ctx, a, a.WorkspaceID, access.Configure); err != nil {
+	if err := s.o.Access.ApplicationCreate(ctx, a, a.WorkspaceID); err != nil {
 		return nil, err
 	}
 	name := strings.TrimSpace(r.Name)
@@ -256,7 +256,7 @@ func (s *Service) List(ctx context.Context, a service.Actor, after string, limit
 }
 
 func (s *Service) Delete(ctx context.Context, a service.Actor, id string, version int64) error {
-	app, err := s.o.Access.Application(ctx, a, id, access.Configure)
+	app, err := s.o.Access.ApplicationRelease(ctx, a, id)
 	if err != nil {
 		return err
 	}

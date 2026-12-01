@@ -40,8 +40,8 @@ As inspected during this research:
 - [ExecResult](../server/internal/runtime/message.go) returns printed output, an execution
   error, and execution statistics. A domain-specific structured result contract
   can initially be built with `print(json.encode(...))` and SDK conventions.
-- [EP-0001](proposals/0001-record-replay.md) through
-  [EP-0007](proposals/0007-artifact-preview-and-download.md) are drafts, not shipped features.
+- [EP-0001](../openspec/changes/record-replay/design.md) through
+  [EP-0007](../openspec/changes/archive/artifact-preview-and-download/design.md) are drafts, not shipped features.
   Proposal coverage in this document must not be read as implementation status.
 
 ## Candidate domains
@@ -251,7 +251,7 @@ The immediate product gap is **generate -> preview -> download/package**. A CSV
 or HTML file in VFS was not a complete deliverable when the console only showed
 source text and offered no download action.
 
-The first [EP-0007](proposals/0007-artifact-preview-and-download.md) increment now
+The first [EP-0007](../openspec/changes/archive/artifact-preview-and-download/design.md) increment now
 provides CSV/TSV table previews, isolated static/interactive HTML modes, single-file
 attachments, and ZIP export of selected files/directories in the UI/API/Python SDK. Every file read keeps Gate and secret
 redaction enforcement; an archive is not a way to bypass per-file policy.
@@ -272,13 +272,13 @@ increment; the earlier scenario analysis describes the pre-implementation baseli
 
 | Proposal | How it contributes | What remains outside it |
 |---|---|---|
-| [EP-0002: utilities](proposals/0002-standard-library-utilities.md) | Removes repeated parsing/encoding/date work. | Evaluate exact decimal/money semantics; provider/business accounting rules are not generic utilities. |
-| [EP-0003: contrib](proposals/0003-community-extensions.md) | Establishes package validation, metadata, distribution, and catalog indexing. | Actual domain connectors, shared result conventions, and scenario fixtures. |
-| [EP-0004: discovery UI](proposals/0004-extension-discovery-ui.md) | Makes available extensions discoverable and configurable. | Correctness, completeness, and backend authorization cannot be replaced by UI labels. |
-| [EP-0005: uploads](proposals/0005-instance-file-uploads.md) | Enables the CSV input path while preserving Gate and quotas. | Larger transfers are a follow-up; durable artifacts and raw binary downloads are not included. |
-| [EP-0006: pluggable VFS](proposals/0006-pluggable-instance-vfs.md) | Keeps storage choices behind a stable application-defined contract. | No disk/S3 implementation or POSIX compatibility is required for these MVPs. |
-| [EP-0007: artifact delivery](proposals/0007-artifact-preview-and-download.md) | Adds CSV/HTML previews, file downloads, and ZIP selection with existing read authorization/redaction. | No durable retention, public sharing, or unrestricted binary export; interactive HTML requires explicit isolation. |
-| [EP-0001: replay](proposals/0001-record-replay.md) | Could later help reproduce and regress already useful workflows. | Not a prerequisite for initial usefulness, nor durable job scheduling; uploads need explicit recording semantics. |
+| [EP-0002: utilities](../openspec/changes/archive/standard-library-utilities/design.md) | Removes repeated parsing/encoding/date work. | Evaluate exact decimal/money semantics; provider/business accounting rules are not generic utilities. |
+| [EP-0003: contrib](../openspec/changes/extension-catalog-discovery/design.md) | Establishes package validation, metadata, distribution, and catalog indexing. | Actual domain connectors, shared result conventions, and scenario fixtures. |
+| [EP-0004: discovery UI](../openspec/changes/extension-discovery-ui/design.md) | Makes available extensions discoverable and configurable. | Correctness, completeness, and backend authorization cannot be replaced by UI labels. |
+| [EP-0005: uploads](../openspec/changes/archive/instance-file-uploads/design.md) | Enables the CSV input path while preserving Gate and quotas. | Larger transfers are a follow-up; durable artifacts and raw binary downloads are not included. |
+| [EP-0006: pluggable VFS](../openspec/changes/pluggable-instance-vfs/design.md) | Keeps storage choices behind a stable application-defined contract. | No disk/S3 implementation or POSIX compatibility is required for these MVPs. |
+| [EP-0007: artifact delivery](../openspec/changes/archive/artifact-preview-and-download/design.md) | Adds CSV/HTML previews, file downloads, and ZIP selection with existing read authorization/redaction. | No durable retention, public sharing, or unrestricted binary export; interactive HTML requires explicit isolation. |
+| [EP-0001: replay](../openspec/changes/record-replay/design.md) | Could later help reproduce and regress already useful workflows. | Not a prerequisite for initial usefulness, nor durable job scheduling; uploads need explicit recording semantics. |
 
 Keep memory as the default VFS implementation. Logical storage quotas and runtime
 memory limits are still necessary, but neither S3 nor a POSIX filesystem fixes

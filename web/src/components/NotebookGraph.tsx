@@ -66,6 +66,11 @@ interface Props {
   running?: string | null
   /** static entry labels by section name (e.g. "Main: main") — no run state */
   entryLabels?: ReadonlyMap<string, string>
+  /** run the whole application draft */
+  canRunDraft?: boolean
+  onRunDraft?: () => void
+  /** section-level execution path from the last draft run */
+  runTrace?: { name: string; status: string }[]
 }
 
 // linkLabel renders the edge caption: first two names plus a +N
@@ -120,6 +125,7 @@ interface NbNodeData extends Record<string, unknown> {
   selected: boolean
   hi: boolean
   dim: boolean
+  traceStatus?: string
   onFocusNode: (name: string) => void
 }
 
@@ -140,12 +146,14 @@ function NbNode({ data }: NodeProps<NbFlowNode>) {
         className={
           'nb-graph-node' +
           (d.selected ? ' is-sel' : '') +
-          (d.hi ? ' is-hi' : '')
+          (d.hi ? ' is-hi' : '') +
+          (d.traceStatus ? (d.traceStatus === 'error' ? ' is-trace-error' : ' is-trace') : '')
         }
         data-testid="nb-graph-node"
         data-section={d.name}
         data-state={d.state}
         data-running={d.running || undefined}
+        data-trace={d.traceStatus}
         aria-pressed={d.selected}
         title={d.description || d.name}
         onFocus={(e) => {
@@ -183,6 +191,7 @@ interface NodePaint {
   diagsBySection: Map<string, GraphDiag[]>
   running: string | null
   entryLabels?: ReadonlyMap<string, string>
+  trace?: Map<string, string>
   onFocusNode: (name: string) => void
 }
 
@@ -195,6 +204,7 @@ function makeNode(name: string, pose: Pose, d: NodePaint): NbFlowNode {
   const inHi = !!d.hi && d.hi.all.has(name) && !isSel
   const dim = !!d.hi && !d.hi.all.has(name)
   const diags = d.diagsBySection.get(name) ?? []
+  const traceStatus = d.trace?.get(name)
   return {
     id: name,
     type: 'nb',
@@ -219,6 +229,7 @@ function makeNode(name: string, pose: Pose, d: NodePaint): NbFlowNode {
       selected: isSel,
       hi: inHi,
       dim,
+      traceStatus,
       onFocusNode: d.onFocusNode,
     },
   }
@@ -238,6 +249,7 @@ function GraphCanvas({
   diagsBySection,
   running,
   entryLabels,
+  trace,
 }: {
   layout: GraphLayout
   metas: Map<string, NotebookSectionMeta>
@@ -247,6 +259,7 @@ function GraphCanvas({
   diagsBySection: Map<string, GraphDiag[]>
   running: string | null
   entryLabels?: ReadonlyMap<string, string>
+  trace?: Map<string, string>
 }) {
   const rf = useReactFlow()
   const wrapRef = useRef<HTMLDivElement | null>(null)
@@ -313,7 +326,7 @@ function GraphCanvas({
   // current data, so reconcile must read the committed render's values.
   const dataRef = useRef<NodePaint>({ metas, selected, hi, diagsBySection, running, entryLabels, onFocusNode: panToNode })
   useEffect(() => {
-    dataRef.current = { metas, selected, hi, diagsBySection, running, entryLabels, onFocusNode: panToNode }
+    dataRef.current = { metas, selected, hi, diagsBySection, running, entryLabels, trace, onFocusNode: panToNode }
   })
 
   const tick = useCallback((now: number) => {
@@ -601,7 +614,7 @@ function GraphCanvas({
       .map((n) => {
         const pose = poseMap.get(n.name) ?? { x: n.x, y: n.y, o: 1 }
         return makeNode(n.name, pose, {
-          metas, selected, hi, diagsBySection, running, entryLabels, onFocusNode: panToNode,
+          metas, selected, hi, diagsBySection, running, entryLabels, trace, onFocusNode: panToNode,
         })
       })
     for (const ex of exits.values()) {
@@ -614,19 +627,20 @@ function GraphCanvas({
       })
     }
     return out
-  }, [layout, poseMap, exits, metas, selected, hi, diagsBySection, running, entryLabels, panToNode])
+  }, [layout, poseMap, exits, metas, selected, hi, diagsBySection, running, entryLabels, trace, panToNode])
 
   const rfEdges = useMemo<Edge[]>(() => {
     const live = layout.links.map((l) => {
       const hiLink = !!hi && hi.all.has(l.from) && hi.all.has(l.to)
+      const traceLink = !!trace?.has(l.from) && !!trace?.has(l.to)
       const dimLink = !!hi && !hiLink
       // All edge paint goes through RF's style props — inline styles
       // resolve rgb(var(--…)) so both themes stay token-driven. Arrowheads
       // live in shared <defs> and cannot be reached by className, so the
       // marker colour is set per edge state the same way.
-      const stroke = hiLink ? 'rgb(var(--accent))' : dimLink ? 'rgb(var(--mute) / 0.25)' : 'rgb(var(--mute) / 0.55)'
+      const stroke = hiLink || traceLink ? 'rgb(var(--accent))' : dimLink ? 'rgb(var(--mute) / 0.25)' : 'rgb(var(--mute) / 0.55)'
       const fade = edgeFade.has(`${l.from}→${l.to}`) ? 'nb-edge-in' : ''
-      const stateCls = hiLink ? 'nb-edge-hi' : dimLink ? 'nb-edge-dim' : ''
+      const stateCls = hiLink ? 'nb-edge-hi' : traceLink ? 'nb-edge-trace' : dimLink ? 'nb-edge-dim' : ''
       const cls = [fade, stateCls].filter(Boolean).join(' ') || undefined
       return {
         id: `${l.from}→${l.to}`,
@@ -639,9 +653,9 @@ function GraphCanvas({
         labelBgBorderRadius: 4,
         labelStyle: { fill: hiLink ? 'rgb(var(--accent))' : 'rgb(var(--mute))', fontSize: 10 },
         markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
-        style: { stroke, strokeWidth: hiLink ? 2 : 1.5 },
+        style: { stroke, strokeWidth: hiLink || traceLink ? 2 : 1.5 },
         className: cls,
-        animated: hiLink && !reducedMotion(),
+        animated: (hiLink || traceLink) && !reducedMotion(),
         ariaLabel: `${l.from} → ${l.to}: ${l.names.join(', ')}`,
       }
     })
@@ -649,7 +663,7 @@ function GraphCanvas({
     // pair came back (the live edge already covers it).
     const liveIds = new Set(live.map((e) => e.id))
     return [...live, ...ghosts.filter((g) => !liveIds.has(g.id))]
-  }, [layout, hi, ghosts, edgeFade])
+  }, [layout, hi, trace, ghosts, edgeFade])
 
   return (
     <div className="nb-graph-canvas" ref={wrapRef} data-testid="nb-graph-canvas">
@@ -691,7 +705,8 @@ function GraphCanvas({
 // (~250ms ease-out, JS-driven so edges stay attached), new nodes/edges
 // fade in, removed ones fade out; the viewport never moves on a poll
 // and an unchanged structure moves nothing (S1/S5).
-export function NotebookGraph({ structure, metas, selected, onSelect, onClear, onOpenCode, canRunSection, runBusy, runLabel, onRunSection, running, entryLabels }: Props) {
+export function NotebookGraph({ structure, metas, selected, onSelect, onClear, onOpenCode, canRunSection, runBusy, runLabel, onRunSection, running, entryLabels, canRunDraft, onRunDraft, runTrace }: Props) {
+  const trace = useMemo(() => new Map((runTrace ?? []).map((s) => [s.name, s.status])), [runTrace])
   const layout = useMemo(
     () => layoutGraph(structure.names, structure.edges as GraphEdge[]),
     [structure],
@@ -764,6 +779,7 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
               diagsBySection={diagsBySection}
               running={running ?? null}
               entryLabels={entryLabels}
+              trace={trace}
             />
           </ReactFlowProvider>
 
@@ -793,6 +809,13 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
                       ))}
                     </ul>
                   </>
+                )}
+                {canRunDraft && onRunDraft && (
+                  <div className="nb-graph-detail-foot">
+                    <Button variant="ghost" size="xs" disabled={runBusy} onClick={onRunDraft}>
+                      <SwapLabel show={runBusy ? 'Running…' : 'Run draft'} options={['Run draft', 'Running…']} />
+                    </Button>
+                  </div>
                 )}
               </div>
             ) : (
@@ -881,7 +904,12 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
                 )}
 
                 <div className="nb-graph-detail-foot">
-                  {canRunSection && selMeta && onRunSection && (
+                  {canRunDraft && onRunDraft && (
+                    <Button variant="ghost" size="xs" disabled={runBusy} onClick={onRunDraft}>
+                      <SwapLabel show={runBusy ? 'Running…' : 'Run draft'} options={['Run draft', 'Running…']} />
+                    </Button>
+                  )}
+                  {canRunSection && (selMeta || entryLabels?.get(selected)) && onRunSection && (
                     <Button
                       variant="ghost" size="xs"
                       disabled={runBusy}
@@ -890,9 +918,9 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
                       <SwapLabel show={runLabel === 'Running…' ? 'Running…' : 'Run section'} options={['Run section', 'Running…']} />
                     </Button>
                   )}
-                  <button type="button" className="nb-graph-open" onClick={() => onOpenCode(selected)}>
+                  <Button variant="ghost" size="xs" onClick={() => onOpenCode(selected)}>
                     Open code
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}

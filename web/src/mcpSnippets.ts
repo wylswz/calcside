@@ -4,6 +4,14 @@ export function mcpURL(origin: string): string {
   return `${origin.replace(/\/$/, '')}/mcp`
 }
 
+export function appMCPURL(origin: string, appId: string): string {
+  return `${origin.replace(/\/$/, '')}/mcp/applications/${appId}`
+}
+
+export function instanceMCPURL(origin: string, instanceId: string): string {
+  return `${origin.replace(/\/$/, '')}/mcp/instances/${instanceId}`
+}
+
 export function claudeCodeSnippet(url: string, key: string): string {
   return `claude mcp add --transport http calcside ${url} --header "Authorization: Bearer ${key}"`
 }

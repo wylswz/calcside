@@ -270,12 +270,13 @@ function returnFocus(): () => void {
 // detection: true for content that cannot be had again (a one-time
 // secret, with a discardPrompt saying what would be lost), false where
 // nothing is lost.
-export function Modal({ title, onClose, children, footer, wide, dirty: dirtyProp, placement = 'center', discardPrompt = 'Discard unsaved changes?', discardConfirm = 'Discard' }: {
+export function Modal({ title, onClose, children, footer, wide, dirty: dirtyProp, placement = 'center', bodyClassName = '', discardPrompt = 'Discard unsaved changes?', discardConfirm = 'Discard' }: {
   title: string
   onClose: () => void
   children: React.ReactNode
   footer?: React.ReactNode
   wide?: boolean
+  bodyClassName?: string
   dirty?: boolean
   placement?: 'center' | 'left'
   discardPrompt?: string
@@ -319,7 +320,7 @@ export function Modal({ title, onClose, children, footer, wide, dirty: dirtyProp
           <div className="flex min-h-0 flex-col" onInputCapture={() => setEdited(true)}
             onFocusCapture={(e) => { if (e.target instanceof HTMLElement) lastFocused.current = e.target }}
             {...(discarding ? { inert: '' } : {})}>
-            <div className="overflow-y-auto px-6 py-5">{children}</div>
+            <div className={`overflow-y-auto px-6 py-5${bodyClassName ? ` ${bodyClassName}` : ''}`}>{children}</div>
             {footer && <div className="flex items-center gap-2 border-t border-line px-6 py-4">{footer}</div>}
           </div>
           {discarding && (

@@ -71,6 +71,12 @@ type ProgramResult struct {
 	Streaming   bool            `json:"streaming,omitempty"`
 	StreamItems int64           `json:"stream_items,omitempty"`
 	StreamBytes int64           `json:"stream_bytes,omitempty"`
+	Sections    []SectionTrace  `json:"sections,omitempty"`
+}
+
+type SectionTrace struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 // ProgramWaiting reports that a step ended on interrupt.wait: the

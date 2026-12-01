@@ -360,3 +360,23 @@ def main(input):
 		t.Fatalf("main test runs: %d", len(list))
 	}
 }
+
+func TestDraftTestReturnsSectionTrace(t *testing.T) {
+	svc, st := newSvc(t)
+	a := ownerActor(st)
+	v, err := svc.Create(context.Background(), a, CreateRequest{Name: "trace",
+		Sections: []store.ApplicationSection{
+			{ID: "rates", Code: "RATE = 3\n"},
+			{ID: "main", Code: "def main(input):\n    return {\"v\": input[\"n\"] * RATE}\n"},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv, err := svc.Test(context.Background(), a, v.Application.ID, v.Application.Version, json.RawMessage(`{"n":2}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rv.Result.Sections) != 2 || rv.Result.Sections[0].Name != "rates" || rv.Result.Sections[1].Name != "main" {
+		t.Fatalf("section trace: %+v", rv.Result.Sections)
+	}
+}

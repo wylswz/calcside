@@ -72,6 +72,69 @@ test('notebook workbench retains section editor, test input and call input acros
   expect(errors).toEqual([])
 })
 
+test('application Create API key creates a resource-bound development key', async ({ page }) => {
+  const ar = await rt.client.post('/api/v1/applications', { data: { name: 'Key flow app' } })
+  expect(ar.ok(), await ar.text()).toBeTruthy()
+  const id = (await ar.json()).application.id
+  await page.goto(`${rt.viteURL}/applications/${id}?view=invoke`)
+  const requestTabs = page.getByRole('tablist', { name: 'Request' })
+  await requestTabs.getByRole('tab', { name: 'Auth', exact: true }).click()
+  await page.getByRole('button', { name: 'Create API key', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Create application key' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('radio', { name: /Agent development/ }).click()
+  await dialog.getByLabel('Key name').fill('app development key')
+  await dialog.getByRole('button', { name: 'Create key', exact: true }).click()
+  await expect(dialog.getByText('MCP endpoint:', { exact: false })).toBeVisible()
+  await expect(dialog.getByText(`/mcp/applications/${id}`, { exact: false }).first()).toBeVisible()
+})
+
+test('new-key page keeps the full restricted permission editor', async ({ page }) => {
+  await page.goto(`${rt.viteURL}/keys/new`)
+  await expect(page.getByRole('heading', { name: 'New workspace key' })).toBeVisible()
+  await expect(page.getByLabel('Max instances')).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Add capabilities', exact: true })).toBeVisible()
+  await expect(page.getByText('Advanced JSON', { exact: true })).toBeVisible()
+  await page.getByLabel('Key name').fill('restricted key')
+  await page.getByRole('button', { name: 'Create key', exact: true }).click()
+
+  await expect(page.getByText('MCP endpoint:', { exact: false }).last()).toBeVisible()
+  await expect(page.getByText(/\/mcp$/, { exact: false }).last()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Claude Code', exact: true })).toBeVisible()
+})
+
+test('new-key page creates a full access key with a workspace MCP guide', async ({ page }) => {
+  await page.goto(`${rt.viteURL}/workspace/keys`)
+  await page.getByRole('button', { name: 'New key', exact: true }).click()
+  await expect(page).toHaveURL(/\/keys\/new$/)
+  await page.getByRole('radio', { name: /Full workspace/ }).click()
+  await page.getByLabel('Key name').fill('full access key')
+  await page.getByRole('button', { name: 'Create key', exact: true }).click()
+
+  await expect(page.getByText('Full workspace authority', { exact: false })).toBeVisible()
+  await expect(page.getByText('MCP endpoint:', { exact: false }).last()).toBeVisible()
+  await expect(page.getByText(/\/mcp$/, { exact: false }).last()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Claude Code', exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'New workspace key' })).toBeVisible()
+  await expect(page.getByText('Copy this secret now', { exact: false })).toHaveCount(0)
+})
+
+test('new-key page creates workspace App development without selecting an app', async ({ page }) => {
+  await page.goto(`${rt.viteURL}/workspace/keys`)
+  await page.getByRole('button', { name: 'New key', exact: true }).click()
+  await page.getByRole('radio', { name: /App development/ }).click()
+  await expect(page.getByRole('combobox', { name: 'Application' })).toHaveCount(0)
+  await expect(page.getByText(/apps on\/on\/on\/on/, { exact: false }).first()).toBeVisible()
+  await page.getByLabel('Key name').fill('global app development')
+  await page.getByRole('button', { name: 'Create key', exact: true }).click()
+
+  await expect(page.getByText('Workspace App development', { exact: false })).toBeVisible()
+  await expect(page.getByText('MCP endpoint:', { exact: false }).last()).toBeVisible()
+  await expect(page.getByText(/\/mcp$/, { exact: false }).last()).toBeVisible()
+})
+
 test('section shortcuts switch views and Request focus is keyboard-only', async ({ page }) => {
   const created = await rt.client.post('/api/v1/applications', { data: { name: 'Section shortcuts' } })
   expect(created.ok()).toBeTruthy()

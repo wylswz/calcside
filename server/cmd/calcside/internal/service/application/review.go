@@ -167,7 +167,7 @@ func (s *Service) verifyCandidate(ctx context.Context, tx store.Store, a service
 // changed candidate resolves secrets + prepares outside the tx, then
 // re-verifies inside the final tx before committing.
 func (s *Service) PublishReviewed(ctx context.Context, a service.Actor, id string, r PublishRequest) (*store.PersistentInstance, *store.ApplicationRelease, error) {
-	m, err := s.o.Access.Application(ctx, a, id, access.Configure)
+	m, err := s.o.Access.ApplicationRelease(ctx, a, id)
 	if err != nil {
 		return nil, nil, err
 	}

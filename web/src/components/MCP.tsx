@@ -52,7 +52,7 @@ export function CopyBlock({ text, mono, preClassName = '' }: { text: string; mon
 // MCPGuide shows the connect instructions next to the secret; url
 // defaults to the workspace endpoint, or the instance endpoint when
 // the key is bound to one instance.
-export function MCPGuide({ secret, url }: { secret: string; url?: string }) {
+export function MCPGuide({ secret, url, note }: { secret: string; url?: string; note?: string }) {
   const endpoint = url ?? mcpURL(window.location.origin)
   const tabs: { label: string; text: string; hint?: string }[] = [
     { label: 'Claude Code', text: claudeCodeSnippet(endpoint, secret) },
@@ -64,6 +64,7 @@ export function MCPGuide({ secret, url }: { secret: string; url?: string }) {
   const [tab, setTab] = useState(0)
   return (
     <div className="space-y-2">
+      {note && <p className="text-xs text-sec">{note}</p>}
       <p className="text-xs text-sec">
         MCP endpoint: <code className="font-mono text-ink">{endpoint}</code>
       </p>

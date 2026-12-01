@@ -14,6 +14,7 @@ import ApplicationDetail from './pages/ApplicationDetail'
 import Inbox from './pages/Inbox'
 import RunDetail from './pages/RunDetail'
 import NewInstance from './pages/NewInstance'
+import NewKey from './pages/NewKey'
 import InstanceDetail from './pages/InstanceDetail'
 import ArtifactPreviewPage from './pages/ArtifactPreview'
 import Audit from './pages/Audit'
@@ -97,6 +98,7 @@ export default function App() {
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/workspace" element={<WorkspaceTabs />} />
         <Route path="/workspace/:tab" element={<WorkspaceTabs />} />
+        <Route path="/keys/new" element={<NewKey />} />
         <Route path="/keys" element={<Navigate to="/workspace/keys" replace />} />
         <Route path="/policies" element={<Navigate to="/workspace/policies" replace />} />
         <Route path="/secrets" element={<Navigate to="/workspace/secrets" replace />} />

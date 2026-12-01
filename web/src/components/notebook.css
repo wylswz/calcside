@@ -533,7 +533,7 @@
 .nb-graph-read-arrow { color: rgb(var(--mute)); }
 .nb-graph-read-names { color: rgb(var(--mute)); font-size: 11px; }
 .nb-graph-unresolved { color: rgb(var(--warn-text)); }
-.nb-graph-detail-foot { margin-top: auto; padding-top: 8px; }
+.nb-graph-detail-foot { margin-top: auto; padding-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nb-graph-open {
   border: 1px solid var(--detail-edge); border-radius: var(--detail-radius-inset);
   background: transparent; cursor: pointer;
@@ -600,3 +600,8 @@
   font-size: 10px; color: rgb(var(--accent));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* Last draft run: executed sections keep a quiet accent outline; the
+   failing section carries the danger edge. Paint-only, no geometry. */
+.nb-graph-node.is-trace { border-color: rgb(var(--accent)); }
+.nb-graph-node.is-trace-error { border-color: rgb(var(--danger)); }

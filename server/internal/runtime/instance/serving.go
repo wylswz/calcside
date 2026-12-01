@@ -523,6 +523,9 @@ func programResultOf(res engine.ProgramResult) runtime.ProgramResult {
 		StreamItems: res.StreamItems,
 		StreamBytes: res.StreamBytes,
 	}
+	for _, sec := range res.Sections {
+		out.Sections = append(out.Sections, runtime.SectionTrace{Name: sec.Name, Status: sec.Status})
+	}
 	if res.Error != nil {
 		out.Error = &runtime.ProgramError{Code: res.Error.Code, Message: res.Error.Message}
 	}

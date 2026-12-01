@@ -20,3 +20,20 @@ deployment at the old database.
 ```
 
 Then open http://localhost:8080.
+
+## Specs and acceptance tests
+
+Behavior is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) in
+`openspec/specs/` — one capability per directory, requirements with Gherkin
+scenarios. Planned work is in `openspec/changes/`, and finished proposals
+(including the original EP designs) are in `openspec/changes/archive/`.
+
+```bash
+openspec list                       # active changes
+openspec validate --all --strict    # specs and changes
+pnpm -C web test:e2e                # Cucumber acceptance tests
+```
+
+Cucumber features are generated from `@acceptance` OpenSpec scenarios; step
+definitions live in `web/e2e/cucumber/`. The suite builds the API and worker,
+applies migrations, and runs against a disposable dev stack.
