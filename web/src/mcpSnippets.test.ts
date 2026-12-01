@@ -1,10 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { claudeCodeSnippet, cursorSnippet, devinSnippet, headerSnippet, mcpURL, opencodeSnippet } from './mcpSnippets.ts'
+import { appMCPURL, claudeCodeSnippet, cursorSnippet, devinSnippet, headerSnippet, mcpURL, opencodeSnippet } from './mcpSnippets.ts'
 
 test('mcpURL appends /mcp', () => {
   assert.equal(mcpURL('http://localhost:5173'), 'http://localhost:5173/mcp')
   assert.equal(mcpURL('https://x.example/'), 'https://x.example/mcp')
+})
+
+test('appMCPURL pins the application endpoint', () => {
+  assert.equal(appMCPURL('http://localhost:5173', 'app_abc'), 'http://localhost:5173/mcp/applications/app_abc')
+  assert.equal(appMCPURL('https://x.example/', 'app_abc'), 'https://x.example/mcp/applications/app_abc')
 })
 
 test('claude code snippet carries url and bearer header', () => {

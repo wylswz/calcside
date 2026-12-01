@@ -104,6 +104,39 @@ test('application key modal exposes MCP development and keeps a stable frame', a
   expect(created?.height).toBe(before?.height)
 })
 
+
+test('global key modal offers application development and keeps a stable frame', async ({ page }) => {
+  const ar = await rt.client.post('/api/v1/applications', { data: { name: 'Global key modal' } })
+  expect(ar.ok(), await ar.text()).toBeTruthy()
+  const app = (await ar.json()).application
+  await page.goto(`${rt.viteURL}/workspace/keys`)
+  await page.getByRole('button', { name: 'New key', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'New API key' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('radio', { name: /Application development/ })).toBeVisible()
+  await page.waitForTimeout(300) // let the fixed 280ms entrance animation finish before measuring
+  const before = await dialog.boundingBox()
+  expect(before).not.toBeNull()
+
+  await dialog.getByRole('radio', { name: /Application development/ }).click()
+  const picker = dialog.getByRole('combobox', { name: 'Application' })
+  await expect(picker).toBeVisible()
+  await picker.click()
+  await page.getByRole('option', { name: 'Global key modal', exact: true }).click()
+  await dialog.locator('input').first().fill('global app development')
+  const selected = await dialog.boundingBox()
+  expect(selected?.width).toBe(before?.width)
+  expect(selected?.height).toBe(before?.height)
+
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(dialog).toContainText('MCP endpoint:')
+  await expect(dialog).toContainText(`/mcp/applications/${app.id}`)
+  const created = await dialog.boundingBox()
+  expect(created?.width).toBe(before?.width)
+  expect(created?.height).toBe(before?.height)
+})
+
 test('section shortcuts switch views and Request focus is keyboard-only', async ({ page }) => {
   const created = await rt.client.post('/api/v1/applications', { data: { name: 'Section shortcuts' } })
   expect(created.ok()).toBeTruthy()

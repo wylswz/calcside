@@ -3,15 +3,12 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import { RadioGroup, RadioItem } from '../ui/core'
 import { CopyBlock, MCPGuide } from './MCP'
+import { appMCPURL } from '../mcpSnippets'
 import { Button, Field, Modal, SwapLabel, inputCls } from './ui'
 
 // AppKeyModal creates an application-bound API key and shows the secret
 // once. Invoke keys view + invoke this application; develop keys also
 // edit and test its draft through the application MCP endpoint.
-export function appMCPURL(origin: string, appId: string): string {
-  return `${origin.replace(/\/$/, '')}/mcp/applications/${appId}`
-}
-
 export function AppKeyModal({ appId, appName, workspaceId, onClose }: {
   appId: string
   appName: string
