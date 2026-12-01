@@ -812,7 +812,7 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
                 )}
                 {canRunDraft && onRunDraft && (
                   <div className="nb-graph-detail-foot">
-                    <Button variant="primary" size="xs" disabled={runBusy} onClick={onRunDraft}>
+                    <Button variant="ghost" size="xs" disabled={runBusy} onClick={onRunDraft}>
                       <SwapLabel show={runBusy ? 'Running…' : 'Run draft'} options={['Run draft', 'Running…']} />
                     </Button>
                   </div>
@@ -905,7 +905,7 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
 
                 <div className="nb-graph-detail-foot">
                   {canRunDraft && onRunDraft && (
-                    <Button variant="primary" size="xs" disabled={runBusy} onClick={onRunDraft}>
+                    <Button variant="ghost" size="xs" disabled={runBusy} onClick={onRunDraft}>
                       <SwapLabel show={runBusy ? 'Running…' : 'Run draft'} options={['Run draft', 'Running…']} />
                     </Button>
                   )}
@@ -918,9 +918,9 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
                       <SwapLabel show={runLabel === 'Running…' ? 'Running…' : 'Run section'} options={['Run section', 'Running…']} />
                     </Button>
                   )}
-                  <button type="button" className="nb-graph-open" onClick={() => onOpenCode(selected)}>
+                  <Button variant="ghost" size="xs" onClick={() => onOpenCode(selected)}>
                     Open code
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
