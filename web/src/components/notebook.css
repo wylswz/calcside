@@ -533,7 +533,7 @@
 .nb-graph-read-arrow { color: rgb(var(--mute)); }
 .nb-graph-read-names { color: rgb(var(--mute)); font-size: 11px; }
 .nb-graph-unresolved { color: rgb(var(--warn-text)); }
-.nb-graph-detail-foot { margin-top: auto; padding-top: 8px; }
+.nb-graph-detail-foot { margin-top: auto; padding-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nb-graph-open {
   border: 1px solid var(--detail-edge); border-radius: var(--detail-radius-inset);
   background: transparent; cursor: pointer;

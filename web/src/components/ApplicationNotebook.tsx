@@ -354,7 +354,16 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
     const target = name === mainRename?.from ? mainRename.to : name
     navigate('code', target)
   }, [mainRename, navigate])
-  const testVisible = testOpen && !settingsOpen && view === 'code'
+  const runDraftFromGraph = useCallback(() => {
+    if (!canRun || readOnly) return
+    setSettingsOpen(false)
+    setTestOpen(true)
+    requestAnimationFrame(() => {
+      document.getElementById('app-input')?.focus()
+    })
+    onRunDraft?.()
+  }, [canRun, readOnly, setSettingsOpen, onRunDraft])
+  const testVisible = testOpen && !settingsOpen
   // Dock "Configure" opens the workspace — on the narrow layout the
   // rail overlay would cover it, so that one explicit path closes it.
   const openSettings = useCallback(() => {
@@ -774,7 +783,7 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
           canRunDraft={canRunDraft}
           runBusy={runBusy}
           runLabel={runLabel}
-          onRunDraft={onRunDraft}
+          onRunDraft={runDraftFromGraph}
           runTrace={runTrace} />
       </NotebookGraphPane>
 
