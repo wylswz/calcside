@@ -1,0 +1,39 @@
+schema: spec-driven
+
+context: |
+  Language: English
+  All artifacts must be written in English.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Calcside runs capability-gated Starlark in isolated instances and notebook
+  applications. The Go module lives in server/ (API tier, workers, shared
+  execution code); web/ is the React console; render/ is a stateless
+  Vega-Lite to PNG service; api/ holds the OpenAPI contracts.
+
+  openspec/specs/<capability>/spec.md states how the system behaves today.
+  Every requirement is a SHALL/MUST statement with at least one
+  `#### Scenario:` written in Gherkin bullets: `- **GIVEN** ...`,
+  `- **WHEN** ...`, `- **THEN** ...`. Keep requirement text under 500
+  characters; move edge cases into scenarios.
+
+  Planned work lives in openspec/changes/<name>/ (proposal, delta specs,
+  tasks). Finished work lives in openspec/changes/archive/<name>/; its
+  design.md preserves the original engineering proposal, and its delta
+  requirements are already consolidated into openspec/specs/.
+
+  OpenSpec `#### Scenario` blocks are the only Gherkin source. Cucumber
+  generates feature files from scenarios tagged `@acceptance` at test time;
+  never maintain a second copy under web/features. Step definitions and the
+  disposable API/worker/SQLite fixture live under web/e2e/cucumber/. Run
+  them with `pnpm -C web test:e2e` (or `make e2e`). Playwright remains the
+  browser-interaction suite.
+
+rules:
+  specs:
+    - Write scenarios in Gherkin with GIVEN, WHEN and THEN steps.
+    - Every requirement needs at least one scenario.
+  proposal:
+    - State what is out of scope.
+    - Name the affected capability paths under openspec/specs/.
+  tasks:
+    - Keep tasks verifiable and map each to a spec requirement.
