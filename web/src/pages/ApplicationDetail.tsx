@@ -839,10 +839,8 @@ function Editor({ app, role, userID, qc }: Props) {
           busy={busy}
           canRun={canRun}
           onRunEntry={onRunEntry}
-          canRunDraft={canRun}
           runBusy={busy === 'run'}
-          runLabel={busy === 'run' ? 'Running…' : 'Run draft'}
-          onRunDraft={() => onRun('main')}
+          runLabel={busy === 'run' ? 'Running…' : 'Run section'}
           runTrace={outdated ? undefined : run?.result.sections}
           onPublish={onPublish}
           onChange={(update) => edit((cur) => ({ sections: update(cur.sections ?? []) }))}

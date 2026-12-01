@@ -909,7 +909,7 @@ export function NotebookGraph({ structure, metas, selected, onSelect, onClear, o
                       <SwapLabel show={runBusy ? 'Running…' : 'Run draft'} options={['Run draft', 'Running…']} />
                     </Button>
                   )}
-                  {canRunSection && selMeta && onRunSection && (
+                  {canRunSection && (selMeta || entryLabels?.get(selected)) && onRunSection && (
                     <Button
                       variant="ghost" size="xs"
                       disabled={runBusy}

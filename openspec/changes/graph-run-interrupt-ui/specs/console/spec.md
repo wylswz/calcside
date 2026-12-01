@@ -2,14 +2,14 @@
 
 ## ADDED Requirements
 
-### Requirement: Graph run is a visible state machine
+### Requirement: Graph section run is a visible state machine
 
-The application graph SHALL provide one Run draft action and SHALL show the run as idle, running, waiting, succeeded or failed. Controls SHALL disable while a run is active and no action SHALL silently start a second run.
+The application graph SHALL run the selected section's runnable entry, not the whole graph. It SHALL provide one Run section action only when the selected node has an entry and SHALL show the run as idle, running, waiting, succeeded or failed. Controls SHALL disable while a run is active and no action SHALL silently start a second run.
 
 #### Scenario: A run cannot be started twice
 
-- **GIVEN** a running graph draft
-- **WHEN** the user presses Run draft again
+- **GIVEN** a running graph section
+- **WHEN** the user presses Run section again
 - **THEN** no second run starts and the action remains disabled
 
 ### Requirement: Graph shows section-level execution trace

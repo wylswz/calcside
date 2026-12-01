@@ -32,10 +32,8 @@ interface Props {
   busy: string
   canRun: boolean
   onRunEntry: (name: string) => void
-  canRunDraft?: boolean
   runBusy?: boolean
   runLabel?: string
-  onRunDraft?: () => void
   runTrace?: { name: string; status: string }[]
   onPublish: () => void
   onChange: (update: (sections: Section[]) => Section[]) => void
@@ -253,7 +251,7 @@ function AppSectionCard({ sec, index, count, ids, movable, canDelete, canAdd, ex
   )
 }
 
-export function ApplicationNotebook({ sections, saved, extensions, readOnly, canRun, onRunEntry, canRunDraft, runBusy, runLabel, onRunDraft, runTrace, onChange, test, testControls, saveStatus, settingsOpen, setSettingsOpen, settings, visible }: Props) {
+export function ApplicationNotebook({ sections, saved, extensions, readOnly, canRun, onRunEntry, runBusy, runLabel, runTrace, onChange, test, testControls, saveStatus, settingsOpen, setSettingsOpen, settings, visible }: Props) {
   const [params, setParams] = useSearchParams()
   const view = params.get('nbview') === 'graph' ? 'graph' : 'code'
   const selected = params.get('section') ?? ''
@@ -354,15 +352,17 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
     const target = name === mainRename?.from ? mainRename.to : name
     navigate('code', target)
   }, [mainRename, navigate])
-  const runDraftFromGraph = useCallback(() => {
+  const runSectionFromGraph = useCallback((section: string) => {
     if (!canRun || readOnly) return
+    const entry = entryLabels.get(section)?.split(': ')[1]
+    if (!entry) return
     setSettingsOpen(false)
     setTestOpen(true)
     requestAnimationFrame(() => {
       document.getElementById('app-input')?.focus()
     })
-    onRunDraft?.()
-  }, [canRun, readOnly, setSettingsOpen, onRunDraft])
+    onRunEntry(entry)
+  }, [canRun, readOnly, entryLabels, onRunEntry, setSettingsOpen])
   const testVisible = testOpen && !settingsOpen
   // Dock "Configure" opens the workspace — on the narrow layout the
   // rail overlay would cover it, so that one explicit path closes it.
@@ -780,10 +780,10 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
           onClear={() => navigate('graph', '')}
           onOpenCode={openGraphCode}
           entryLabels={entryLabels}
-          canRunDraft={canRunDraft}
+          canRunSection={canRun}
           runBusy={runBusy}
           runLabel={runLabel}
-          onRunDraft={runDraftFromGraph}
+          onRunSection={runSectionFromGraph}
           runTrace={runTrace} />
       </NotebookGraphPane>
 
