@@ -86,7 +86,19 @@
 .nb-card.appnb-drop-before { box-shadow: 0 -2px 0 0 rgb(var(--accent)); }
 .nb-card.appnb-drop-after { box-shadow: 0 2px 0 0 rgb(var(--accent)); }
 
-/* inline rename form in the card header */
+/* inline rename button + form in the card header (S1: paint-only hover/focus) */
+.appnb-name-btn {
+  border: 1px solid transparent; border-radius: var(--detail-radius-inset);
+  background: transparent; padding: 1px 6px; text-align: left; cursor: text;
+}
+.appnb-name-btn:hover { background: rgb(var(--ink) / 0.05); }
+.appnb-name-btn:focus-visible {
+  outline: none; border-color: rgb(var(--accent));
+  box-shadow: 0 0 0 3px rgb(var(--accent) / 0.15);
+}
+.appnb-collapsed-meta {
+  font-family: var(--font-mono); font-size: 11px; color: rgb(var(--mute)); white-space: nowrap;
+}
 .appnb-rename-form {
   display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
 }
