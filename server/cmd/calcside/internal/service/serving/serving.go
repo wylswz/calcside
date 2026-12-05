@@ -21,7 +21,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"calcside/cmd/calcside/internal/scheduler"
 	"calcside/internal/placement"
 	"calcside/internal/runtime"
 	"calcside/internal/store"
@@ -48,15 +47,34 @@ type SecretResolver interface {
 	Resolve(ctx context.Context, userID string, in map[string]runtime.SecretSpec) ([]runtime.Secret, map[string]runtime.SecretSpec, error)
 }
 
-// Options configures the scheduler.
+// Reconciler drives placement passes and exposes the scheduler's lease
+// window. Master operations (registration, heartbeats, reporting) are
+// decoupled from placement so tests can step them independently.
+type Reconciler interface {
+	Reconcile(ctx context.Context) error
+	LeaseDuration() time.Duration
+	NodeTTL() time.Duration
+}
+
+// Options configures the serving control-plane service.
 type Options struct {
 	Store store.Store
 	// Secrets resolves release vault refs at prepare time; may be nil
 	// only when no release can carry secrets.
 	Secrets SecretResolver
 	// Scheduler owns placement and replica claims over the shared
-	// registered-node membership.
-	Scheduler *scheduler.Scheduler
+	// registered-node membership. Optional when DisableAutoReconcile is true.
+	Scheduler Reconciler
+	// NodeTTL is how long a node registration or heartbeat stays live.
+	// Defaults to Scheduler.NodeTTL() when Scheduler is set, or 45s.
+	NodeTTL time.Duration
+	// LeaseDuration is the replica lease granted by renewal.
+	// Defaults to Scheduler.LeaseDuration() when Scheduler is set, or 30s.
+	LeaseDuration time.Duration
+	// DisableAutoReconcile skips implicit Reconcile calls on
+	// RegisterNode and SyncNode so callers/tests can step master
+	// registration and scheduler placement independently.
+	DisableAutoReconcile bool
 	// GlobalPolicies are the server's own policy modules, applied
 	// alongside (never instead of) the release's.
 	GlobalPolicies map[string]string
@@ -75,8 +93,25 @@ func New(o Options) (*Service, error) {
 	if o.Store == nil {
 		return nil, fmt.Errorf("%w: store required", errInternal)
 	}
-	if o.Scheduler == nil {
+	if o.Scheduler == nil && !o.DisableAutoReconcile {
 		return nil, fmt.Errorf("%w: scheduler required", errInternal)
+	}
+	if o.NodeTTL <= 0 {
+		if o.Scheduler != nil {
+			o.NodeTTL = o.Scheduler.NodeTTL()
+		} else {
+			o.NodeTTL = 45 * time.Second
+		}
+	}
+	if o.LeaseDuration <= 0 {
+		if o.Scheduler != nil {
+			o.LeaseDuration = o.Scheduler.LeaseDuration()
+		} else {
+			o.LeaseDuration = 30 * time.Second
+		}
+	}
+	if o.LeaseDuration >= o.NodeTTL {
+		return nil, fmt.Errorf("%w: lease must be below node ttl", errInternal)
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -123,7 +158,7 @@ func (s *Service) RegisterNode(ctx context.Context, req *runtime.NodeRegisterReq
 	now := s.o.Now()
 	n, err := s.o.Store.RegisterServingNode(ctx, &store.ServingNode{
 		NodeID: req.NodeID, BootID: req.BootID, Addr: addr,
-		Capacity: req.Capacity, HeartbeatUntil: now.Add(s.o.Scheduler.NodeTTL()),
+		Capacity: req.Capacity, HeartbeatUntil: now.Add(s.o.NodeTTL),
 	}, now)
 	if errors.Is(err, store.ErrConflict) {
 		return nil, stale()
@@ -131,13 +166,15 @@ func (s *Service) RegisterNode(ctx context.Context, req *runtime.NodeRegisterReq
 	if err != nil {
 		return nil, errInternal
 	}
-	// Best effort: registration stays idempotent even if a reconcile
-	// pass fails; the error is surfaced for the caller to retry sync.
-	if err := s.Reconcile(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	if !s.o.DisableAutoReconcile {
+		// Best effort: registration stays idempotent even if a reconcile
+		// pass fails; the error is surfaced for the caller to retry sync.
+		if err := s.Reconcile(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	return &runtime.NodeRegisterResponse{
 		Node:      runtime.NodeIdentity{NodeID: n.NodeID, BootID: n.BootID, Incarnation: n.Incarnation},
@@ -274,7 +311,7 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 	// Heartbeat the CURRENT tuple first — a stale boot gets nothing.
 	ok, err := s.o.Store.HeartbeatServingNode(ctx, store.ServingNodeFence{
 		NodeID: req.Node.NodeID, BootID: req.Node.BootID, Incarnation: req.Node.Incarnation,
-	}, now, now.Add(s.o.Scheduler.NodeTTL()), req.Capacity)
+	}, now, now.Add(s.o.NodeTTL), req.Capacity)
 	if err != nil {
 		return nil, errInternal
 	}
@@ -339,8 +376,10 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 		acked = append(acked, rep.ReportID)
 	}
 
-	if err := s.Reconcile(ctx); err != nil {
-		return nil, err
+	if !s.o.DisableAutoReconcile {
+		if err := s.Reconcile(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	// Renew only the worker's locally-ready inventory — preparing rows
@@ -357,7 +396,7 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 	var out []runtime.ReplicaAssignment
 	for _, row := range rows {
 		if _, ok := invRows[row.ID]; ok {
-			until := now.Add(s.o.Scheduler.LeaseDuration())
+			until := now.Add(s.o.LeaseDuration)
 			ren, err := s.o.Store.RenewServingReplica(ctx, store.ServingReplicaFence{
 				ReplicaID: row.ID, InstanceID: row.InstanceID, ReleaseID: row.ReleaseID,
 				NodeID: row.NodeID, BootID: row.BootID, NodeIncarnation: row.NodeIncarnation,
@@ -406,6 +445,9 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 // Reconcile runs one scheduler pass over persistent instances: every
 // enabled instance is topped up to one prepared replica per live node.
 func (s *Service) Reconcile(ctx context.Context) error {
+	if s.o.Scheduler == nil {
+		return nil
+	}
 	if err := s.o.Scheduler.Reconcile(ctx); err != nil {
 		return ctxErr(ctx, errInternal)
 	}

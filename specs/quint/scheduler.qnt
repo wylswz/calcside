@@ -78,8 +78,8 @@ module scheduler {
   // LeaseDuration < NodeTTL is enforced by scheduler.New (30s < 45s in prod).
   pure val LEASE_DURATION: int = 3
   pure val NODE_TTL: int = 5
-  pure val BASE_BACKOFF: int = 1
-  pure val MAX_BACKOFF: int = 4
+  pure val BASE_BACKOFF: int = 5
+  pure val MAX_BACKOFF: int = 300
   pure val MAX_TIME: int = 20
 
   // ---- State Variables ----
@@ -308,13 +308,22 @@ module scheduler {
     }
   }
 
-  // Toggle enabled/disabled on a persistent instance.
+  // Toggle enabled/disabled on a persistent instance (SetPersistentEnabled):
+  // bumps generation, clears activeReplicaId, and resets backoff.
   action setInstanceEnabled(iid: InstanceID, en: bool): bool = all {
     instances.keys().contains(iid),
     val inst = instances.get(iid)
     all {
       inst.enabled != en,
-      instances' = instances.put(iid, { ...inst, enabled: en }),
+      inst.generation < 8, // bound state space
+      instances' = instances.put(iid, {
+        ...inst,
+        enabled: en,
+        generation: inst.generation + 1,
+        activeReplicaId: 0,
+        consecutiveFailures: 0,
+        retryAfter: -1,
+      }),
       clock' = clock,
       nodes' = nodes,
       bootHistory' = bootHistory,
@@ -327,16 +336,20 @@ module scheduler {
     }
   }
 
-  // Publish a new release to a persistent instance: bumps generation, clears backoff.
+  // Publish a new release to a persistent instance: bumps generation, enables, clears backoff.
+  // Identical-release republish is a no-op in gormstore (publishLocked), so rel != inst.releaseId.
   action publishRelease(iid: InstanceID, rel: ReleaseID): bool = all {
     instances.keys().contains(iid),
     val inst = instances.get(iid)
     all {
-      inst.generation < 4, // bound state space
+      inst.releaseId != rel,
+      inst.generation < 8, // bound state space
       instances' = instances.put(iid, {
         ...inst,
         releaseId: rel,
+        enabled: true,
         generation: inst.generation + 1,
+        activeReplicaId: 0,
         consecutiveFailures: 0,
         retryAfter: -1,
       }),
@@ -717,13 +730,18 @@ module scheduler {
     init
       .then(registerNode("n1", "b1", 2))
       .then(claimReplica("i1", "n1")) // rid=1, gen=1
-      .then(reportReplica(1, Failed)) // fails=1, retryAfter=0+1=1, lease shortened to 0
+      .then(reportReplica(1, Failed)) // fails=1, retryAfter=0+5=5, lease shortened to 0
       .expect(
         instances.get("i1").consecutiveFailures == 1 and
-        instances.get("i1").retryAfter == 1 and
+        instances.get("i1").retryAfter == 5 and
         replicas.get(1).leaseUntil == 0
       )
-      .then(tick) // t=1: backoff elapsed
+      .then(tick) // t=1
+      .then(tick) // t=2
+      .then(tick) // t=3
+      .then(heartbeatNode("n1", "b1", 1)) // keep node live across 5s backoff
+      .then(tick) // t=4
+      .then(tick) // t=5: backoff elapsed
       .then(claimReplica("i1", "n1")) // rid=2, gen=1
       .then(publishRelease("i1", "rel2")) // gen=2, clears backoff
       .then(reportReplica(2, Failed)) // old-gen failure must NOT set backoff

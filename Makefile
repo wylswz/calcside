@@ -4,7 +4,7 @@ BINARIES := bin/calcside bin/calcside-worker
 # The Go module lives in server/; every go command runs there via -C.
 WIRE_PACKAGES := ./internal/node ./cmd/calcside ./cmd/calcside-worker
 
-.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test e2e quint-check
+.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test e2e quint-check quint-mbt
 
 # First-run compose setup: generate docker/.env from .env.example
 # with random secrets, or copy docker/.env.example to fill in yourself.
@@ -398,3 +398,17 @@ quint-check:
 	    --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) \
 	    --verbosity=1 "$$spec" || exit $$?; \
 	done
+
+# Model-based testing: generate fresh Quint traces and replay them against Go.
+QUINT_MBT_TRACES ?= 20
+QUINT_MBT_STEPS ?= 25
+quint-mbt:
+	@dir=$$(mktemp -d); \
+	trap 'rm -rf "$$dir"' EXIT; \
+	echo "==> generating $(QUINT_MBT_TRACES) scheduler MBT traces"; \
+	quint run --mbt --out-itf="$$dir/scheduler_mbt_{seq}.itf.json" \
+	  --max-samples=$(QUINT_MBT_TRACES) --n-traces=$(QUINT_MBT_TRACES) \
+	  --max-steps=$(QUINT_MBT_STEPS) --backend=typescript \
+	  --invariant=invAll --verbosity=1 specs/quint/scheduler.qnt || exit $$?; \
+	CALCSIDE_QUINT_MBT_DIR="$$dir" go -C server test -race -v \
+	  -run TestSchedulerMBT ./cmd/calcside/internal/service/serving/...
