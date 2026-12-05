@@ -71,7 +71,7 @@ export function useStarlarkEditor(id: string, live: boolean, busy: boolean) {
 // spec plus shared editor metadata and the extension catalog.
 // Document-derived symbols are read from the editor state inside the
 // completion source, so typing never reconfigures the editor.
-export function useApplicationEditor(specText: string, workspaceId: string) {
+export function useApplicationEditor(specText: string, workspaceId: string, extraDoc = '') {
   const metadata = useQuery({
     queryKey: ['editor-metadata'],
     queryFn: () => api.get<EditorMetadata>('/api/v1/editor/metadata'),
@@ -81,6 +81,7 @@ export function useApplicationEditor(specText: string, workspaceId: string) {
   const catalog = useQuery({
     queryKey: ['extensions', workspaceId],
     queryFn: () => api.get<ExtensionCatalog>(`/api/v1/extensions?workspace=${encodeURIComponent(workspaceId)}`),
+    enabled: !!workspaceId,
     staleTime: 60_000,
     retry: false,
   })
@@ -90,10 +91,12 @@ export function useApplicationEditor(specText: string, workspaceId: string) {
   const extensions = useMemo(() => [
     python(),
     autocompletion({
-      override: [(context) =>
-        starlarkCompletions(applicationSymbols(spec, metadata.data, catalog.data?.extensions, context.state.doc.toString()))(context)],
+      override: [(context) => {
+        const doc = extraDoc ? `${extraDoc}\n${context.state.doc.toString()}` : context.state.doc.toString()
+        return starlarkCompletions(applicationSymbols(spec, metadata.data, catalog.data?.extensions, doc))(context)
+      }],
     }),
-  ], [spec, metadata.data, catalog.data])
+  ], [spec, metadata.data, catalog.data, extraDoc])
   return { extensions, error: metadata.error, isFetching: metadata.isFetching }
 }
 

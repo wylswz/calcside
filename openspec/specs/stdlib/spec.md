@@ -16,6 +16,22 @@ The system SHALL expose `json` and `math` plus the utility modules `url`, `csv`,
 - **WHEN** a script calls `help()`
 - **THEN** the output lists the utility modules with a one-line description each
 
+### Requirement: Test and assertion modules support isolated testing
+
+The system SHALL expose `test.monkey_patch` and the `assert` module (`true`, `false`, `eq`, `ne`, `contains`, `len`, `raises`, `fail`) to Starlark scripts. Assertions SHALL fail with a bounded assertion error when their condition is not met.
+
+#### Scenario: Assertions fail with a bounded assertion error
+
+- **GIVEN** a script calling `assert.eq(1, 2)` or `assert.raises(fn)`
+- **WHEN** the assertion condition is not met
+- **THEN** the call fails with an assertion error naming the mismatch or missing error
+
+#### Scenario: The utility modules are present
+
+- **GIVEN** a running instance
+- **WHEN** a script calls `help()`
+- **THEN** the output lists the utility modules with a one-line description each
+
 #### Scenario: Utilities cannot reach the network or clock
 
 - **GIVEN** a script with no network capability

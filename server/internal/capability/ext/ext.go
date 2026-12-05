@@ -464,7 +464,7 @@ func (f factory) New(cfgAny any, env capability.InstanceEnv) (starlark.Value, io
 			if name == "" {
 				continue
 			}
-			if env.Secrets == nil || env.Secrets.Lookup(name) == nil {
+			if !env.TestOnly && (env.Secrets == nil || env.Secrets.Lookup(name) == nil) {
 				return nil, nil, fmt.Errorf("ext %s: config %s references secret %q which this instance does not define", alias, cf.Name, name)
 			}
 		}
@@ -559,7 +559,7 @@ func bindProvider(alias string, pc *providerCfg, env capability.InstanceEnv) (st
 		if name == "" {
 			continue
 		}
-		if env.Secrets == nil || env.Secrets.Lookup(name) == nil {
+		if !env.TestOnly && (env.Secrets == nil || env.Secrets.Lookup(name) == nil) {
 			return nil, fmt.Errorf("ext %s llm: provider %s config %s references secret %q which this instance does not define", alias, pc.name, cf.Name, name)
 		}
 	}

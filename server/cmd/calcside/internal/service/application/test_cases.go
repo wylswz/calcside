@@ -1,11 +1,8 @@
 package application
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"math/big"
 	"strings"
 	"time"
 
@@ -18,14 +15,9 @@ import (
 
 // TestCaseInput carries the fields for creating or updating one test case.
 type TestCaseInput struct {
-	Name              string
-	Description       string
-	Input             json.RawMessage
-	Interrupts        []store.ApplicationTestInterrupt
-	ExpectStatus      string
-	ExpectedOutput    json.RawMessage
-	OutputMatchMode   string
-	ExpectedErrorCode string
+	Name        string
+	Description string
+	Code        string
 }
 
 // ListTestCases returns an application's saved test cases and (when the draft
@@ -62,18 +54,13 @@ func (s *Service) CreateTestCase(ctx context.Context, a service.Actor, appID str
 	}
 	now := s.o.Now().UTC()
 	tc := &store.ApplicationTestCase{
-		ApplicationID:     app.ID,
-		WorkspaceID:       app.WorkspaceID,
-		Name:              strings.TrimSpace(req.Name),
-		Description:       strings.TrimSpace(req.Description),
-		Input:             req.Input,
-		Interrupts:        req.Interrupts,
-		ExpectStatus:      req.ExpectStatus,
-		ExpectedOutput:    req.ExpectedOutput,
-		OutputMatchMode:   req.OutputMatchMode,
-		ExpectedErrorCode: strings.TrimSpace(req.ExpectedErrorCode),
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		ApplicationID: app.ID,
+		WorkspaceID:   app.WorkspaceID,
+		Name:          strings.TrimSpace(req.Name),
+		Description:   strings.TrimSpace(req.Description),
+		Code:          req.Code,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 	if err := store.ValidateApplicationTestCase(tc); err != nil {
 		return nil, service.BadRequest("%s", err.Error())
@@ -95,19 +82,14 @@ func (s *Service) UpdateTestCase(ctx context.Context, a service.Actor, appID, ca
 		return nil, fail(err)
 	}
 	tc := &store.ApplicationTestCase{
-		ID:                existing.ID,
-		ApplicationID:     app.ID,
-		WorkspaceID:       app.WorkspaceID,
-		Name:              strings.TrimSpace(req.Name),
-		Description:       strings.TrimSpace(req.Description),
-		Input:             req.Input,
-		Interrupts:        req.Interrupts,
-		ExpectStatus:      req.ExpectStatus,
-		ExpectedOutput:    req.ExpectedOutput,
-		OutputMatchMode:   req.OutputMatchMode,
-		ExpectedErrorCode: strings.TrimSpace(req.ExpectedErrorCode),
-		CreatedAt:         existing.CreatedAt,
-		UpdatedAt:         s.o.Now().UTC(),
+		ID:            existing.ID,
+		ApplicationID: app.ID,
+		WorkspaceID:   app.WorkspaceID,
+		Name:          strings.TrimSpace(req.Name),
+		Description:   strings.TrimSpace(req.Description),
+		Code:          req.Code,
+		CreatedAt:     existing.CreatedAt,
+		UpdatedAt:     s.o.Now().UTC(),
 	}
 	if err := store.ValidateApplicationTestCase(tc); err != nil {
 		return nil, service.BadRequest("%s", err.Error())
@@ -136,6 +118,19 @@ func (s *Service) DeleteTestCase(ctx context.Context, a service.Actor, appID, ca
 		return service.NotFound("test case not found")
 	}
 	return nil
+}
+
+func (s *Service) testRelease(ctx context.Context, a service.Actor, app *store.Application) (*store.ServingRelease, error) {
+	a.WorkspaceID = app.WorkspaceID
+	b, err := s.o.Sandbox.BuildTestBoundary(ctx, a, app.Spec)
+	if err != nil {
+		return nil, fail(err)
+	}
+	rel, err := newRelease(app, b, s.o.Now())
+	if err != nil {
+		return nil, fail(err)
+	}
+	return rel, nil
 }
 
 // RunTestCases executes all saved test cases (or a filtered subset when
@@ -188,7 +183,7 @@ func (s *Service) RunTestCases(ctx context.Context, a service.Actor, appID strin
 	defer cancel()
 
 	a.WorkspaceID = app.WorkspaceID
-	rel, secs, err := s.release(runCtx, a, app)
+	rel, err := s.testRelease(runCtx, a, app)
 	if err != nil {
 		return nil, err
 	}
@@ -214,18 +209,20 @@ func (s *Service) RunTestCases(ctx context.Context, a service.Actor, appID strin
 		return suite, nil
 	}
 
-	// Prepare one ephemeral replica for the candidate; each runtime.Invoke
-	// enters an isolated call scope so cases do not share mutable state.
+	// Prepare one ephemeral replica for the candidate without real workspace
+	// secrets; each runtime.Invoke enters an isolated call scope so cases do
+	// not share mutable state.
 	replicaID := store.NewID("apv_")
 	prep, cleanup, err := s.prepare(runCtx, app.WorkspaceID, &runtime.PrepareRequest{
 		CreateRequest: runtime.CreateRequest{
 			InstanceID: replicaID, Owner: owner,
 			Labels: map[string]string{"name": app.Name, "application_id": app.ID},
-			Spec:   rel.Spec, Policies: rel.Policies, Modules: rel.Modules, Secrets: secs,
+			Spec:   rel.Spec, Policies: rel.Policies, Modules: rel.Modules,
 			ExpiresAt: now.Add(60 * time.Second), Epoch: 1,
 		},
 		ReleaseID: rel.ID, Generation: 1, Program: rel.Program,
 		PrepareID: store.NewID("prep_"),
+		TestOnly:  true,
 	})
 	if cleanup != nil {
 		defer cleanup()
@@ -245,9 +242,9 @@ func (s *Service) RunTestCases(ctx context.Context, a service.Actor, appID strin
 				Status:       "failed",
 				DurationMs:   prep.Result.DurationMs,
 				Steps:        int64(prep.Result.Steps),
+				Stdout:       prep.Result.Stdout,
 				ErrorCode:    string(prep.Result.Error.Code),
 				ErrorMessage: "init failed: " + prep.Result.Error.Message,
-				Turns:        []store.ApplicationTestTurnResult{},
 			})
 		}
 		suite.DurationMs = time.Since(started).Milliseconds()
@@ -280,19 +277,6 @@ func (s *Service) RunTestCases(ctx context.Context, a service.Actor, appID strin
 	return suite, nil
 }
 
-func synthInterruptSlots() []runtime.InterruptSlot {
-	slots := make([]runtime.InterruptSlot, 4)
-	for i := range slots {
-		id := store.NewID(store.PrefixInterrupt)
-		slots[i] = runtime.InterruptSlot{
-			ID:        id,
-			ResumeURL: "https://test.local/api/v1/interrupts/" + id + "/resume",
-			Token:     "cs_test_" + store.NewID("tok_"),
-		}
-	}
-	return slots
-}
-
 func (s *Service) executeTestCase(
 	ctx context.Context,
 	app *store.Application,
@@ -303,354 +287,37 @@ func (s *Service) executeTestCase(
 	tc *store.ApplicationTestCase,
 ) store.ApplicationTestCaseResult {
 	res := store.ApplicationTestCaseResult{
-		CaseID:            tc.ID,
-		CaseName:          tc.Name,
-		Status:            "passed",
-		ExpectedErrorCode: tc.ExpectedErrorCode,
-		Turns:             []store.ApplicationTestTurnResult{},
-	}
-	if len(tc.ExpectedOutput) > 0 {
-		res.ExpectedOutput = prettyBoundJSON(tc.ExpectedOutput)
+		CaseID:   tc.ID,
+		CaseName: tc.Name,
+		Status:   "passed",
 	}
 
-	synRunID := store.NewID(store.PrefixRun)
-	curEntry := "main"
-	curInput := tc.Input
-	if len(strings.TrimSpace(string(curInput))) == 0 {
-		curInput = json.RawMessage(`{}`)
+	out, err := s.o.Runtime.Invoke(ctx, &runtime.InvokeRequest{
+		InstanceID: replicaID, Owner: owner, Actor: actor,
+		ReleaseID: rel.ID, Generation: 1, Epoch: epoch,
+		InvokeID: store.NewID("inv_"), Input: json.RawMessage(`{}`),
+		TestCode: tc.Code,
+	})
+	if out != nil {
+		s.o.Audit.RecordWorkspace(app.WorkspaceID, out.Audit)
+		res.DurationMs = out.Result.DurationMs
+		res.Steps = int64(out.Result.Steps)
+		res.Stdout = out.Result.Stdout
 	}
-
-	var lastOut *runtime.InvokeResponse
-	var lastErr error
-	turnIdx := 0
-
-	for stepSeq := 0; stepSeq <= store.MaxApplicationTestInterrupts; stepSeq++ {
-		out, err := s.o.Runtime.Invoke(ctx, &runtime.InvokeRequest{
-			InstanceID: replicaID, Owner: owner, Actor: actor,
-			ReleaseID: rel.ID, Generation: 1, Epoch: epoch,
-			InvokeID: store.NewID("inv_"), Input: curInput,
-			Entry: curEntry, Debug: false,
-			RunID: synRunID, Step: stepSeq, Interrupts: synthInterruptSlots(),
-		})
-		if out != nil {
-			s.o.Audit.RecordWorkspace(app.WorkspaceID, out.Audit)
-			res.DurationMs += out.Result.DurationMs
-			res.Steps += int64(out.Result.Steps)
-		}
-		lastOut, lastErr = out, err
-
-		if err != nil || out == nil {
-			msg := "runtime invoke failed"
-			if err != nil {
-				msg = err.Error()
-			}
-			res.Turns = append(res.Turns, store.ApplicationTestTurnResult{
-				Turn: stepSeq, Entry: curEntry, Status: "failed", ErrorMessage: msg,
-			})
-			res.Status = "failed"
-			res.ErrorCode = "runtime"
-			res.ErrorMessage = msg
-			return res
-		}
-
-		// Did this turn pause on an interrupt?
-		if out.Result.Waiting != nil {
-			w := out.Result.Waiting
-			turnRec := store.ApplicationTestTurnResult{
-				Turn:           stepSeq,
-				Entry:          curEntry,
-				Status:         "passed",
-				DurationMs:     out.Result.DurationMs,
-				Steps:          int64(out.Result.Steps),
-				ActualHandler:  w.Handler,
-				ActualOnExpire: w.OnExpire,
-				ActualContext:  prettyBoundJSON(w.Context),
-			}
-			if turnIdx >= len(tc.Interrupts) {
-				turnRec.Status = "unexpected_interrupt"
-				turnRec.ErrorMessage = fmt.Sprintf("Application paused on interrupt handler %q at turn %d, but no interrupt turn was configured", w.Handler, turnIdx+1)
-				res.Turns = append(res.Turns, turnRec)
-				res.Status = "failed"
-				res.ErrorCode = "unexpected_interrupt"
-				res.ErrorMessage = turnRec.ErrorMessage
-				return res
-			}
-
-			spec := tc.Interrupts[turnIdx]
-			turnRec.ExpectedHandler = spec.ExpectHandler
-			if len(spec.ExpectContext) > 0 {
-				turnRec.ExpectedContext = prettyBoundJSON(spec.ExpectContext)
-			}
-			turnRec.Resolution = spec.Resolution
-			if len(spec.Event) > 0 {
-				turnRec.EventJSON = prettyBoundJSON(spec.Event)
-			}
-
-			if spec.ExpectHandler != "" && w.Handler != spec.ExpectHandler {
-				turnRec.Status = "failed"
-				turnRec.ErrorMessage = fmt.Sprintf("Turn %d handler mismatch: expected %q, got %q", turnIdx+1, spec.ExpectHandler, w.Handler)
-				res.Turns = append(res.Turns, turnRec)
-				res.Status = "failed"
-				res.ErrorCode = "handler_mismatch"
-				res.ErrorMessage = turnRec.ErrorMessage
-				return res
-			}
-			if len(spec.ExpectContext) > 0 {
-				ok, diffMsg := jsonMatches(spec.ExpectContext, w.Context, spec.ContextMatchMode)
-				if !ok {
-					turnRec.Status = "failed"
-					turnRec.ErrorMessage = fmt.Sprintf("Turn %d interrupt context mismatch: %s", turnIdx+1, diffMsg)
-					res.Turns = append(res.Turns, turnRec)
-					res.Status = "failed"
-					res.ErrorCode = "context_mismatch"
-					res.ErrorMessage = turnRec.ErrorMessage
-					return res
-				}
-			}
-
-			nextEntry := w.Handler
-			resolution := "resolved"
-			eventJSON := spec.Event
-			if spec.Resolution == "expired" {
-				if w.OnExpire == "" {
-					turnRec.Status = "failed"
-					turnRec.ErrorMessage = fmt.Sprintf("Turn %d cannot simulate expire: interrupt %q has no on_expire handler", turnIdx+1, w.Handler)
-					res.Turns = append(res.Turns, turnRec)
-					res.Status = "failed"
-					res.ErrorCode = "missing_on_expire"
-					res.ErrorMessage = turnRec.ErrorMessage
-					return res
-				}
-				nextEntry = w.OnExpire
-				resolution = "expired"
-				eventJSON = json.RawMessage(`null`)
-			} else if len(strings.TrimSpace(string(eventJSON))) == 0 {
-				eventJSON = json.RawMessage(`{}`)
-			}
-
-			ctxJSON := w.Context
-			if len(ctxJSON) == 0 {
-				ctxJSON = json.RawMessage(`{}`)
-			}
-			handlerInput, merr := json.Marshal(map[string]any{
-				"run_id":       synRunID,
-				"step":         stepSeq + 1,
-				"interrupt_id": w.InterruptID,
-				"handler":      nextEntry,
-				"context":      json.RawMessage(ctxJSON),
-				"resolution":   resolution,
-				"event":        json.RawMessage(eventJSON),
-				"resolved_by":  actor.UserID,
-				"resolved_at":  s.o.Now().UTC().Format(time.RFC3339),
-				"attempt":      1,
-			})
-			if merr != nil {
-				turnRec.Status = "failed"
-				turnRec.ErrorMessage = merr.Error()
-				res.Turns = append(res.Turns, turnRec)
-				res.Status = "failed"
-				res.ErrorMessage = merr.Error()
-				return res
-			}
-
-			res.Turns = append(res.Turns, turnRec)
-			curEntry = nextEntry
-			curInput = handlerInput
-			turnIdx++
-			continue
-		}
-
-		// Terminal turn (succeeded or errored).
-		turnRec := store.ApplicationTestTurnResult{
-			Turn:       stepSeq,
-			Entry:      curEntry,
-			Status:     "passed",
-			DurationMs: out.Result.DurationMs,
-			Steps:      int64(out.Result.Steps),
-		}
-		if out.Result.Error != nil {
-			turnRec.ErrorMessage = fmt.Sprintf("%s: %s", out.Result.Error.Code, out.Result.Error.Message)
-			if tc.ExpectStatus != "error" {
-				turnRec.Status = "failed"
-			}
-		}
-		res.Turns = append(res.Turns, turnRec)
-		break
-	}
-
-	if lastErr != nil || lastOut == nil {
+	if err != nil || out == nil {
 		res.Status = "failed"
-		res.ErrorMessage = "no execution result"
-		return res
-	}
-	if lastOut.Result.Waiting != nil {
-		res.Status = "failed"
-		res.ErrorCode = "chain_limit"
-		res.ErrorMessage = fmt.Sprintf("exceeded maximum %d interrupt turns", store.MaxApplicationTestInterrupts)
-		return res
-	}
-	if len(lastOut.Result.Output) > 0 {
-		res.ActualOutput = prettyBoundJSON(lastOut.Result.Output)
-	}
-
-	if turnIdx < len(tc.Interrupts) && lastOut.Result.Error == nil {
-		res.Status = "failed"
-		res.ErrorCode = "missing_interrupt"
-		res.ErrorMessage = fmt.Sprintf("Expected %d interrupt turn(s), but application completed after %d", len(tc.Interrupts), turnIdx)
-		return res
-	}
-
-	if tc.ExpectStatus == "error" {
-		if lastOut.Result.Error == nil {
-			res.Status = "failed"
-			res.ErrorCode = "expected_error"
-			res.ErrorMessage = "Expected an error, but application succeeded"
-			return res
-		}
-		res.ErrorCode = string(lastOut.Result.Error.Code)
-		if tc.ExpectedErrorCode != "" && string(lastOut.Result.Error.Code) != tc.ExpectedErrorCode {
-			res.Status = "failed"
-			res.ErrorMessage = fmt.Sprintf("Expected error code %q, got %q (%s)", tc.ExpectedErrorCode, lastOut.Result.Error.Code, lastOut.Result.Error.Message)
-			return res
+		if err != nil {
+			res.ErrorMessage = err.Error()
+		} else {
+			res.ErrorMessage = "runtime invoke failed"
 		}
 		return res
 	}
-
-	// Expected succeeded.
-	if lastOut.Result.Error != nil {
+	if out.Result.Error != nil {
 		res.Status = "failed"
-		res.ErrorCode = string(lastOut.Result.Error.Code)
-		res.ErrorMessage = fmt.Sprintf("%s: %s", lastOut.Result.Error.Code, lastOut.Result.Error.Message)
+		res.ErrorCode = out.Result.Error.Code
+		res.ErrorMessage = out.Result.Error.Message
 		return res
-	}
-	if len(tc.ExpectedOutput) > 0 {
-		ok, diffMsg := jsonMatches(tc.ExpectedOutput, lastOut.Result.Output, tc.OutputMatchMode)
-		if !ok {
-			res.Status = "failed"
-			res.ErrorCode = "output_mismatch"
-			res.ErrorMessage = "Output mismatch: " + diffMsg
-			return res
-		}
 	}
 	return res
-}
-
-func prettyBoundJSON(raw []byte) string {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return ""
-	}
-	var buf bytes.Buffer
-	if err := json.Indent(&buf, raw, "", "  "); err != nil {
-		s := string(raw)
-		if len(s) > 8192 {
-			return s[:8192]
-		}
-		return s
-	}
-	s := buf.String()
-	if len(s) > 8192 {
-		return s[:8192]
-	}
-	return s
-}
-
-func decodeJSONValue(raw []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func jsonMatches(expectedRaw, actualRaw []byte, mode string) (bool, string) {
-	exp, err := decodeJSONValue(expectedRaw)
-	if err != nil {
-		return false, "invalid expected JSON"
-	}
-	act, err := decodeJSONValue(actualRaw)
-	if err != nil {
-		return false, "actual output is not valid JSON"
-	}
-	subset := mode == "subset"
-	return compareJSONValue("$", exp, act, subset)
-}
-
-func compareJSONValue(path string, exp, act any, subset bool) (bool, string) {
-	if exp == nil || act == nil {
-		if exp == nil && act == nil {
-			return true, ""
-		}
-		return false, fmt.Sprintf("%s: expected %v, got %v", path, exp, act)
-	}
-	switch ev := exp.(type) {
-	case map[string]any:
-		av, ok := act.(map[string]any)
-		if !ok {
-			return false, fmt.Sprintf("%s: expected object, got %T", path, act)
-		}
-		if !subset && len(ev) != len(av) {
-			for k := range av {
-				if _, exists := ev[k]; !exists {
-					return false, fmt.Sprintf("%s.%s: unexpected key", path, k)
-				}
-			}
-		}
-		for k, val := range ev {
-			aval, exists := av[k]
-			if !exists {
-				return false, fmt.Sprintf("%s.%s: missing expected key", path, k)
-			}
-			if ok, msg := compareJSONValue(path+"."+k, val, aval, subset); !ok {
-				return false, msg
-			}
-		}
-		return true, ""
-	case []any:
-		av, ok := act.([]any)
-		if !ok {
-			return false, fmt.Sprintf("%s: expected array, got %T", path, act)
-		}
-		if len(ev) != len(av) {
-			return false, fmt.Sprintf("%s: expected length %d, got %d", path, len(ev), len(av))
-		}
-		for i := range ev {
-			if ok, msg := compareJSONValue(fmt.Sprintf("%s[%d]", path, i), ev[i], av[i], subset); !ok {
-				return false, msg
-			}
-		}
-		return true, ""
-	case json.Number:
-		av, ok := act.(json.Number)
-		if !ok {
-			return false, fmt.Sprintf("%s: expected number %s, got %v", path, ev, act)
-		}
-		er, eok := new(big.Rat).SetString(ev.String())
-		ar, aok := new(big.Rat).SetString(av.String())
-		if eok && aok && er.Cmp(ar) == 0 {
-			return true, ""
-		}
-		if ev.String() == av.String() {
-			return true, ""
-		}
-		return false, fmt.Sprintf("%s: expected %s, got %s", path, ev, av)
-	case string:
-		av, ok := act.(string)
-		if !ok || ev != av {
-			return false, fmt.Sprintf("%s: expected %q, got %v", path, ev, act)
-		}
-		return true, ""
-	case bool:
-		av, ok := act.(bool)
-		if !ok || ev != av {
-			return false, fmt.Sprintf("%s: expected %v, got %v", path, ev, act)
-		}
-		return true, ""
-	default:
-		if fmt.Sprint(exp) != fmt.Sprint(act) {
-			return false, fmt.Sprintf("%s: expected %v, got %v", path, exp, act)
-		}
-		return true, ""
-	}
 }

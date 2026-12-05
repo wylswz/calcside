@@ -2645,29 +2645,13 @@ export interface components {
             test_case_count: number;
             latest_test_run?: components["schemas"]["ApplicationTestSuiteRun"];
         };
-        ApplicationTestInterrupt: {
-            expect_handler?: string;
-            expect_context?: components["schemas"]["RawJSON"];
-            /** @enum {string} */
-            context_match_mode?: "exact" | "subset";
-            /** @enum {string} */
-            resolution?: "resolved" | "expired";
-            event?: components["schemas"]["RawJSON"];
-        };
         ApplicationTestCase: {
             id: string;
             application_id: string;
             workspace_id: string;
             name: string;
             description?: string;
-            input: components["schemas"]["RawJSON"];
-            interrupts: components["schemas"]["ApplicationTestInterrupt"][];
-            /** @enum {string} */
-            expect_status: "succeeded" | "error";
-            expected_output?: components["schemas"]["RawJSON"];
-            /** @enum {string} */
-            output_match_mode: "exact" | "subset";
-            expected_error_code?: string;
+            code: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -2676,35 +2660,10 @@ export interface components {
         ApplicationTestCaseRequest: {
             name: string;
             description?: string;
-            input?: components["schemas"]["RawJSON"];
-            interrupts?: components["schemas"]["ApplicationTestInterrupt"][];
-            /** @enum {string} */
-            expect_status?: "succeeded" | "error";
-            expected_output?: components["schemas"]["RawJSON"];
-            /** @enum {string} */
-            output_match_mode?: "exact" | "subset";
-            expected_error_code?: string;
+            code: string;
         };
         ApplicationTestCaseResponse: {
             test_case: components["schemas"]["ApplicationTestCase"];
-        };
-        ApplicationTestTurnResult: {
-            turn: number;
-            entry: string;
-            /** @enum {string} */
-            status: "passed" | "failed" | "unexpected_interrupt";
-            /** Format: int64 */
-            duration_ms: number;
-            /** Format: int64 */
-            steps: number;
-            actual_handler?: string;
-            actual_on_expire?: string;
-            expected_handler?: string;
-            expected_context?: string;
-            actual_context?: string;
-            resolution?: string;
-            event_json?: string;
-            error_message?: string;
         };
         ApplicationTestCaseResult: {
             case_id: string;
@@ -2715,12 +2674,9 @@ export interface components {
             duration_ms: number;
             /** Format: int64 */
             steps: number;
+            stdout?: string;
             error_message?: string;
             error_code?: string;
-            expected_output?: string;
-            actual_output?: string;
-            expected_error_code?: string;
-            turns: components["schemas"]["ApplicationTestTurnResult"][];
         };
         ApplicationTestSuiteRun: {
             application_id: string;
@@ -5772,12 +5728,5 @@ export const reviewChangeKindValues: ReadonlyArray<FlattenedDeepRequired<compone
 export const reviewChangeDirectionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ReviewChange"]["direction"]> = ["widening", "narrowing", "changed"];
 export const releaseFindingSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ReleaseFinding"]["severity"]> = ["blocker", "warning", "info"];
 export const applicationReleaseCheckResponseStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationReleaseCheckResponse"]["status"]> = ["ready", "warnings", "blocked"];
-export const applicationTestInterruptContext_match_modeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestInterrupt"]["context_match_mode"]> = ["exact", "subset"];
-export const applicationTestInterruptResolutionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestInterrupt"]["resolution"]> = ["resolved", "expired"];
-export const applicationTestCaseExpect_statusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestCase"]["expect_status"]> = ["succeeded", "error"];
-export const applicationTestCaseOutput_match_modeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestCase"]["output_match_mode"]> = ["exact", "subset"];
-export const applicationTestCaseRequestExpect_statusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestCaseRequest"]["expect_status"]> = ["succeeded", "error"];
-export const applicationTestCaseRequestOutput_match_modeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestCaseRequest"]["output_match_mode"]> = ["exact", "subset"];
-export const applicationTestTurnResultStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestTurnResult"]["status"]> = ["passed", "failed", "unexpected_interrupt"];
 export const applicationTestCaseResultStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestCaseResult"]["status"]> = ["passed", "failed"];
 export const applicationTestSuiteRunStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationTestSuiteRun"]["status"]> = ["passed", "failed"];

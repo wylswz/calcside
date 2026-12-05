@@ -158,7 +158,40 @@ func (p *Program) initNotebook(thread *starlark.Thread, s *Session, entry string
 	if target == "" {
 		return nil, nil, fmt.Errorf("unknown entry %q", entry)
 	}
-	plan := p.notebook.graph.Plan(notebook.PlanInput{Targets: []string{target}})
+	initialized, trace, err := p.initNotebookTargets(thread, s, []string{target})
+	if err != nil {
+		return nil, trace, err
+	}
+	g, ok := initialized[target]
+	if !ok {
+		return nil, trace, fmt.Errorf("entry section did not initialize")
+	}
+	return g, trace, nil
+}
+
+// initNotebookAll initializes every section in the notebook in topological
+// order and merges all exported globals so test scripts can reference
+// functions defined in any section, not only `main`'s own section.
+func (p *Program) initNotebookAll(thread *starlark.Thread, s *Session) (starlark.StringDict, []SectionTrace, error) {
+	targets := make([]string, 0, len(p.programs))
+	for name := range p.programs {
+		targets = append(targets, name)
+	}
+	initialized, trace, err := p.initNotebookTargets(thread, s, targets)
+	if err != nil {
+		return nil, trace, err
+	}
+	merged := starlark.StringDict{}
+	for _, st := range trace {
+		if g, ok := initialized[st.Name+".star"]; ok {
+			maps.Copy(merged, g)
+		}
+	}
+	return merged, trace, nil
+}
+
+func (p *Program) initNotebookTargets(thread *starlark.Thread, s *Session, targets []string) (map[string]starlark.StringDict, []SectionTrace, error) {
+	plan := p.notebook.graph.Plan(notebook.PlanInput{Targets: targets})
 	if len(plan.Blocked) > 0 {
 		return nil, nil, fmt.Errorf("notebook section graph is blocked")
 	}
@@ -193,9 +226,5 @@ func (p *Program) initNotebook(thread *starlark.Thread, s *Session, entry string
 		globals.Freeze()
 		initialized[node.Name] = globals
 	}
-	g, ok := initialized[target]
-	if !ok {
-		return nil, trace, fmt.Errorf("entry section did not initialize")
-	}
-	return g, trace, nil
+	return initialized, trace, nil
 }

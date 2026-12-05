@@ -168,15 +168,10 @@ func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.
 }
 
 type saveTestCaseArgs struct {
-	ID                string           `json:"id,omitempty"`
-	Name              string           `json:"name"`
-	Description       string           `json:"description,omitempty"`
-	Input             any              `json:"input,omitempty"`
-	Interrupts        []map[string]any `json:"interrupts,omitempty"`
-	ExpectStatus      string           `json:"expect_status,omitempty"`
-	ExpectedOutput    any              `json:"expected_output,omitempty"`
-	OutputMatchMode   string           `json:"output_match_mode,omitempty"`
-	ExpectedErrorCode string           `json:"expected_error_code,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Code        string `json:"code"`
 }
 
 type testCaseIDArgs struct {
@@ -350,8 +345,8 @@ func suiteText(run *store.ApplicationTestSuiteRun) string {
 		if r.ErrorCode != "" || r.ErrorMessage != "" {
 			b.WriteString(" — " + strings.TrimSpace(r.ErrorCode+" "+firstLine(r.ErrorMessage)))
 		}
-		if r.Status != "passed" && (r.ExpectedOutput != "" || r.ActualOutput != "") {
-			fmt.Fprintf(&b, "\n  expected: %s\n  actual:   %s", r.ExpectedOutput, r.ActualOutput)
+		if r.Stdout != "" {
+			b.WriteString("\n  stdout: " + firstLine(r.Stdout))
 		}
 	}
 	return b.String()

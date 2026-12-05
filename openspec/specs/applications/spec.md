@@ -130,19 +130,19 @@ The system SHALL keep every published release with its publisher, time, note, di
 
 ### Requirement: Test cases execute the draft with assertions
 
-The system SHALL store application test cases with an input, optional interrupt expectations with simulated resume or expiry events, an expected status, and an expected output or error code. Running a test case SHALL execute the current draft at the supplied draft version, follow recorded interrupt expectations turn by turn, and report each turn's entry, status and timing. A case payload SHALL remain bounded.
+The system SHALL store application test cases as Starlark test scripts (`name`, optional `description`, `code`). Running a test case SHALL prepare the current draft at the supplied draft version in test-only mode (without requiring real workspace secrets) and execute the test script with notebook globals, `test.monkey_patch`, and `assert` in scope, reporting status, duration, steps, stdout, and any `assertion_failed` or runtime error. Case code SHALL remain bounded.
 
-#### Scenario: A passing case asserts the output
+#### Scenario: A passing case mocks a capability and asserts the result
 
-- **GIVEN** a saved case with input `{"name":"world"}` and expected output `{"greeting":"hello, world"}`
+- **GIVEN** a saved test case that uses `test.monkey_patch` to stub a capability or `ext` function, calls `main`, and checks the result with `assert.eq`
 - **WHEN** the suite runs against the current draft version
-- **THEN** the turn passes and the suite run reports success
+- **THEN** the case passes without invoking the real capability side effect and the suite run reports success
 
-#### Scenario: An unexpected interrupt fails the case
+#### Scenario: A failing assertion fails the case
 
-- **GIVEN** a case with no interrupt expectation
-- **WHEN** the draft pauses on `interrupt.wait`
-- **THEN** that turn is reported as `unexpected_interrupt` and the case fails
+- **GIVEN** a saved test case whose `assert.*` check fails
+- **WHEN** the suite runs against the current draft version
+- **THEN** the case fails with `assertion_failed` and the suite run reports failure
 
 #### Scenario: A stale draft version is refused
 

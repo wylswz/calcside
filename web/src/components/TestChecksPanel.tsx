@@ -2,12 +2,10 @@ import { useState } from 'react'
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react'
 import type { components } from '../api/schema'
 import { Button, SwapLabel } from './ui'
-import { CodeDiffView } from '../ui/CodeDiffView'
 import { Disclosure } from '../ui/core'
 
 export type TestSuiteRun = components['schemas']['ApplicationTestSuiteRun']
 export type TestCaseResult = components['schemas']['ApplicationTestCaseResult']
-export type TestTurnResult = components['schemas']['ApplicationTestTurnResult']
 
 // TestChecksPanel: GitHub CI / Actions-style checks box used in
 // PublishReviewDialog (publish gate) and ApplicationTests (suite summary).
@@ -86,7 +84,6 @@ export function TestChecksPanel({
         <ul className="divide-y divide-line">
           {suiteRun.results.map((r) => {
             const isOpen = expanded[r.case_id] ?? (r.status === 'failed')
-            const intrCount = r.turns.filter((t) => !!t.actual_handler).length
             return (
               <li key={r.case_id} className="bg-paper">
                 <div className="flex items-center gap-2 px-3 py-2">
@@ -112,13 +109,13 @@ export function TestChecksPanel({
                   >
                     {r.case_name}
                   </button>
-                  {intrCount > 0 && (
-                    <span className="shrink-0 rounded-[2px] border border-line bg-surface px-1.5 py-px font-mono text-[10px] text-sec">
-                      {intrCount} interrupt{intrCount === 1 ? '' : 's'}
+                  {r.error_code && (
+                    <span className="shrink-0 rounded-[2px] border border-danger/30 bg-danger/5 px-1.5 py-px font-mono text-[10px] text-danger">
+                      {r.error_code}
                     </span>
                   )}
                   <span className="shrink-0 font-mono text-[11px] text-mute tabular-nums">
-                    {r.duration_ms}ms
+                    {r.duration_ms}ms · {r.steps} steps
                   </span>
                   {onOpenTests && r.status === 'failed' && (
                     <button type="button" className="link shrink-0" onClick={() => onOpenTests(r.case_id)}>
@@ -130,66 +127,19 @@ export function TestChecksPanel({
                 {isOpen && (
                   <div className="border-t border-line bg-surface/40 px-4 py-2.5 space-y-2.5">
                     {r.error_message && (
-                      <div className="rounded-[3px] border border-danger/30 bg-danger/5 px-2.5 py-1.5 text-danger">
+                      <div className="rounded-[3px] border border-danger/30 bg-danger/5 px-2.5 py-1.5 font-mono text-[11px] text-danger whitespace-pre-wrap">
                         {r.error_message}
                       </div>
                     )}
-
-                    {/* GitHub Actions style turn steps */}
-                    <div className="space-y-1">
-                      {r.turns.map((t) => (
-                        <div key={`${t.turn}-${t.entry}`} className="rounded-[3px] border border-line bg-paper px-2.5 py-1.5">
-                          <div className="flex items-center gap-2">
-                            {t.status === 'passed' ? (
-                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-live" strokeWidth={2} aria-hidden="true" />
-                            ) : (
-                              <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={2} aria-hidden="true" />
-                            )}
-                            <span className="font-mono font-medium text-ink">
-                              Step {t.turn + 1}: {t.entry}
-                            </span>
-                            {t.actual_handler && (
-                              <span className="font-mono text-[11px] text-sec">
-                                → interrupt {t.actual_handler} ({t.resolution || 'paused'})
-                              </span>
-                            )}
-                            <span className="ml-auto font-mono text-[11px] text-mute tabular-nums">
-                              {t.duration_ms}ms · {t.steps} steps
-                            </span>
-                          </div>
-                          {t.error_message && (
-                            <div className="mt-1 text-danger">{t.error_message}</div>
-                          )}
-                          {t.expected_context && t.actual_context && t.status === 'failed' && (
-                            <div className="mt-2">
-                              <CodeDiffView
-                                title={`Interrupt context diff (${t.actual_handler || t.expected_handler || 'interrupt'})`}
-                                before={t.expected_context}
-                                after={t.actual_context}
-                                language="json"
-                                maxHeight="180px"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-
-                    {r.expected_output && r.actual_output && r.status === 'failed' && (
-                      <CodeDiffView
-                        title="Output diff (expected vs actual)"
-                        before={r.expected_output}
-                        after={r.actual_output}
-                        language="json"
-                        maxHeight="200px"
-                      />
-                    )}
-                    {r.status === 'passed' && r.actual_output && (
-                      <Disclosure summary="Actual output">
+                    {r.stdout && (
+                      <Disclosure summary="Stdout">
                         <pre className="max-h-40 overflow-auto rounded-[3px] border border-line bg-code p-2 font-mono text-[11px] text-ink">
-                          {r.actual_output}
+                          {r.stdout}
                         </pre>
                       </Disclosure>
+                    )}
+                    {!r.error_message && !r.stdout && (
+                      <div className="text-[11px] text-sec">All assertions passed.</div>
                     )}
                   </div>
                 )}

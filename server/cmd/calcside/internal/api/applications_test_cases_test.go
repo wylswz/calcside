@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -12,33 +13,17 @@ func TestApplicationTestCasesAndPublishGate(t *testing.T) {
 	cookiesB := login(e, "b@x.com")
 	csrf := map[string]string{"X-Requested-With": "calcside"}
 
-	// Multi-turn application with 2 chained interrupts + on_expire handler.
 	appCode := `def main(inp):
     amt = inp.get("amount", 0)
     if amt <= 0:
         return {"status": "rejected", "reason": "non_positive"}
-    s = interrupt.new(expires_in_s=60)
-    interrupt.wait(s["id"], handler="on_manager", on_expire="on_timeout", context={"stage": "manager", "amount": amt})
-
-def on_manager(ctx):
-    if not ctx["event"].get("approved"):
-        return {"status": "denied", "stage": "manager"}
-    s = interrupt.new(expires_in_s=60)
-    interrupt.wait(s["id"], handler="on_finance", context={"stage": "finance", "amount": ctx["context"]["amount"], "manager": ctx["event"].get("by", "")})
-
-def on_finance(ctx):
-    return {
-        "status": "approved" if ctx["event"].get("paid") else "held",
-        "amount": ctx["context"]["amount"],
-        "manager": ctx["context"]["manager"],
-    }
-
-def on_timeout(ctx):
-    return {"status": "expired", "amount": ctx["context"]["amount"]}
+    data = fs.read("/config.txt")
+    return {"status": "approved", "amount": amt, "config": data}
 `
 	createBody, _ := json.Marshal(map[string]any{
 		"name":     "ApprovalFlow",
 		"sections": []map[string]string{{"id": "main", "code": appCode}},
+		"spec":     map[string]any{"capabilities": map[string]any{"fs": map[string]any{}}},
 	})
 	code, m, raw := e.req("POST", "/api/v1/applications", string(createBody), csrf, cookiesA)
 	if code != 200 {
@@ -46,51 +31,37 @@ def on_timeout(ctx):
 	}
 	appID := m["application"].(map[string]any)["id"].(string)
 
-	// 1. Create a multi-turn interrupt test case (2 interrupts -> exact strong output).
-	tc1Body := `{
-		"name": "Two-stage approval",
-		"description": "Manager approves then finance pays",
-		"input": {"amount": 500},
-		"interrupts": [
-			{
-				"expect_handler": "on_manager",
-				"expect_context": {"stage": "manager", "amount": 500},
-				"context_match_mode": "exact",
-				"resolution": "resolved",
-				"event": {"approved": true, "by": "alice"}
-			},
-			{
-				"expect_handler": "on_finance",
-				"expect_context": {"stage": "finance", "manager": "alice"},
-				"context_match_mode": "subset",
-				"resolution": "resolved",
-				"event": {"paid": true}
-			}
-		],
-		"expect_status": "succeeded",
-		"expected_output": {"status": "approved", "amount": 500, "manager": "alice"},
-		"output_match_mode": "exact"
-	}`
-	code, c1m, raw := e.req("POST", "/api/v1/applications/"+appID+"/test-cases", tc1Body, csrf, cookiesA)
+	// 1. Create a test case using test.monkey_patch + assert.*
+	tc1Body, _ := json.Marshal(map[string]any{
+		"name":        "Approved with monkeypatched fs",
+		"description": "Mocks fs.read so no real file is needed",
+		"code": `def fake_read(path):
+    assert.eq(path, "/config.txt")
+    return "prod"
+
+test.monkey_patch(target=fs.read, handler=fake_read)
+res = main({"amount": 500})
+assert.eq(res["status"], "approved")
+assert.eq(res["amount"], 500)
+assert.eq(res["config"], "prod")
+print("passed-tc1")
+`,
+	})
+	code, c1m, raw := e.req("POST", "/api/v1/applications/"+appID+"/test-cases", string(tc1Body), csrf, cookiesA)
 	if code != 201 {
 		t.Fatalf("create tc1: %d %s", code, raw)
 	}
 	tc1ID := c1m["test_case"].(map[string]any)["id"].(string)
 
-	// 2. Create an expire-simulation test case.
-	tc2Body := `{
-		"name": "Manager timeout",
-		"input": {"amount": 250},
-		"interrupts": [
-			{
-				"expect_handler": "on_manager",
-				"resolution": "expired"
-			}
-		],
-		"expect_status": "succeeded",
-		"expected_output": {"status": "expired", "amount": 250}
-	}`
-	code, c2m, raw := e.req("POST", "/api/v1/applications/"+appID+"/test-cases", tc2Body, csrf, cookiesA)
+	// 2. Create a second passing test case.
+	tc2Body, _ := json.Marshal(map[string]any{
+		"name": "Reject non-positive",
+		"code": `res = main({"amount": 0})
+assert.eq(res["status"], "rejected")
+assert.eq(res["reason"], "non_positive")
+`,
+	})
+	code, c2m, raw := e.req("POST", "/api/v1/applications/"+appID+"/test-cases", string(tc2Body), csrf, cookiesA)
 	if code != 201 {
 		t.Fatalf("create tc2: %d %s", code, raw)
 	}
@@ -99,8 +70,8 @@ def on_timeout(ctx):
 	// Cross-user isolation on all 5 test-case endpoints.
 	for _, tc := range []struct{ name, method, path, body string }{
 		{"list", "GET", "/api/v1/applications/" + appID + "/test-cases", ""},
-		{"create", "POST", "/api/v1/applications/" + appID + "/test-cases", `{"name":"x"}`},
-		{"update", "PUT", "/api/v1/applications/" + appID + "/test-cases/" + tc1ID, `{"name":"x"}`},
+		{"create", "POST", "/api/v1/applications/" + appID + "/test-cases", `{"name":"x","code":"assert.true(True)"}`},
+		{"update", "PUT", "/api/v1/applications/" + appID + "/test-cases/" + tc1ID, `{"name":"x","code":"assert.true(True)"}`},
 		{"delete", "DELETE", "/api/v1/applications/" + appID + "/test-cases/" + tc1ID, ""},
 		{"run", "POST", "/api/v1/applications/" + appID + "/test-cases/run", `{"version":1}`},
 	} {
@@ -122,13 +93,14 @@ def on_timeout(ctx):
 		t.Fatalf("publish before running tests: got %d (%s), want 400", code, raw)
 	}
 
-	// 4. Add a failing test case (wrong expected output) -> suite fails -> publish still rejected.
-	tc3Body := `{
-		"name": "Wrong output expectation",
-		"input": {"amount": 0},
-		"expected_output": {"status": "approved"}
-	}`
-	code, c3m, raw := e.req("POST", "/api/v1/applications/"+appID+"/test-cases", tc3Body, csrf, cookiesA)
+	// 4. Add a failing test case (assertion_failed) -> suite fails -> publish still rejected.
+	tc3Body, _ := json.Marshal(map[string]any{
+		"name": "Wrong assertion",
+		"code": `res = main({"amount": 0})
+assert.eq(res["status"], "approved")
+`,
+	})
+	code, c3m, raw := e.req("POST", "/api/v1/applications/"+appID+"/test-cases", string(tc3Body), csrf, cookiesA)
 	if code != 201 {
 		t.Fatalf("create tc3: %d %s", code, raw)
 	}
@@ -138,6 +110,11 @@ def on_timeout(ctx):
 	if code != 200 || runFail["status"] != "failed" || int(runFail["passed"].(float64)) != 2 || int(runFail["failed"].(float64)) != 1 {
 		t.Fatalf("expected 2 passed / 1 failed: %d %s", code, raw)
 	}
+	results := runFail["results"].([]any)
+	r3 := results[2].(map[string]any)
+	if r3["error_code"] != "assertion_failed" || !strings.Contains(r3["error_message"].(string), `expected "approved"`) {
+		t.Fatalf("unexpected tc3 failure: %+v", r3)
+	}
 	code, _, raw = e.req("POST", "/api/v1/applications/"+appID+"/publish",
 		fmt.Sprintf(`{"version":1,"expected_base":"","candidate":%q}`, cand), csrf, cookiesA)
 	if code != 400 {
@@ -145,12 +122,13 @@ def on_timeout(ctx):
 	}
 
 	// 5. Fix tc3 -> re-run full suite -> all 3 pass -> publish succeeds!
-	tc3Fix := `{
-		"name": "Reject non-positive",
-		"input": {"amount": 0},
-		"expected_output": {"status": "rejected", "reason": "non_positive"}
-	}`
-	code, _, raw = e.req("PUT", "/api/v1/applications/"+appID+"/test-cases/"+tc3ID, tc3Fix, csrf, cookiesA)
+	tc3Fix, _ := json.Marshal(map[string]any{
+		"name": "Reject non-positive fixed",
+		"code": `res = main({"amount": 0})
+assert.eq(res["status"], "rejected")
+`,
+	})
+	code, _, raw = e.req("PUT", "/api/v1/applications/"+appID+"/test-cases/"+tc3ID, string(tc3Fix), csrf, cookiesA)
 	if code != 200 {
 		t.Fatalf("update tc3: %d %s", code, raw)
 	}

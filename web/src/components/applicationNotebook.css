@@ -25,7 +25,9 @@
   padding: 8px 0; min-height: 0;
   border-right: 1px solid var(--edge);
 }
-.appnb-rail [aria-pressed='true'] { color: rgb(var(--accent)); }
+.appnb-rail [aria-pressed='true'],
+.appnb-head .nb-toolbar-side [aria-pressed='true'],
+.appnb-head .nb-toolbar-side [aria-expanded='true'] { color: rgb(var(--accent)); }
 
 /* secondary panel docked beside the rail (VS Code-style); spans rows
    2–3 so it reaches the status bar even while the Test panel is open */

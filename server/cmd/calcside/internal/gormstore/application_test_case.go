@@ -13,75 +13,41 @@ import (
 )
 
 type applicationTestCaseRow struct {
-	ID                 string    `gorm:"column:id;primaryKey"`
-	ApplicationID      string    `gorm:"column:application_id;not null"`
-	WorkspaceID        string    `gorm:"column:workspace_id;not null"`
-	Name               string    `gorm:"column:name;not null"`
-	Description        string    `gorm:"column:description;not null"`
-	InputJSON          string    `gorm:"column:input_json;not null"`
-	InterruptsJSON     string    `gorm:"column:interrupts_json;not null"`
-	ExpectStatus       string    `gorm:"column:expect_status;not null"`
-	ExpectedOutputJSON string    `gorm:"column:expected_output_json;not null"`
-	OutputMatchMode    string    `gorm:"column:output_match_mode;not null"`
-	ExpectedErrorCode  string    `gorm:"column:expected_error_code;not null"`
-	CreatedAt          time.Time `gorm:"column:created_at;not null"`
-	UpdatedAt          time.Time `gorm:"column:updated_at;not null"`
+	ID            string    `gorm:"column:id;primaryKey"`
+	ApplicationID string    `gorm:"column:application_id;not null"`
+	WorkspaceID   string    `gorm:"column:workspace_id;not null"`
+	Name          string    `gorm:"column:name;not null"`
+	Description   string    `gorm:"column:description;not null"`
+	Code          string    `gorm:"column:code;not null"`
+	CreatedAt     time.Time `gorm:"column:created_at;not null"`
+	UpdatedAt     time.Time `gorm:"column:updated_at;not null"`
 }
 
 func (applicationTestCaseRow) TableName() string { return "application_test_cases" }
 
 func (r *applicationTestCaseRow) toDomain() *store.ApplicationTestCase {
-	var intrs []store.ApplicationTestInterrupt
-	if r.InterruptsJSON != "" {
-		_ = json.Unmarshal([]byte(r.InterruptsJSON), &intrs)
-	}
-	if intrs == nil {
-		intrs = []store.ApplicationTestInterrupt{}
-	}
-	var expOut json.RawMessage
-	if r.ExpectedOutputJSON != "" {
-		expOut = json.RawMessage(r.ExpectedOutputJSON)
-	}
-	inJSON := json.RawMessage(r.InputJSON)
-	if len(inJSON) == 0 {
-		inJSON = json.RawMessage(`{}`)
-	}
 	return &store.ApplicationTestCase{
-		ID:                r.ID,
-		ApplicationID:     r.ApplicationID,
-		WorkspaceID:       r.WorkspaceID,
-		Name:              r.Name,
-		Description:       r.Description,
-		Input:             inJSON,
-		Interrupts:        intrs,
-		ExpectStatus:      r.ExpectStatus,
-		ExpectedOutput:    expOut,
-		OutputMatchMode:   r.OutputMatchMode,
-		ExpectedErrorCode: r.ExpectedErrorCode,
-		CreatedAt:         r.CreatedAt.UTC(),
-		UpdatedAt:         r.UpdatedAt.UTC(),
+		ID:            r.ID,
+		ApplicationID: r.ApplicationID,
+		WorkspaceID:   r.WorkspaceID,
+		Name:          r.Name,
+		Description:   r.Description,
+		Code:          r.Code,
+		CreatedAt:     r.CreatedAt.UTC(),
+		UpdatedAt:     r.UpdatedAt.UTC(),
 	}
 }
 
 func testCaseToRow(tc *store.ApplicationTestCase) (*applicationTestCaseRow, error) {
-	intrs, err := json.Marshal(tc.Interrupts)
-	if err != nil {
-		return nil, err
-	}
 	return &applicationTestCaseRow{
-		ID:                 tc.ID,
-		ApplicationID:      tc.ApplicationID,
-		WorkspaceID:        tc.WorkspaceID,
-		Name:               tc.Name,
-		Description:        tc.Description,
-		InputJSON:          string(tc.Input),
-		InterruptsJSON:     string(intrs),
-		ExpectStatus:       tc.ExpectStatus,
-		ExpectedOutputJSON: string(tc.ExpectedOutput),
-		OutputMatchMode:    tc.OutputMatchMode,
-		ExpectedErrorCode:  tc.ExpectedErrorCode,
-		CreatedAt:          tc.CreatedAt.UTC(),
-		UpdatedAt:          tc.UpdatedAt.UTC(),
+		ID:            tc.ID,
+		ApplicationID: tc.ApplicationID,
+		WorkspaceID:   tc.WorkspaceID,
+		Name:          tc.Name,
+		Description:   tc.Description,
+		Code:          tc.Code,
+		CreatedAt:     tc.CreatedAt.UTC(),
+		UpdatedAt:     tc.UpdatedAt.UTC(),
 	}, nil
 }
 
@@ -160,15 +126,10 @@ func (d *sqlDB) UpdateApplicationTestCase(ctx context.Context, tc *store.Applica
 			res := gtx.Model(&applicationTestCaseRow{}).
 				Where("id = ? AND workspace_id = ? AND application_id = ?", tc.ID, tc.WorkspaceID, tc.ApplicationID).
 				Updates(map[string]any{
-					"name":                 row.Name,
-					"description":          row.Description,
-					"input_json":           row.InputJSON,
-					"interrupts_json":      row.InterruptsJSON,
-					"expect_status":        row.ExpectStatus,
-					"expected_output_json": row.ExpectedOutputJSON,
-					"output_match_mode":    row.OutputMatchMode,
-					"expected_error_code":  row.ExpectedErrorCode,
-					"updated_at":           row.UpdatedAt,
+					"name":        row.Name,
+					"description": row.Description,
+					"code":        row.Code,
+					"updated_at":  row.UpdatedAt,
 				})
 			if res.Error != nil {
 				return mapWriteErr(res.Error)

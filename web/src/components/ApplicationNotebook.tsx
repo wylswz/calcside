@@ -8,6 +8,7 @@ import type { Application, NotebookSectionMeta } from '../api'
 import { cmTheme } from './codemirror'
 import { NotebookGraph } from './NotebookGraph'
 import { NotebookAddSection, NotebookCollapse, NotebookGraphPane, NotebookInsert, NotebookViewToggle, nextNotebookSectionName, type NotebookCatalogKind, type NotebookCatalogTargets } from './NotebookChrome'
+import { Play, SlidersHorizontal } from 'lucide-react'
 import { Button, Confirm, Icon, Menu, MenuItem, MenuSeparator, inputCls } from './ui'
 import './notebook.css'
 import './applicationNotebook.css'
@@ -644,12 +645,18 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
               <NotebookAddSection disabled={settingsOpen || sections.length >= MAX_SECTIONS}
                 onAdd={() => addSection()} />
             )}
-            <Button variant="ghost" size="xs" aria-expanded={testVisible}
-              onClick={() => { setSettingsOpen(false); if (view === 'graph') goView('code'); setTestOpen((t) => !t) }}>Test</Button>
-            <Button variant="ghost" size="xs" aria-pressed={settingsOpen} ref={settingsButton}
-              onClick={() => { if (!settingsOpen) captureScroll(); setSettingsOpen(!settingsOpen) }}>Settings</Button>
           </div>
           <div className="nb-toolbar-side">
+            <Button variant="ghost" size="xs" aria-expanded={testVisible} aria-pressed={testVisible}
+              onClick={() => { setSettingsOpen(false); if (view === 'graph') goView('code'); setTestOpen((t) => !t) }}>
+              <Play className="mr-1 h-3 w-3" strokeWidth={2} aria-hidden="true" />
+              Test
+            </Button>
+            <Button variant="ghost" size="xs" aria-pressed={settingsOpen} ref={settingsButton}
+              onClick={() => { if (!settingsOpen) captureScroll(); setSettingsOpen(!settingsOpen) }}>
+              <SlidersHorizontal className="mr-1 h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+              Settings
+            </Button>
             <NotebookViewToggle view={view} onChange={(v) => { setSettingsOpen(false); goView(v) }} />
           </div>
         </div>
