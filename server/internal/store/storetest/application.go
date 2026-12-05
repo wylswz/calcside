@@ -438,23 +438,15 @@ func applicationReviewedSuite(t *testing.T, s store.Store) {
 	// Test case CRUD + suite run publish gate.
 	tc := &store.ApplicationTestCase{
 		ApplicationID: a3.ID, WorkspaceID: "ws_1",
-		Name:           "happy path",
-		Input:          json.RawMessage(`{"x":1}`),
-		ExpectStatus:   "succeeded",
-		ExpectedOutput: json.RawMessage(`{"y":2}`),
-		Interrupts: []store.ApplicationTestInterrupt{{
-			ExpectHandler: "on_approve",
-			ExpectContext: json.RawMessage(`{"ask":true}`),
-			Resolution:    "resolved",
-			Event:         json.RawMessage(`{"ok":true}`),
-		}},
+		Name:      "happy path",
+		Code:      `assert.eq(main({"x": 1}), {"y": 2})`,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := s.CreateApplicationTestCase(ctx, tc); err != nil {
 		t.Fatalf("create test case: %v", err)
 	}
 	list, err := s.ListApplicationTestCases(ctx, "ws_1", a3.ID)
-	if err != nil || len(list) != 1 || list[0].Name != "happy path" || len(list[0].Interrupts) != 1 {
+	if err != nil || len(list) != 1 || list[0].Name != "happy path" || list[0].Code == "" {
 		t.Fatalf("list test cases: %+v err=%v", list, err)
 	}
 	// Publishing a new candidate without passing suite run must fail.

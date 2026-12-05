@@ -869,6 +869,9 @@ function Editor({ app, role, userID, qc }: Props) {
       <Tabs.Content value="tests" forceMount hidden={activeView !== 'tests'} className="work-panel app-view-panel">
         <ApplicationTests
           appId={app.id}
+          workspaceId={app.workspace_id}
+          specText={draft.spec}
+          notebookCode={draft.sections.map((s) => s.code).join('\n')}
           draftVersion={base.version}
           canEdit={view === 'edit' && !corrupt}
           handlerSuggestions={entries.filter((e) => e !== 'main')}

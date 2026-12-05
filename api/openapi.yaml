@@ -4004,87 +4004,33 @@ components:
           items: { $ref: '#/components/schemas/ReleaseFinding' }
         test_case_count: { type: integer }
         latest_test_run: { $ref: '#/components/schemas/ApplicationTestSuiteRun' }
-    ApplicationTestInterrupt:
-      type: object
-      properties:
-        expect_handler: { type: string, maxLength: 64 }
-        expect_context: { $ref: '#/components/schemas/RawJSON' }
-        context_match_mode:
-          type: string
-          enum: [exact, subset]
-        resolution:
-          type: string
-          enum: [resolved, expired]
-        event: { $ref: '#/components/schemas/RawJSON' }
     ApplicationTestCase:
       type: object
-      required: [id, application_id, workspace_id, name, input, interrupts, expect_status, output_match_mode, created_at, updated_at]
+      required: [id, application_id, workspace_id, name, code, created_at, updated_at]
       properties:
         id: { type: string }
         application_id: { type: string }
         workspace_id: { type: string }
         name: { type: string }
         description: { type: string }
-        input: { $ref: '#/components/schemas/RawJSON' }
-        interrupts:
-          type: array
-          items: { $ref: '#/components/schemas/ApplicationTestInterrupt' }
-        expect_status:
-          type: string
-          enum: [succeeded, error]
-        expected_output: { $ref: '#/components/schemas/RawJSON' }
-        output_match_mode:
-          type: string
-          enum: [exact, subset]
-        expected_error_code: { type: string }
+        code: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ApplicationTestCaseRequest:
       type: object
-      required: [name]
+      required: [name, code]
       properties:
         name: { type: string, minLength: 1, maxLength: 128 }
         description: { type: string, maxLength: 500 }
-        input: { $ref: '#/components/schemas/RawJSON' }
-        interrupts:
-          type: array
-          maxItems: 16
-          items: { $ref: '#/components/schemas/ApplicationTestInterrupt' }
-        expect_status:
-          type: string
-          enum: [succeeded, error]
-        expected_output: { $ref: '#/components/schemas/RawJSON' }
-        output_match_mode:
-          type: string
-          enum: [exact, subset]
-        expected_error_code: { type: string, maxLength: 64 }
+        code: { type: string, minLength: 1, maxLength: 65536 }
     ApplicationTestCaseResponse:
       type: object
       required: [test_case]
       properties:
         test_case: { $ref: '#/components/schemas/ApplicationTestCase' }
-    ApplicationTestTurnResult:
-      type: object
-      required: [turn, entry, status, duration_ms, steps]
-      properties:
-        turn: { type: integer }
-        entry: { type: string }
-        status:
-          type: string
-          enum: [passed, failed, unexpected_interrupt]
-        duration_ms: { type: integer, format: int64 }
-        steps: { type: integer, format: int64 }
-        actual_handler: { type: string }
-        actual_on_expire: { type: string }
-        expected_handler: { type: string }
-        expected_context: { type: string }
-        actual_context: { type: string }
-        resolution: { type: string }
-        event_json: { type: string }
-        error_message: { type: string }
     ApplicationTestCaseResult:
       type: object
-      required: [case_id, case_name, status, duration_ms, steps, turns]
+      required: [case_id, case_name, status, duration_ms, steps]
       properties:
         case_id: { type: string }
         case_name: { type: string }
@@ -4093,14 +4039,9 @@ components:
           enum: [passed, failed]
         duration_ms: { type: integer, format: int64 }
         steps: { type: integer, format: int64 }
+        stdout: { type: string }
         error_message: { type: string }
         error_code: { type: string }
-        expected_output: { type: string }
-        actual_output: { type: string }
-        expected_error_code: { type: string }
-        turns:
-          type: array
-          items: { $ref: '#/components/schemas/ApplicationTestTurnResult' }
     ApplicationTestSuiteRun:
       type: object
       required: [application_id, workspace_id, candidate, status, total, passed, failed, duration_ms, results, run_by, run_at]

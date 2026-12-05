@@ -396,7 +396,7 @@ func (s *Service) validateSpec(ctx context.Context, a service.Actor, rawSpec []b
 
 // validateSpecWithModules is validateSpec with a trusted module-tree
 // override map — internal only (DebugBoundary/DebugCreate).
-func (s *Service) validateSpecWithModules(ctx context.Context, a service.Actor, rawSpec []byte, keySpec, resolve bool, overrides map[string]module.Tree) (*runtime.Spec, []runtime.Secret, map[string]runtime.SecretSpec, map[string]module.Tree, error) {
+func (s *Service) validateSpecWithModules(ctx context.Context, a service.Actor, rawSpec []byte, keySpec, resolve bool, overrides map[string]module.Tree, testOnly ...bool) (*runtime.Spec, []runtime.Secret, map[string]runtime.SecretSpec, map[string]module.Tree, error) {
 	rawSpec, err := s.resolveLLMProviders(ctx, a.WorkspaceID, rawSpec)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -433,10 +433,15 @@ func (s *Service) validateSpecWithModules(ctx context.Context, a service.Actor, 
 	}
 	var resolved []runtime.Secret
 	var sanitized map[string]runtime.SecretSpec
+	isTestOnly := len(testOnly) > 0 && testOnly[0]
 	if resolve {
 		resolved, sanitized, err = s.secrets.Resolve(ctx, a.WorkspaceID, spec.Secrets)
 	} else {
 		sanitized, err = s.secrets.Describe(ctx, a.WorkspaceID, spec.Secrets)
+		if err != nil && isTestOnly {
+			sanitized = spec.Secrets
+			err = nil
+		}
 	}
 	if err != nil {
 		return nil, nil, nil, nil, service.Errf(types.ErrCodeBadSpec, "%s", err.Error())
@@ -806,6 +811,30 @@ type Boundary struct {
 	Policies runtime.PolicyBundle
 	Modules  map[string]module.Tree
 	Secrets  []runtime.Secret
+}
+
+// BuildTestBoundary resolves a raw spec for ephemeral test execution without
+// decrypting secrets. If a referenced vault secret does not exist yet, it
+// falls back to the unverified secret specs so monkey-patched tests can run.
+func (s *Service) BuildTestBoundary(ctx context.Context, a service.Actor, rawSpec []byte) (*Boundary, error) {
+	var draft runtime.Spec
+	if err := json.Unmarshal(rawSpec, &draft); err != nil {
+		return nil, service.BadRequest("invalid application runtime settings")
+	}
+	spec, resolved, secs, mods, err := s.validateSpecWithModules(ctx, a, rawSpec, true, false, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	userPols, err := s.selectedPolicies(ctx, a.WorkspaceID, spec.Policies)
+	if err != nil {
+		return nil, err
+	}
+	return &Boundary{
+		Spec:     spec.Sanitized(secs),
+		Policies: runtime.PolicyBundle{Global: maps.Clone(s.globalPols), User: maps.Clone(userPols)},
+		Modules:  mods,
+		Secrets:  resolved,
+	}, nil
 }
 
 // BuildBoundary resolves a raw spec to a Boundary. resolve=false is

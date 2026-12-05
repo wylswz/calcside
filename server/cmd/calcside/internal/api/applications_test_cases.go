@@ -2,59 +2,20 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"calcside/cmd/calcside/internal/api/gen"
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/application"
-	"calcside/internal/store"
 )
 
 func testCaseInputFromBody(b *gen.ApplicationTestCaseRequest) application.TestCaseInput {
 	in := application.TestCaseInput{
 		Name: b.Name,
+		Code: b.Code,
 	}
 	if b.Description != nil {
 		in.Description = *b.Description
-	}
-	if b.Input != nil {
-		in.Input = json.RawMessage(*b.Input)
-	}
-	if b.ExpectStatus != nil {
-		in.ExpectStatus = string(*b.ExpectStatus)
-	}
-	if b.ExpectedOutput != nil {
-		in.ExpectedOutput = json.RawMessage(*b.ExpectedOutput)
-	}
-	if b.OutputMatchMode != nil {
-		in.OutputMatchMode = string(*b.OutputMatchMode)
-	}
-	if b.ExpectedErrorCode != nil {
-		in.ExpectedErrorCode = *b.ExpectedErrorCode
-	}
-	if b.Interrupts != nil {
-		intrs := make([]store.ApplicationTestInterrupt, 0, len(*b.Interrupts))
-		for _, it := range *b.Interrupts {
-			s := store.ApplicationTestInterrupt{}
-			if it.ExpectHandler != nil {
-				s.ExpectHandler = *it.ExpectHandler
-			}
-			if it.ExpectContext != nil {
-				s.ExpectContext = json.RawMessage(*it.ExpectContext)
-			}
-			if it.ContextMatchMode != nil {
-				s.ContextMatchMode = string(*it.ContextMatchMode)
-			}
-			if it.Resolution != nil {
-				s.Resolution = string(*it.Resolution)
-			}
-			if it.Event != nil {
-				s.Event = json.RawMessage(*it.Event)
-			}
-			intrs = append(intrs, s)
-		}
-		in.Interrupts = intrs
 	}
 	return in
 }

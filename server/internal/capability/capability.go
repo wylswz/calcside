@@ -413,6 +413,9 @@ type InstanceEnv struct {
 	// MaxSteps caps the starlark steps allowed during extension module
 	// init (extension ops run on the exec thread with its own cap).
 	MaxSteps uint64
+	// TestOnly marks an ephemeral test replica prepared without real
+	// workspace secrets; capabilities skip secret-presence validation.
+	TestOnly bool
 }
 
 // ServerLimits bounds what instance specs may request.

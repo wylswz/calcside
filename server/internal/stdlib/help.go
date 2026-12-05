@@ -31,6 +31,7 @@ var moduleDocs = map[string]string{
 	"stream":   "Pull-based, single-execution streams; iteration consumes values and exec end closes unclosed streams.",
 	"chart":    "Vega-Lite spec constructors and validation for io.display (chart types live in the contrib/charts extension)",
 	"test":     "Test helpers such as test.monkey_patch for overriding stdlib and capability functions",
+	"assert":   "Assertion helpers for test cases (eq, ne, true, false, contains, len, raises, fail)",
 }
 
 // helpIndex is the per-instance documentation catalog: stdlib modules

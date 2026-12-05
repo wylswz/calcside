@@ -212,6 +212,7 @@ type SessionCreation struct {
 	Env            map[string]string
 	MaxSteps       uint64
 	MaxOutputBytes int64
+	TestOnly       bool
 	// Modules maps mount alias to the resolved, h1:-pinned module
 	// trees attached to this session (EP-0017). Trees are verified
 	// and compiled at session create; module init is lazy per load.
@@ -315,7 +316,7 @@ func NewSession(d SessionDeps, c SessionCreation) (*Session, error) {
 		if !ok {
 			return fail(fmt.Errorf("unknown capability %s", name))
 		}
-		val, closer, err := f.New(caps[name], capability.InstanceEnv{Context: d.Context, Gate: gate, Secrets: d.Secrets, Bindings: bindings, MaxSteps: c.MaxSteps, Policies: c.Policies})
+		val, closer, err := f.New(caps[name], capability.InstanceEnv{Context: d.Context, Gate: gate, Secrets: d.Secrets, Bindings: bindings, MaxSteps: c.MaxSteps, Policies: c.Policies, TestOnly: c.TestOnly})
 		if err != nil {
 			return fail(fmt.Errorf("capability %s: %s", name, err))
 		}

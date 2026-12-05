@@ -48,6 +48,7 @@ type PrepareRequest struct {
 	// same replica ID may be retried under a new PrepareID.
 	PrepareID string `json:"prepare_id"`
 	TimeoutMs int64  `json:"timeout_ms,omitempty"`
+	TestOnly  bool   `json:"test_only,omitempty"`
 }
 
 // ProgramError is a classified program failure; codes are the engine's
@@ -142,6 +143,10 @@ type InvokeRequest struct {
 	RunID      string          `json:"run_id,omitempty"`
 	Step       int             `json:"step,omitempty"`
 	Interrupts []InterruptSlot `json:"interrupts,omitempty"`
+	// TestCode, when non-empty, executes a Starlark test script in the
+	// initialized program's environment (with notebook globals, test,
+	// and assert in scope) instead of calling Entry.
+	TestCode string `json:"test_code,omitempty"`
 }
 
 // InvokeResponse reports one invoke. Audit carries this call's records

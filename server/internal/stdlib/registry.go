@@ -120,6 +120,14 @@ var functions = []function{
 	{"chart.summary", []string{"spec"}, "One-line summary of a spec dict: mark, row count, x/y ranges.", chartSummary},
 
 	{"test.monkey_patch", []string{"*target", "*handler"}, "Monkey patch local functions with user provided ones. Useful in testing", monkeyPatch},
+	{"assert.true", []string{"cond", "msg"}, "Assert that cond is truthy; fails with assertion_failed otherwise.", assertTrue},
+	{"assert.false", []string{"cond", "msg"}, "Assert that cond is falsy; fails with assertion_failed otherwise.", assertFalse},
+	{"assert.eq", []string{"actual", "expected", "msg"}, "Assert that actual == expected.", assertEq},
+	{"assert.ne", []string{"actual", "unexpected", "msg"}, "Assert that actual != unexpected.", assertNe},
+	{"assert.contains", []string{"container", "item", "msg"}, "Assert that item is in container (dict, list, tuple, set, string, bytes).", assertContains},
+	{"assert.len", []string{"container", "expected", "msg"}, "Assert that len(container) == expected.", assertLen},
+	{"assert.raises", []string{"fn", "contains", "msg"}, "Call fn() with no arguments and assert it raises an error (optionally containing substring); returns the error message.", assertRaises},
+	{"assert.fail", []string{"msg"}, "Unconditionally fail with assertion_failed.", assertFail},
 }
 
 // mathModule wraps go.starlark.net/lib/math in a fresh module so the

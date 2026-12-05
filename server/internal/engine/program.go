@@ -22,6 +22,7 @@ import (
 	capinterrupt "calcside/internal/capability/interrupt"
 	"calcside/internal/secrets"
 	"calcside/internal/serving"
+	"calcside/internal/stdlib"
 	"calcside/internal/stream"
 	"calcside/internal/types"
 )
@@ -72,6 +73,9 @@ type ProgramCall struct {
 	Interrupts  []InterruptSlot
 	StreamStart func() error
 	StreamItem  func(json.RawMessage) error
+	// TestCode, when non-empty, runs a Starlark test script in the
+	// initialized notebook's environment instead of calling Entry.
+	TestCode string
 }
 
 // ProgramError is a classified program failure. Messages are generic:
@@ -345,46 +349,51 @@ func (e *Engine) InvokeProgram(ctx context.Context, program *Program, input json
 	// full handler-context object, whose `context` member must be an
 	// object. The input schema is not applied to handler entries; the
 	// handler must still exist after module init.
+	var arg starlark.Value
 	entry := call.Entry
 	isHandler := false
-	if entry == "" || entry == "main" {
+	debug := false
+	if call.TestCode != "" {
 		entry = "main"
-	} else if HandlerName(entry) {
-		isHandler = true
 	} else {
-		res.Error = progErr("invalid_input", "unknown entry")
-		return res
-	}
-	var arg starlark.Value
-	if !isHandler {
-		if err := program.inputSchema.Validate(input); err != nil {
-			res.Error = progErr("invalid_input", "input does not match the contract")
+		if entry == "" || entry == "main" {
+			entry = "main"
+		} else if HandlerName(entry) {
+			isHandler = true
+		} else {
+			res.Error = progErr("invalid_input", "unknown entry")
 			return res
 		}
-	}
-	decoded, err := serving.DecodeJSON(input, program.limits)
-	if err != nil {
-		res.Error = progErr("invalid_input", "input is not valid bounded JSON")
-		return res
-	}
-	// A debug call takes any bounded JSON value verbatim; a real
-	// handler step requires the full handler-context object.
-	debug := isHandler && call.Debug
-	if isHandler && !debug {
-		obj, ok := decoded.(map[string]any)
-		if !ok {
-			res.Error = progErr("invalid_input", "input does not match the contract")
+		if !isHandler {
+			if err := program.inputSchema.Validate(input); err != nil {
+				res.Error = progErr("invalid_input", "input does not match the contract")
+				return res
+			}
+		}
+		decoded, err := serving.DecodeJSON(input, program.limits)
+		if err != nil {
+			res.Error = progErr("invalid_input", "input is not valid bounded JSON")
 			return res
 		}
-		if _, ok := obj["context"].(map[string]any); !ok {
-			res.Error = progErr("invalid_input", "input does not match the contract")
+		// A debug call takes any bounded JSON value verbatim; a real
+		// handler step requires the full handler-context object.
+		debug = isHandler && call.Debug
+		if isHandler && !debug {
+			obj, ok := decoded.(map[string]any)
+			if !ok {
+				res.Error = progErr("invalid_input", "input does not match the contract")
+				return res
+			}
+			if _, ok := obj["context"].(map[string]any); !ok {
+				res.Error = progErr("invalid_input", "input does not match the contract")
+				return res
+			}
+		}
+		arg, err = decodedJSONToStarlark(decoded)
+		if err != nil {
+			res.Error = progErr("invalid_input", "input is not representable as a JSON value")
 			return res
 		}
-	}
-	arg, err = decodedJSONToStarlark(decoded)
-	if err != nil {
-		res.Error = progErr("invalid_input", "input is not representable as a JSON value")
-		return res
 	}
 	if perr := cancelledProgramErr(ctx); perr != nil {
 		res.Error = perr
@@ -444,11 +453,18 @@ func (e *Engine) InvokeProgram(ctx context.Context, program *Program, input json
 		res.Error = progErr("invalid_program", "handler "+entry+" is not a top-level one-argument function")
 		return res
 	}
-	globals, trace, err := program.initNotebook(scope.thread, s, entry)
-	res.Sections = trace
-	if err == nil {
-		err = checkEntry(globals, entry)
+	var globals starlark.StringDict
+	var trace []SectionTrace
+	var err error
+	if call.TestCode != "" {
+		globals, trace, err = program.initNotebookAll(scope.thread, s)
+	} else {
+		globals, trace, err = program.initNotebook(scope.thread, s, entry)
+		if err == nil {
+			err = checkEntry(globals, entry)
+		}
 	}
+	res.Sections = trace
 	if err != nil {
 		s.streamScope = nil
 		res.Error = initFailureErr(scope.ctx, scope.thread, scope.maxSteps)
@@ -478,7 +494,16 @@ func (e *Engine) InvokeProgram(ctx context.Context, program *Program, input json
 		s.streamScope = nil
 		s.Gate.Disarm()
 	}()
-	out, callErr := starlark.Call(scope.thread, globals[entry], starlark.Tuple{arg}, nil)
+	var out starlark.Value
+	var callErr error
+	if call.TestCode != "" {
+		testPre := make(starlark.StringDict, len(s.Predeclared)+len(globals))
+		maps.Copy(testPre, s.Predeclared)
+		maps.Copy(testPre, globals)
+		_, callErr = starlark.ExecFileOptions(fileOpts, scope.thread, "test.star", call.TestCode, testPre)
+	} else {
+		out, callErr = starlark.Call(scope.thread, globals[entry], starlark.Tuple{arg}, nil)
+	}
 	var retStream *stream.Stream
 	if callErr == nil {
 		retStream, _ = out.(*stream.Stream)
@@ -524,9 +549,24 @@ func (e *Engine) InvokeProgram(ctx context.Context, program *Program, input json
 			res.Waiting = host.Waiting
 			return res
 		}
+		if call.TestCode != "" && errors.Is(callErr, stdlib.ErrAssertionFailed) {
+			msg := callErr.Error()
+			if scope.secrets != nil {
+				msg = scope.secrets.Redact(msg)
+			}
+			if len(msg) > 512 {
+				msg = msg[:512] + "..."
+			}
+			res.Error = progErr("assertion_failed", msg)
+			return res
+		}
 		ce := classify(scope.ctx, callErr, scope.maxSteps, scope.thread.ExecutionSteps())
 		if ce.Type == types.ErrSyntax {
-			res.Error = invalidProgramf("program does not initialize")
+			if call.TestCode != "" {
+				res.Error = progErr("invalid_program", "test script syntax error")
+			} else {
+				res.Error = invalidProgramf("program does not initialize")
+			}
 		} else {
 			var usage *capinterrupt.UsageError
 			if ce.Type == types.ErrRuntime && errors.As(callErr, &usage) {
@@ -535,6 +575,9 @@ func (e *Engine) InvokeProgram(ctx context.Context, program *Program, input json
 				res.Error = runtimeProgErr(ce.Type)
 			}
 		}
+		return res
+	}
+	if call.TestCode != "" {
 		return res
 	}
 	res.Output = nil

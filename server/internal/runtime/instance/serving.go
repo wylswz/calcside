@@ -177,6 +177,7 @@ func (m *Manager) Prepare(ctx context.Context, req *runtime.PrepareRequest) (*ru
 		MaxSteps:       spec.Limits.MaxSteps,
 		MaxOutputBytes: spec.Limits.MaxOutputBytes,
 		Modules:        req.Modules,
+		TestOnly:       req.TestOnly,
 	}
 	r.mu.Unlock()
 
@@ -327,6 +328,7 @@ func (m *Manager) Invoke(ctx context.Context, req *runtime.InvokeRequest) (*runt
 		RunID:      req.RunID,
 		Step:       req.Step,
 		Interrupts: slots,
+		TestCode:   req.TestCode,
 	}
 	if ss := runtime.InvokeStreamFromContext(ctx); ss != nil {
 		call.StreamStart = ss.Start

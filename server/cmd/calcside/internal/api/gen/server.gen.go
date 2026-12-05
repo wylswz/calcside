@@ -150,78 +150,6 @@ func (e ApplicationStatus) Valid() bool {
 	}
 }
 
-// Defines values for ApplicationTestCaseExpectStatus.
-const (
-	ApplicationTestCaseExpectStatusError     ApplicationTestCaseExpectStatus = "error"
-	ApplicationTestCaseExpectStatusSucceeded ApplicationTestCaseExpectStatus = "succeeded"
-)
-
-// Valid indicates whether the value is a known member of the ApplicationTestCaseExpectStatus enum.
-func (e ApplicationTestCaseExpectStatus) Valid() bool {
-	switch e {
-	case ApplicationTestCaseExpectStatusError:
-		return true
-	case ApplicationTestCaseExpectStatusSucceeded:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ApplicationTestCaseOutputMatchMode.
-const (
-	ApplicationTestCaseOutputMatchModeExact  ApplicationTestCaseOutputMatchMode = "exact"
-	ApplicationTestCaseOutputMatchModeSubset ApplicationTestCaseOutputMatchMode = "subset"
-)
-
-// Valid indicates whether the value is a known member of the ApplicationTestCaseOutputMatchMode enum.
-func (e ApplicationTestCaseOutputMatchMode) Valid() bool {
-	switch e {
-	case ApplicationTestCaseOutputMatchModeExact:
-		return true
-	case ApplicationTestCaseOutputMatchModeSubset:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ApplicationTestCaseRequestExpectStatus.
-const (
-	ApplicationTestCaseRequestExpectStatusError     ApplicationTestCaseRequestExpectStatus = "error"
-	ApplicationTestCaseRequestExpectStatusSucceeded ApplicationTestCaseRequestExpectStatus = "succeeded"
-)
-
-// Valid indicates whether the value is a known member of the ApplicationTestCaseRequestExpectStatus enum.
-func (e ApplicationTestCaseRequestExpectStatus) Valid() bool {
-	switch e {
-	case ApplicationTestCaseRequestExpectStatusError:
-		return true
-	case ApplicationTestCaseRequestExpectStatusSucceeded:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ApplicationTestCaseRequestOutputMatchMode.
-const (
-	ApplicationTestCaseRequestOutputMatchModeExact  ApplicationTestCaseRequestOutputMatchMode = "exact"
-	ApplicationTestCaseRequestOutputMatchModeSubset ApplicationTestCaseRequestOutputMatchMode = "subset"
-)
-
-// Valid indicates whether the value is a known member of the ApplicationTestCaseRequestOutputMatchMode enum.
-func (e ApplicationTestCaseRequestOutputMatchMode) Valid() bool {
-	switch e {
-	case ApplicationTestCaseRequestOutputMatchModeExact:
-		return true
-	case ApplicationTestCaseRequestOutputMatchModeSubset:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for ApplicationTestCaseResultStatus.
 const (
 	ApplicationTestCaseResultStatusFailed ApplicationTestCaseResultStatus = "failed"
@@ -240,42 +168,6 @@ func (e ApplicationTestCaseResultStatus) Valid() bool {
 	}
 }
 
-// Defines values for ApplicationTestInterruptContextMatchMode.
-const (
-	ApplicationTestInterruptContextMatchModeExact  ApplicationTestInterruptContextMatchMode = "exact"
-	ApplicationTestInterruptContextMatchModeSubset ApplicationTestInterruptContextMatchMode = "subset"
-)
-
-// Valid indicates whether the value is a known member of the ApplicationTestInterruptContextMatchMode enum.
-func (e ApplicationTestInterruptContextMatchMode) Valid() bool {
-	switch e {
-	case ApplicationTestInterruptContextMatchModeExact:
-		return true
-	case ApplicationTestInterruptContextMatchModeSubset:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ApplicationTestInterruptResolution.
-const (
-	ApplicationTestInterruptResolutionExpired  ApplicationTestInterruptResolution = "expired"
-	ApplicationTestInterruptResolutionResolved ApplicationTestInterruptResolution = "resolved"
-)
-
-// Valid indicates whether the value is a known member of the ApplicationTestInterruptResolution enum.
-func (e ApplicationTestInterruptResolution) Valid() bool {
-	switch e {
-	case ApplicationTestInterruptResolutionExpired:
-		return true
-	case ApplicationTestInterruptResolutionResolved:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for ApplicationTestSuiteRunStatus.
 const (
 	ApplicationTestSuiteRunStatusFailed ApplicationTestSuiteRunStatus = "failed"
@@ -288,27 +180,6 @@ func (e ApplicationTestSuiteRunStatus) Valid() bool {
 	case ApplicationTestSuiteRunStatusFailed:
 		return true
 	case ApplicationTestSuiteRunStatusPassed:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for ApplicationTestTurnResultStatus.
-const (
-	ApplicationTestTurnResultStatusFailed              ApplicationTestTurnResultStatus = "failed"
-	ApplicationTestTurnResultStatusPassed              ApplicationTestTurnResultStatus = "passed"
-	ApplicationTestTurnResultStatusUnexpectedInterrupt ApplicationTestTurnResultStatus = "unexpected_interrupt"
-)
-
-// Valid indicates whether the value is a known member of the ApplicationTestTurnResultStatus enum.
-func (e ApplicationTestTurnResultStatus) Valid() bool {
-	switch e {
-	case ApplicationTestTurnResultStatusFailed:
-		return true
-	case ApplicationTestTurnResultStatusPassed:
-		return true
-	case ApplicationTestTurnResultStatusUnexpectedInterrupt:
 		return true
 	default:
 		return false
@@ -542,22 +413,22 @@ func (e FieldType) Valid() bool {
 
 // Defines values for InstanceStatus.
 const (
-	InstanceStatusDeleted InstanceStatus = "deleted"
-	InstanceStatusExpired InstanceStatus = "expired"
-	InstanceStatusLost    InstanceStatus = "lost"
-	InstanceStatusRunning InstanceStatus = "running"
+	Deleted InstanceStatus = "deleted"
+	Expired InstanceStatus = "expired"
+	Lost    InstanceStatus = "lost"
+	Running InstanceStatus = "running"
 )
 
 // Valid indicates whether the value is a known member of the InstanceStatus enum.
 func (e InstanceStatus) Valid() bool {
 	switch e {
-	case InstanceStatusDeleted:
+	case Deleted:
 		return true
-	case InstanceStatusExpired:
+	case Expired:
 		return true
-	case InstanceStatusLost:
+	case Lost:
 		return true
-	case InstanceStatusRunning:
+	case Running:
 		return true
 	default:
 		return false
@@ -1086,30 +957,15 @@ type ApplicationStatus string
 
 // ApplicationTestCase defines model for ApplicationTestCase.
 type ApplicationTestCase struct {
-	ApplicationId     string                          `json:"application_id"`
-	CreatedAt         time.Time                       `json:"created_at"`
-	Description       *string                         `json:"description,omitempty"`
-	ExpectStatus      ApplicationTestCaseExpectStatus `json:"expect_status"`
-	ExpectedErrorCode *string                         `json:"expected_error_code,omitempty"`
-
-	// ExpectedOutput raw JSON preserved byte-for-byte; never re-parsed by the API tier
-	ExpectedOutput *RawJSON `json:"expected_output,omitempty"`
-	Id             string   `json:"id"`
-
-	// Input raw JSON preserved byte-for-byte; never re-parsed by the API tier
-	Input           RawJSON                            `json:"input"`
-	Interrupts      []ApplicationTestInterrupt         `json:"interrupts"`
-	Name            string                             `json:"name"`
-	OutputMatchMode ApplicationTestCaseOutputMatchMode `json:"output_match_mode"`
-	UpdatedAt       time.Time                          `json:"updated_at"`
-	WorkspaceId     string                             `json:"workspace_id"`
+	ApplicationId string    `json:"application_id"`
+	Code          string    `json:"code"`
+	CreatedAt     time.Time `json:"created_at"`
+	Description   *string   `json:"description,omitempty"`
+	Id            string    `json:"id"`
+	Name          string    `json:"name"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	WorkspaceId   string    `json:"workspace_id"`
 }
-
-// ApplicationTestCaseExpectStatus defines model for ApplicationTestCase.ExpectStatus.
-type ApplicationTestCaseExpectStatus string
-
-// ApplicationTestCaseOutputMatchMode defines model for ApplicationTestCase.OutputMatchMode.
-type ApplicationTestCaseOutputMatchMode string
 
 // ApplicationTestCaseListResponse defines model for ApplicationTestCaseListResponse.
 type ApplicationTestCaseListResponse struct {
@@ -1119,25 +975,10 @@ type ApplicationTestCaseListResponse struct {
 
 // ApplicationTestCaseRequest defines model for ApplicationTestCaseRequest.
 type ApplicationTestCaseRequest struct {
-	Description       *string                                 `json:"description,omitempty"`
-	ExpectStatus      *ApplicationTestCaseRequestExpectStatus `json:"expect_status,omitempty"`
-	ExpectedErrorCode *string                                 `json:"expected_error_code,omitempty"`
-
-	// ExpectedOutput raw JSON preserved byte-for-byte; never re-parsed by the API tier
-	ExpectedOutput *RawJSON `json:"expected_output,omitempty"`
-
-	// Input raw JSON preserved byte-for-byte; never re-parsed by the API tier
-	Input           *RawJSON                                   `json:"input,omitempty"`
-	Interrupts      *[]ApplicationTestInterrupt                `json:"interrupts,omitempty"`
-	Name            string                                     `json:"name"`
-	OutputMatchMode *ApplicationTestCaseRequestOutputMatchMode `json:"output_match_mode,omitempty"`
+	Code        string  `json:"code"`
+	Description *string `json:"description,omitempty"`
+	Name        string  `json:"name"`
 }
-
-// ApplicationTestCaseRequestExpectStatus defines model for ApplicationTestCaseRequest.ExpectStatus.
-type ApplicationTestCaseRequestExpectStatus string
-
-// ApplicationTestCaseRequestOutputMatchMode defines model for ApplicationTestCaseRequest.OutputMatchMode.
-type ApplicationTestCaseRequestOutputMatchMode string
 
 // ApplicationTestCaseResponse defines model for ApplicationTestCaseResponse.
 type ApplicationTestCaseResponse struct {
@@ -1146,17 +987,14 @@ type ApplicationTestCaseResponse struct {
 
 // ApplicationTestCaseResult defines model for ApplicationTestCaseResult.
 type ApplicationTestCaseResult struct {
-	ActualOutput      *string                         `json:"actual_output,omitempty"`
-	CaseId            string                          `json:"case_id"`
-	CaseName          string                          `json:"case_name"`
-	DurationMs        int64                           `json:"duration_ms"`
-	ErrorCode         *string                         `json:"error_code,omitempty"`
-	ErrorMessage      *string                         `json:"error_message,omitempty"`
-	ExpectedErrorCode *string                         `json:"expected_error_code,omitempty"`
-	ExpectedOutput    *string                         `json:"expected_output,omitempty"`
-	Status            ApplicationTestCaseResultStatus `json:"status"`
-	Steps             int64                           `json:"steps"`
-	Turns             []ApplicationTestTurnResult     `json:"turns"`
+	CaseId       string                          `json:"case_id"`
+	CaseName     string                          `json:"case_name"`
+	DurationMs   int64                           `json:"duration_ms"`
+	ErrorCode    *string                         `json:"error_code,omitempty"`
+	ErrorMessage *string                         `json:"error_message,omitempty"`
+	Status       ApplicationTestCaseResultStatus `json:"status"`
+	Stdout       *string                         `json:"stdout,omitempty"`
+	Steps        int64                           `json:"steps"`
 }
 
 // ApplicationTestCaseResultStatus defines model for ApplicationTestCaseResult.Status.
@@ -1167,25 +1005,6 @@ type ApplicationTestCaseRunRequest struct {
 	CaseIds *[]string `json:"case_ids,omitempty"`
 	Version int64     `json:"version"`
 }
-
-// ApplicationTestInterrupt defines model for ApplicationTestInterrupt.
-type ApplicationTestInterrupt struct {
-	ContextMatchMode *ApplicationTestInterruptContextMatchMode `json:"context_match_mode,omitempty"`
-
-	// Event raw JSON preserved byte-for-byte; never re-parsed by the API tier
-	Event *RawJSON `json:"event,omitempty"`
-
-	// ExpectContext raw JSON preserved byte-for-byte; never re-parsed by the API tier
-	ExpectContext *RawJSON                            `json:"expect_context,omitempty"`
-	ExpectHandler *string                             `json:"expect_handler,omitempty"`
-	Resolution    *ApplicationTestInterruptResolution `json:"resolution,omitempty"`
-}
-
-// ApplicationTestInterruptContextMatchMode defines model for ApplicationTestInterrupt.ContextMatchMode.
-type ApplicationTestInterruptContextMatchMode string
-
-// ApplicationTestInterruptResolution defines model for ApplicationTestInterrupt.Resolution.
-type ApplicationTestInterruptResolution string
 
 // ApplicationTestRequest defines model for ApplicationTestRequest.
 type ApplicationTestRequest struct {
@@ -1214,26 +1033,6 @@ type ApplicationTestSuiteRun struct {
 
 // ApplicationTestSuiteRunStatus defines model for ApplicationTestSuiteRun.Status.
 type ApplicationTestSuiteRunStatus string
-
-// ApplicationTestTurnResult defines model for ApplicationTestTurnResult.
-type ApplicationTestTurnResult struct {
-	ActualContext   *string                         `json:"actual_context,omitempty"`
-	ActualHandler   *string                         `json:"actual_handler,omitempty"`
-	ActualOnExpire  *string                         `json:"actual_on_expire,omitempty"`
-	DurationMs      int64                           `json:"duration_ms"`
-	Entry           string                          `json:"entry"`
-	ErrorMessage    *string                         `json:"error_message,omitempty"`
-	EventJson       *string                         `json:"event_json,omitempty"`
-	ExpectedContext *string                         `json:"expected_context,omitempty"`
-	ExpectedHandler *string                         `json:"expected_handler,omitempty"`
-	Resolution      *string                         `json:"resolution,omitempty"`
-	Status          ApplicationTestTurnResultStatus `json:"status"`
-	Steps           int64                           `json:"steps"`
-	Turn            int                             `json:"turn"`
-}
-
-// ApplicationTestTurnResultStatus defines model for ApplicationTestTurnResult.Status.
-type ApplicationTestTurnResultStatus string
 
 // ApplicationUpdateRequest defines model for ApplicationUpdateRequest.
 type ApplicationUpdateRequest struct {
