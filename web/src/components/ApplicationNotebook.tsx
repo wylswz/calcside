@@ -176,13 +176,18 @@ function AppSectionCard({ sec, index, count, ids, movable, canDelete, canAdd, ex
   const startRename = () => { setRenText(sec.id); setRenErr(''); setRenaming(true) }
   const submitRename = () => {
     const id = renText.trim()
-    const err = id === sec.id ? ''
-      : !SECTION_ID.test(id) ? 'Use lowercase letters, digits and _; start with a letter (max 48 chars).'
+    if (!id || id === sec.id) {
+      setRenaming(false)
+      setRenErr('')
+      return
+    }
+    const err = !SECTION_ID.test(id) ? 'Use lowercase letters, digits and _; start with a letter (max 48 chars).'
       : ids.has(id) ? `Section "${id}" already exists.`
       : handlers.onRename(sec.id, id)
     if (err) { setRenErr(err); return }
     setRenaming(false)
   }
+  const lineCount = useMemo(() => (sec.code ? sec.code.split('\n').length : 1), [sec.code])
   const cls = 'nb-card' + (dropEdge ? ` appnb-drop-${dropEdge}` : '')
   return (
     <div className={cls} id={`section-${sec.id}`}>
@@ -215,10 +220,18 @@ function AppSectionCard({ sec, index, count, ids, movable, canDelete, canAdd, ex
                 onBlur={() => { if (!renErr) submitRename() }} />
               {renErr && <p className="appnb-err" role="alert">{renErr}</p>}
             </form>
+          ) : !readOnly ? (
+            <button type="button" className="nb-name appnb-name-btn" title="Click to rename"
+              onClick={startRename}>
+              {sec.id}
+            </button>
           ) : (
             <h3 className="nb-name">{sec.id}</h3>
           )}
           {entryLabel && <span className="appnb-entry">{entryLabel}</span>}
+          {!open && (
+            <span className="appnb-collapsed-meta">{lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>
+          )}
           <div className="nb-card-actions">
             <NotebookCollapse name={sec.id} open={open} onToggle={() => setOpen((o) => !o)} />
             {!readOnly && (

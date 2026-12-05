@@ -244,6 +244,19 @@ export function ApplicationTests({
   const failedCount = cases.filter((c) => resultsByCase[c.id]?.status === 'failed').length
   const selectedEntity = cases.find((c) => c.id === selectedId) ?? null
 
+  const onEditorKeyDown = (e: React.KeyboardEvent) => {
+    if (!canEdit) return
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      void runCases('one')
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault()
+      e.stopPropagation()
+      if (dirty && !saving) void saveCurrent()
+    }
+  }
+
   return (
     <WorkView>
       {/* Flush workbench toolbar */}
@@ -309,6 +322,9 @@ export function ApplicationTests({
                       <Circle className="h-3.5 w-3.5 shrink-0 text-mute" strokeWidth={1.75} aria-hidden="true" />
                     )}
                     <span className="min-w-0 flex-1 truncate font-medium">{tc.name}</span>
+                    {isSelected && dirty && (
+                      <span className="shrink-0 font-mono text-[10px] text-warn-text" title="Unsaved changes">●</span>
+                    )}
                   </button>
                 )
               })}
@@ -394,11 +410,11 @@ export function ApplicationTests({
                 </div>
 
                 {/* Starlark test script editor */}
-                <div className="overflow-hidden rounded-[3px] border border-line bg-paper">
+                <div className="overflow-hidden rounded-[3px] border border-line bg-paper" onKeyDownCapture={onEditorKeyDown}>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-1.5">
                     <span className="font-mono font-medium text-ink">Test script (Starlark)</span>
                     <span className="font-mono text-[11px] text-sec">
-                      test.monkey_patch(target, handler) · assert.eq / ne / true / false / contains / len / raises / fail
+                      ⌘/Ctrl+Enter run · ⌘/Ctrl+S save
                     </span>
                   </div>
                   <div className="nb-editor" data-testid="tc-code">
