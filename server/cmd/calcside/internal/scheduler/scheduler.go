@@ -197,6 +197,54 @@ func (s *Scheduler) Reconcile(ctx context.Context) error {
 	return nil
 }
 
+// OrderedCandidates returns nodes sorted by deterministic rendezvous
+// order for instanceID, rotated by round so budget-limited passes do
+// not starve tail candidates.
+func OrderedCandidates(instanceID string, nodes []*store.ServingNode, round int) []*store.ServingNode {
+	if len(nodes) == 0 {
+		return nil
+	}
+	ordered := append([]*store.ServingNode(nil), nodes...)
+	sort.Slice(ordered, func(i, j int) bool {
+		ki, kj := rendezvousKey(instanceID, ordered[i].NodeID), rendezvousKey(instanceID, ordered[j].NodeID)
+		for x := range ki {
+			if ki[x] != kj[x] {
+				return ki[x] > kj[x]
+			}
+		}
+		return ordered[i].NodeID < ordered[j].NodeID
+	})
+	if k := round % len(ordered); k > 0 {
+		ordered = append(ordered[k:], ordered[:k]...)
+	}
+	return ordered
+}
+
+// ClaimCandidate attempts a single replica claim for inst on node n at
+// now, capping LeaseUntil at n.HeartbeatUntil. Returns (nil, nil) if
+// the node's heartbeat is already expired at now.
+func (s *Scheduler) ClaimCandidate(ctx context.Context, inst *store.PersistentInstance, n *store.ServingNode, expectedEpoch int64, now time.Time) (*store.ServingReplica, error) {
+	until := now.Add(s.o.LeaseDuration)
+	if until.After(n.HeartbeatUntil) {
+		until = n.HeartbeatUntil
+	}
+	if !until.After(now) {
+		return nil, nil
+	}
+	return s.o.Store.ClaimServingReplica(ctx, store.ServingReplicaClaim{
+		InstanceID:      inst.ID,
+		ReleaseID:       inst.ReleaseID,
+		NodeID:          n.NodeID,
+		BootID:          n.BootID,
+		ReplicaID:       store.NewID(store.PrefixServingReplica),
+		NodeIncarnation: n.Incarnation,
+		Generation:      inst.Generation,
+		ExpectedEpoch:   expectedEpoch,
+		Now:             now,
+		LeaseUntil:      until,
+	})
+}
+
 // ensureReplicas places one replica on every live node that has no
 // unexpired non-terminal lease for this instance. Nodes are tried in
 // rendezvous order so capacity- or budget-limited passes prefer the
@@ -221,23 +269,7 @@ func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentIn
 	for _, r := range rows {
 		blocked[r.NodeID] = true
 	}
-	// Rendezvous order: stable placement preference, deterministic.
-	ordered := append([]*store.ServingNode(nil), nodes...)
-	sort.Slice(ordered, func(i, j int) bool {
-		ki, kj := rendezvousKey(inst.ID, ordered[i].NodeID), rendezvousKey(inst.ID, ordered[j].NodeID)
-		for x := range ki {
-			if ki[x] != kj[x] {
-				return ki[x] > kj[x]
-			}
-		}
-		return ordered[i].NodeID < ordered[j].NodeID
-	})
-	// Rotate the deterministic preference by this pass's round so the
-	// attempt budget cannot permanently starve the tail candidates —
-	// placement preference only, never notebook routing.
-	if k := round % len(ordered); k > 0 {
-		ordered = append(ordered[k:], ordered[:k]...)
-	}
+	ordered := OrderedCandidates(inst.ID, nodes, round)
 	cur := inst
 	expected := inst.LastEpoch
 	for _, n := range ordered {
@@ -247,20 +279,14 @@ func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentIn
 		if blocked[n.NodeID] {
 			continue
 		}
-		until := now.Add(s.o.LeaseDuration)
-		if until.After(n.HeartbeatUntil) {
-			until = n.HeartbeatUntil
-		}
-		if !until.After(now) {
+		if !n.HeartbeatUntil.After(now) {
 			continue
 		}
 		(*attempts)++
-		rep, err := s.o.Store.ClaimServingReplica(ctx, store.ServingReplicaClaim{
-			InstanceID: inst.ID, ReleaseID: cur.ReleaseID,
-			NodeID: n.NodeID, BootID: n.BootID, ReplicaID: store.NewID(store.PrefixServingReplica),
-			NodeIncarnation: n.Incarnation, Generation: cur.Generation,
-			ExpectedEpoch: expected, Now: now, LeaseUntil: until,
-		})
+		rep, err := s.ClaimCandidate(ctx, cur, n, expected, now)
+		if err == nil && rep == nil {
+			continue
+		}
 		if err == nil {
 			expected = rep.Epoch // chain the allocation for the next node
 			continue
