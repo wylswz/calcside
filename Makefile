@@ -4,7 +4,7 @@ BINARIES := bin/calcside bin/calcside-worker
 # The Go module lives in server/; every go command runs there via -C.
 WIRE_PACKAGES := ./internal/node ./cmd/calcside ./cmd/calcside-worker
 
-.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test e2e
+.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test e2e quint-check
 
 # First-run compose setup: generate docker/.env from .env.example
 # with random secrets, or copy docker/.env.example to fill in yourself.
@@ -375,3 +375,26 @@ sdk-lint:
 	cd sdk/python && UV_PROJECT_ENVIRONMENT=$(CURDIR)/sdk/python/.venv \
 	  uv run ruff check . && UV_PROJECT_ENVIRONMENT=$(CURDIR)/sdk/python/.venv \
 	  uv run ruff format --check .
+
+# Formal specifications (Quint): typecheck, scenario tests, and invariant simulation.
+QUINT_SPECS := \
+	specs/quint/scheduler.qnt \
+	specs/quint/worker.qnt \
+	specs/quint/protocol.qnt \
+	specs/quint/runs.qnt \
+	specs/quint/instance_manager.qnt \
+	specs/quint/access.qnt \
+	specs/quint/notebook.qnt
+QUINT_SAMPLES ?= 2000
+QUINT_STEPS ?= 30
+quint-check:
+	@for spec in $(QUINT_SPECS); do \
+	  echo "==> quint typecheck $$spec"; \
+	  quint typecheck "$$spec" || exit $$?; \
+	  echo "==> quint test $$spec"; \
+	  quint test --backend=typescript "$$spec" || exit $$?; \
+	  echo "==> quint run $$spec ($(QUINT_SAMPLES) samples x $(QUINT_STEPS) steps)"; \
+	  quint run --backend=typescript --invariant=invAll \
+	    --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) \
+	    --verbosity=1 "$$spec" || exit $$?; \
+	done
