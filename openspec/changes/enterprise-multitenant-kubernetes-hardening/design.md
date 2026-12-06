@@ -208,6 +208,139 @@ The chart becomes production-safe by default for PostgreSQL:
 
 The readiness document is rewritten as an enterprise Kubernetes deployment and hardening guide. GCP/GKE is one managed reference architecture; local Kubernetes examples use local object/key providers and carry equal weight.
 
+
+### 15. Formal verification is designed before implementation
+
+Concurrency- and consistency-sensitive implementation must not start with ad-hoc Go code. For each high-risk state machine, the first implementation artifact is an updated or new Quint model plus its validation harness design. Production code starts only after the relevant model typechecks, scenario tests pass, and the intended MBT or trace-validation mapping is documented.
+
+| Area | Quint artifact | Validation direction | Required safety properties |
+|---|---|---|---|
+| Bounded persistent placement | Extend `specs/quint/scheduler.qnt` | Quint → Go MBT replay | Replica count respects per-application bounds; capacity scales with workers; epoch/boot/lease fences hold; draining nodes receive no new claims; batched renewal cannot extend terminal or stale replicas |
+| Internal control plane and worker lifecycle | Extend `specs/quint/protocol.qnt` and `worker.qnt` | Go → Quint trace validation for real concurrency | Replayed or stale registrations cannot join; out-of-boundary addresses never become routable; draining workers stop receiving work before child teardown; overlapping boots cannot split-brain serving |
+| Atomic quotas, suspension and invitations | Add `specs/quint/tenant_guardrails.qnt` or extend `access.qnt` if the state remains small | Quint → Go MBT replay over transactional store operations | Concurrent admissions never exceed global quota; suspension revokes effective access on the next request; unaccepted invitations grant no access; restoration requires an explicit operator transition and never happens implicitly |
+| Instance loss, restore and shutdown ordering | Extend `instance_manager.qnt` / `worker.qnt` as needed | Mixed: deterministic MBT for lifecycle transitions, Go → Quint traces for real shutdown concurrency | Dead routes are invalidated exactly once; lost instances do not wedge as running; shutdown does not both drain and attract new work; child teardown ordering preserves audit/lease visibility |
+| Runs and interrupt resume state | Reuse and extend `runs.qnt` only if token transport changes state transitions | Existing scenario/unit coverage plus MBT where state changes | First successful resume still wins; token transport does not create replay or double-dispatch states |
+
+#### Model blueprint: bounded placement (`scheduler.qnt`)
+
+State extensions:
+
+- `PersistentInstance.targetReplicas`: bounded desired non-terminal replica count for one application.
+- `ServingNode.draining`: true once SIGTERM or operator drain starts; draining nodes may finish existing work but are ineligible for claims.
+- `ServingNode.capacity`: worker-local concurrent replica capacity, independent of the total number of applications in the cluster.
+- Replica fences remain boot/incarnation/epoch/lease based; batching must not weaken those fences.
+
+Actions added or changed:
+
+- `setReplicaTarget(iid, target)` changes desired placement count without rewriting active replica epochs.
+- `drainNode(nid)` makes a live node ineligible before heartbeat expiry.
+- `reconcileBounded` computes a deficit/surplus from live non-terminal replicas and chooses candidates only among live non-draining eligible workers.
+- `claimReplica(iid, nid)` remains a deterministic execution primitive so MBT can replay Quint's chosen candidate exactly.
+- `renewReplicaBatch(rids)` atomically renews only matching live non-terminal fences and leaves stale, terminal or mismatched replicas unchanged.
+
+Required invariants:
+
+- Live non-terminal replicas per application never exceed `targetReplicas`.
+- No claim is created on a draining, expired, historical-boot or capacity-full node.
+- Total schedulable placement is not capped by the number of workers; a scenario must place more applications than workers when per-node capacity allows it.
+- Epochs remain unique and monotonic per application even when claims happen in batches or after reconciliation retries.
+- Batched renewal never extends a terminal replica or a replica whose boot/incarnation/epoch no longer matches the store fence.
+
+Required scenarios:
+
+1. A newly registered worker starts empty and receives only deficit-driven claims, not one replica of every application.
+2. Draining a worker before heartbeat expiry prevents new claims while preserving existing lease visibility.
+3. Scale-up and scale-down converge without violating per-application bounds.
+4. A renewal batch containing valid, stale and terminal replicas updates only valid rows.
+
+Harness design: extend the existing Quint → Go MBT replay. Use injected `Now`, `DisableAutoReconcile`, deterministic `ClaimCandidate` and explicit `Reconcile` invocation. Map abstract application/replica/node IDs through the existing bidirectional tables and assert store equivalence after every state.
+
+#### Model blueprint: internal enrollment, replay and drain (`protocol.qnt` / `worker.qnt`)
+
+State extensions:
+
+- API-side replay cache entries keyed by `(worker identity, nonce)` with expiry timestamps.
+- Signed registration/sync messages carrying `nonce`, `timestamp`, advertised address, boot id and incarnation.
+- Address classification for loopback, link-local, private, public and operator-allowed worker CIDRs.
+- Worker phase extended with `draining` before `closing`.
+
+Actions added or changed:
+
+- `deliverRegistration` validates timestamp freshness, nonce uniqueness, signature boundary and advertised-address class.
+- `replayMessage` duplicates any previously valid network message without creating fresh acceptance.
+- `expireNonce` models cache-window eviction without permitting same-window replay.
+- `beginDrain` stops assignment acceptance before child teardown, while `finishShutdown` prevents resurrection by delayed sync responses.
+
+Required invariants:
+
+- A replayed, stale-timestamp or reused-nonce registration never creates or mutates live membership.
+- Every routable advertised address satisfies the configured worker-address boundary; static route-listener separation is additionally proved by listener unit tests because it is wiring rather than a concurrent state machine.
+- Once drain begins, no new replica assignment is accepted even if delayed sync messages arrive.
+- Overlapping boots still cannot split-brain local replica ownership.
+- Delayed registration or sync responses after shutdown cannot make a closed worker ready again.
+
+Harness design: use Go → Quint trace validation because real registration, heartbeat, shutdown and network delivery are concurrent. Tests wrap the API store/control-plane boundary and worker node-agent boundary to record linearized events `(action, arguments, committed post-state)`. Generated `.qnt` run tests or snapshot validators consume those events. Cryptographic HMAC correctness remains conventional unit/property testing; Quint models nonce ordering, freshness and state transitions, not byte-level cryptography.
+
+#### Model blueprint: tenant guardrails (`tenant_guardrails.qnt` or `access.qnt`)
+
+State extensions:
+
+- User and workspace suspension bits plus explicit operator transition history.
+- Global per-user usage for instances/applications and per-workspace entity usage.
+- In-flight admission attempts that either reserve capacity transactionally or abort without effect.
+- Invitation states `pending`, `accepted`, `expired` and `revoked`, with externally neutral request outcomes.
+
+Actions added or changed:
+
+- `admitCreate(user, workspace, resource)` performs one transaction that checks suspension, quota and capacity then inserts usage/resource.
+- `suspendUser` / `restoreUser` and `suspendWorkspace` / `restoreWorkspace` are explicit operator transitions.
+- `invite`, `acceptInvite`, `expireInvite` and `revokeInvite` model membership consent.
+- Concurrent duplicate admissions for the same remaining quota slot are explicit interleavings.
+
+Required invariants:
+
+- Committed usage never exceeds global or workspace quota in any post-transaction state.
+- Suspended users/workspaces cannot admit new work; restoration requires an explicit operator action and never happens as a side effect of login, key use or quota release.
+- Pending, expired or revoked invitations do not create membership or resource access.
+- Acceptance of one invitation cannot consume or reveal another user's invitation.
+- Failed/admitted-but-aborted operations release reservations exactly once.
+
+Harness design: prefer Quint → Go MBT over service/store transaction primitives. Expose a test primitive equivalent to `TryAdmitCreate` that commits or aborts atomically. Use deterministic user/workspace/resource ID mapping and a fake clock for invitation expiry. True database race coverage remains a PostgreSQL concurrent integration test; its linearized committed outcomes can also be replayed through the same Quint model.
+
+#### Model blueprint: route recovery and shutdown (`instance_manager.qnt` / `worker.qnt`)
+
+State extensions:
+
+- API-side worker route cache states `valid`, `invalidating`, `invalid` and `unknown`, tagged with membership generation/boot.
+- Notebook instance states `running`, `lost`, `restoring` and `restored` as observed through worker-route failure.
+- Connection-generation identity so a stale disconnect cannot invalidate a newer route.
+
+Actions added or changed:
+
+- `loseWorkerConnection(generation)` invalidates only the matching route generation.
+- `rediscoverWorker(boot, generation)` installs a fresh route without resurrecting stale generations.
+- `markNotebookLost` and `restoreNotebook` synchronize user-visible instance state with route recovery.
+- `beginShutdown` and `finishShutdown` close the race between placement, in-flight invokes and teardown.
+
+Required invariants:
+
+- No invoke is sent through a route known to be invalid or unknown.
+- A stale disconnect event cannot invalidate a newer connection generation.
+- Lost instances do not remain indefinitely indistinguishable from running instances after membership expiry.
+- Restore is idempotent and cannot resurrect terminal/deleted instances.
+- Shutdown admits no new work after drain begins, while already admitted work retains deterministic teardown/audit ordering.
+
+Harness design: deterministic lifecycle transitions are replayed Quint → Go where possible. Real worker disconnect/reconnect and SIGTERM tests are validated Go → Quint through linearized route-invalidation and child-lifecycle events. Kernel cgroup byte enforcement is outside Quint; Quint proves ordering/visibility while container or host integration tests prove enforcement.
+
+Validation design rules:
+
+- Keep Quint constants and test runtime constants aligned explicitly, as the existing scheduler harness does for lease duration and node TTL.
+- Separate deterministic decisions from heuristic selection where replay needs exact action control; test heuristic quality separately.
+- Commit small deterministic ITF fixtures so ordinary `go test` remains offline, while `make quint-mbt` can generate fresh randomized traces.
+- For real concurrent shutdown, network loss and SQL lock interleavings, record linearized store/protocol events in Go and validate them against Quint instead of forcing deterministic replay.
+- Every new invariant must have at least one adversarial scenario test or randomized invariant run; a typecheck alone is not sufficient.
+- Kernel enforcement facts such as cgroup memory bytes remain integration-test responsibilities; Quint models lifecycle visibility and ordering, not Linux kernel behavior.
+
 ## Risks / Trade-offs
 
 - **Large cross-cutting migration** → Land behind configuration and compatibility defaults, with SQLite/dev tests plus PostgreSQL conformance; split implementation into independently verifiable tasks.

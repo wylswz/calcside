@@ -12,6 +12,7 @@ Calcside must become an enterprise self-deployable multi-tenant service that run
 - Rework persistent-application placement from one replica per application on every worker to bounded per-application replica placement with horizontally useful capacity.
 - Fix multi-replica and database reliability: bounded SQL pools and simple-protocol support, bounded queries/aggregates, batch writes, indexes and retention, shared artifact preview storage, rolling-update-safe Helm state, worker route invalidation, and ordered SIGTERM draining.
 - Add enterprise-operational controls: structured logs, sanitized client-facing errors, metrics/tracing hooks, DB-aware readiness, migration Job separation, and CI checks for generated code, specs, web, e2e, migrations, and release artifacts.
+- Design formal verification before implementation for high-risk state machines: bounded persistent placement, worker/control-plane lifecycle, quota admission, suspension, invitations, and route recovery.
 - Scope runtime object storage to product objects such as artifact previews, export intermediates, and future runtime artifacts. Container images, Helm charts, and CI release artifacts remain registry/chart concerns rather than runtime object storage.
 
 ## Capabilities
