@@ -18,11 +18,14 @@
    hairline — never a bordered rounded rectangle between two straight lines. */
 .detail-workbench .app-view-panel[hidden] { display: none; }
 .detail-workbench .detail-views .view-tabs.app-section-tabs {
-  flex: 1 1 auto; display: flex; align-items: stretch; gap: 2px;
+  flex: 1 1 auto; display: flex; align-items: stretch; gap: 2px; min-width: 0;
   margin: 0; padding: 0; border: 0; background: transparent; border-radius: 0;
+  /* five tabs outgrow a 390px phone: scroll the strip, never clip a tab */
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
+.detail-workbench .detail-views .view-tabs.app-section-tabs::-webkit-scrollbar { display: none; }
 .detail-workbench .app-section-tabs .view-tab {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; flex: none; white-space: nowrap;
   margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
   font-weight: 500; color: rgb(var(--sec)); background: transparent;
 }
@@ -153,6 +156,11 @@
 /* a pending resume form owns the pane body's remaining height;
    scoped deep enough to beat .wb-pane-body > * { flex: none } */
 .detail-workbench .wb-pane-body > .resume-form { flex: 1; min-height: 0; display: flex; }
+/* pane-native resume form: the head and notes align with the pane's
+   12px inset; the flush textarea keeps its own padding and no native
+   resize grip (the pane owns the height). */
+.detail-workbench .wb-pane-body > .resume-form > :not(.resume-area) { padding-inline: 12px; }
+.detail-workbench .wb-pane-body > .resume-form .resume-area { resize: none; }
 /* output pre bounded to ~40% of the pane while the form fills the rest */
 .detail-workbench .wb-pane-body > .app-out-fit { flex: 0 1 auto; max-height: 40%; min-height: 48px; overflow: auto; }
 

@@ -149,6 +149,11 @@ export function ConsoleShell({ user, dev, onLogout, children }: {
   }, [pathname])
   return (
     <div className="console-shell">
+      {/* first tab stop: jump past the rail and header to the page (WCAG 2.4.1) */}
+      <a href="#main-content" className="shell-skip"
+        onClick={(e) => { e.preventDefault(); mainRef.current?.focus() }}>
+        Skip to content
+      </a>
       <div className="shell-canvas">
         {!drawer && <ActivityBar />}
         <div className="shell-body">
@@ -163,7 +168,7 @@ export function ConsoleShell({ user, dev, onLogout, children }: {
               <AccountMenu user={user} dev={dev} onLogout={onLogout} />
             </div>
           </header>
-          <main ref={mainRef} tabIndex={-1} className="console-main focus:outline-none">
+          <main ref={mainRef} id="main-content" tabIndex={-1} className="console-main focus:outline-none">
             <div className="console-content">{children}</div>
           </main>
         </div>

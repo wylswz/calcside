@@ -89,9 +89,9 @@ const box = async (page: Page, sel: string) => {
 // The notebook workbench runs the draft through its Test panel: the
 // the toolbar Test button opens the panel, then Run executes.
 async function openTest(page: Page) {
-  const panel = page.getByRole('region', { name: 'Test notebook' })
+  const panel = page.getByRole('region', { name: 'Debug run' })
   if (!(await panel.isVisible())) {
-    await page.getByRole('button', { name: 'Test', exact: true }).click()
+    await page.getByRole('button', { name: 'Debug run', exact: true }).click()
   }
 }
 
@@ -113,23 +113,23 @@ test('a) Develop Run streams prefix before gate release; S3/S4 boxes stable; pub
   const id = await createApp(streamCode(`http://127.0.0.1:${gatePort}/`), { name: 'Streamer' })
   await page.goto(`${viteURL}/applications/${id}`)
   await expect(page.locator('[aria-label="Application section main"] .cm-content')).toContainText('stream.new')
-  await page.getByRole('button', { name: 'Test', exact: true }).click()
+  await page.getByRole('button', { name: 'Debug run', exact: true }).click()
 
   const head0 = await box(page, '.app-out-head >> nth=0')
-  const pre0 = await box(page, '[aria-label="Test notebook"] .app-out-pre')
+  const pre0 = await box(page, '[aria-label="Debug run"] .app-out-pre')
   const stop0 = await box(page, '[data-testid="app-stream-stop-slot"]')
   const meta0 = await box(page, '[data-testid="app-stream-meta"]')
 
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('{"n":1}', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('{"n":1}', { timeout: 30_000 })
   await expect(page.locator('[data-testid="app-stream-meta"]')).toContainText('Streaming')
   await expect(page.locator('[data-testid="app-stream-meta"]')).not.toContainText('Completed')
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).not.toContainText('{"n":2}')
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).not.toContainText('{"n":2}')
   await expect.poll(() => gatePending.length, { timeout: 15_000 }).toBe(1)
   expect((await wbBounds(page)).aligned).toBe(true)
 
   expect(await box(page, '.app-out-head >> nth=0')).toEqual(head0)
-  expect(await box(page, '[aria-label="Test notebook"] .app-out-pre')).toEqual(pre0)
+  expect(await box(page, '[aria-label="Debug run"] .app-out-pre')).toEqual(pre0)
   expect(await box(page, '[data-testid="app-stream-stop-slot"]')).toEqual(stop0)
   expect(await box(page, '[data-testid="app-stream-meta"]')).toEqual(meta0)
   await page.locator('.app-out >> nth=0').screenshot({ path: 'test-results/stream-prefix.png' })
@@ -138,10 +138,10 @@ test('a) Develop Run streams prefix before gate release; S3/S4 boxes stable; pub
   releaseGate()
   await expect(page.locator('[data-testid="app-stream-meta"]')).toContainText('2 items', { timeout: 30_000 })
   await expect(page.locator('[data-testid="app-stream-meta"]')).toContainText('Completed')
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('{"n":2}')
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('{"n":2}')
 
   expect(await box(page, '.app-out-head >> nth=0')).toEqual(head0)
-  expect(await box(page, '[aria-label="Test notebook"] .app-out-pre')).toEqual(pre0)
+  expect(await box(page, '[aria-label="Debug run"] .app-out-pre')).toEqual(pre0)
   await page.locator('.app-out >> nth=0').screenshot({ path: 'test-results/stream-completed.png' })
   await page.locator('.console-main').evaluate((el) => el.scrollTo({ top: 0, behavior: 'instant' }))
 
@@ -175,7 +175,7 @@ test('b) schema failure mid-stream: prefix retained, Failed status, error frame 
 
   await page.goto(`${viteURL}/applications/${id}`)
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('{"ok":true}', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('{"ok":true}', { timeout: 30_000 })
   await expect(page.locator('[data-testid="app-stream-meta"]')).toContainText('Failed')
   expect((await wbBounds(page)).aligned).toBe(true)
   await page.locator('.app-out >> nth=0').screenshot({ path: 'test-results/stream-failed.png' })
@@ -186,14 +186,14 @@ test('c) Stop aborts stream; history stats-only; rerun and JSON regression', asy
   await page.goto(`${viteURL}/applications/${id}`)
 
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('{"n":1}', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('{"n":1}', { timeout: 30_000 })
   await expect.poll(() => gatePending.length, { timeout: 15_000 }).toBe(1)
 
   await page.getByTestId('app-stream-stop').click()
   await page.getByRole('button', { name: 'Stop', exact: true }).last().click()
   await expect(page.locator('[data-testid="app-stream-meta"]')).toContainText('Stopped', { timeout: 30_000 })
   expect((await wbBounds(page)).aligned).toBe(true)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('{"n":1}')
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('{"n":1}')
   await page.locator('.app-out >> nth=0').screenshot({ path: 'test-results/stream-stopped.png' })
 
   await expect.poll(() => gatePending.length, { timeout: 20_000 }).toBe(0)
@@ -213,7 +213,7 @@ test('c) Stop aborts stream; history stats-only; rerun and JSON regression', asy
 
   await page.goto(`${viteURL}/applications/${id}`)
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('{"n":1}', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('{"n":1}', { timeout: 30_000 })
   await expect.poll(() => gatePending.length, { timeout: 15_000 }).toBe(1)
   releaseGate()
   await expect(page.locator('[data-testid="app-stream-meta"]')).toContainText('Completed', { timeout: 30_000 })
@@ -225,7 +225,7 @@ test('c) Stop aborts stream; history stats-only; rerun and JSON regression', asy
   await page.keyboard.press('ControlOrMeta+s')
   await expect.poll(async () => (await (await client.get(`/api/v1/applications/${id}`)).json()).application.sections.find((s: any) => s.id === 'main')?.code, { timeout: 15_000 }).toContain('"n": 42')
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('"n":42', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('"n":42', { timeout: 30_000 })
   await expect(page.locator('[data-testid="app-stream-meta"]')).toHaveText('')
 })
 
@@ -234,9 +234,9 @@ test('d) default output schema: mixed scalar stream + integrated IO layout (S3/S
     return stream.from_list([1, "x", None, True, {"n": 1}, [2, 3]])
 `, { name: 'DefaultOut' })
   await page.goto(`${viteURL}/applications/${id}`)
-  await page.getByRole('button', { name: 'Test', exact: true }).click()
+  await page.getByRole('button', { name: 'Debug run', exact: true }).click()
 
-  const testPanel = page.getByRole('region', { name: 'Test notebook' })
+  const testPanel = page.getByRole('region', { name: 'Debug run' })
   await expect(testPanel).toBeVisible()
   await expect(testPanel.locator('#app-input')).toHaveCount(1)
   await expect(testPanel.locator('[data-testid="app-run"]')).toHaveCount(1)
@@ -254,16 +254,16 @@ test('d) default output schema: mixed scalar stream + integrated IO layout (S3/S
   expect(runBox!.x + runBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width)
   expect((await wbBounds(page)).aligned).toBe(true)
   const inputTop = await box(page, '#app-input')
-  const outTop = await box(page, '[aria-label="Test notebook"] .app-out-pre')
+  const outTop = await box(page, '[aria-label="Debug run"] .app-out-pre')
   expect(inputTop && outTop && Math.abs(inputTop.y - outTop.y) <= 2).toBeTruthy()
   expect(await page.locator('.editor-footer').count()).toBe(0)
 
   const run0 = await box(page, '[data-testid="app-run"]')
   const head0 = await box(page, '.app-out-head >> nth=0')
-  const pre0 = await box(page, '[aria-label="Test notebook"] .app-out-pre')
+  const pre0 = await box(page, '[aria-label="Debug run"] .app-out-pre')
 
   await page.getByTestId('app-run').click()
-  const pre = page.locator('[aria-label="Test notebook"] .app-out-pre')
+  const pre = page.locator('[aria-label="Debug run"] .app-out-pre')
   await expect(pre).toContainText('1', { timeout: 30_000 })
   await expect(pre).toContainText('"x"')
   await expect(pre).toContainText('null')
@@ -276,7 +276,7 @@ test('d) default output schema: mixed scalar stream + integrated IO layout (S3/S
   expect((await wbBounds(page)).aligned).toBe(true)
   expect(await box(page, '[data-testid="app-run"]')).toEqual(run0)
   expect(await box(page, '.app-out-head >> nth=0')).toEqual(head0)
-  expect(await box(page, '[aria-label="Test notebook"] .app-out-pre')).toEqual(pre0)
+  expect(await box(page, '[aria-label="Debug run"] .app-out-pre')).toEqual(pre0)
 
   await page.locator('.app-notebook-workbench').screenshot({ path: 'test-results/io-integrated-desktop.png' })
 

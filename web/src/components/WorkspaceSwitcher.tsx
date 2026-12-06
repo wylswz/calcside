@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, currentWorkspace, setWorkspace, workspaces, Workspace } from '../api'
-import { Button, Menu, MenuItem, MenuSeparator, Modal } from './ui'
+import { Button, Field, Menu, MenuItem, MenuSeparator, Modal, ModalCancel, inputCls } from './ui'
 
 export default function WorkspaceSwitcher() {
   const nav = useNavigate()
@@ -61,12 +61,14 @@ export default function WorkspaceSwitcher() {
       {showNew && (
         <Modal title="New workspace" onClose={() => setShowNew(false)} footer={
           <>
-            <Button onClick={() => setShowNew(false)}>Cancel</Button>
+            <ModalCancel />
             <Button variant="primary" onClick={create} disabled={!name.trim()}>Create</Button>
           </>
         }>
-          <input autoFocus className="w-full border border-line bg-paper px-2 py-1.5 text-sm text-ink" placeholder="Workspace name"
-            value={name} onChange={(e) => setName(e.target.value)} />
+          <Field label="Workspace name">
+            <input autoFocus className={inputCls} placeholder="e.g. research team"
+              value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
           {err && <p className="mt-2 text-xs text-warn-text">{err}</p>}
         </Modal>
       )}

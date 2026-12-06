@@ -79,7 +79,12 @@ export function CallRows({ events, instances, showInstance }: {
               <Fragment key={e.id}>
                 <tr className={`row-click ${open === e.id ? 'row-open' : ''}`} onClick={() => setOpen(open === e.id ? null : e.id)}>
                   <td className="whitespace-nowrap text-sec" title={fmtTime(e.ts)}>
-                    <span className="mr-1.5 inline-block w-2 text-mute">{open === e.id ? '▾' : '▸'}</span>{relTime(e.ts)}
+                    <button type="button" className="mr-1.5 inline-block w-2 text-mute focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                      aria-expanded={open === e.id} aria-controls={open === e.id ? `call-${e.id}-detail` : undefined}
+                      aria-label={`${open === e.id ? 'Collapse' : 'Expand'} call ${e.capability}.${e.op}`}
+                      onClick={(ev) => { ev.stopPropagation(); setOpen(open === e.id ? null : e.id) }}>
+                      <span aria-hidden="true">{open === e.id ? '▾' : '▸'}</span>
+                    </button>{relTime(e.ts)}
                   </td>
                   {showInstance && (
                     <td className="max-w-[160px] truncate">
@@ -100,7 +105,7 @@ export function CallRows({ events, instances, showInstance }: {
                   <td className="text-right text-sec">{fmtMs(e.duration_ms)}</td>
                 </tr>
                 {open === e.id && (
-                  <tr className="bg-surface">
+                  <tr id={`call-${e.id}-detail`} className="bg-surface">
                     <td colSpan={cols} className="!px-4 !py-4"><CallDetail e={e} /></td>
                   </tr>
                 )}

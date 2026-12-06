@@ -64,7 +64,9 @@ function draftOf(a: Application): Draft {
   // object would round precision-limited numbers in limits.
   return {
     name: a.name, sections: a.sections ?? [], input: DEFAULT_INPUT,
-    spec: a.spec_json ?? '{}',
+    // An unset spec may arrive as "" — default it so the form's `{}`
+    // baseline never reads as an edit (P3/F3).
+    spec: a.spec_json?.trim() || '{}',
     inOn: a.input_schema != null, inText: a.input_schema ?? '',
     outOn: a.output_schema != null, outText: a.output_schema ?? '',
   }
@@ -237,9 +239,12 @@ function Editor({ app, role, userID, qc }: Props) {
   const [specKey, setSpecKey] = useState(0)
   const [specErrs, setSpecErrs] = useState<DraftError[]>([])
   const [initialSpec, setInitialSpec] = useState<InstanceSpec | undefined>(() => parseSpec(init.s.draft.spec))
-  // The first onSpecChange is the pristine baseline — ignore it so an
-  // untouched stored spec keeps its verbatim text (see draftOf).
-  const specSeen = useRef(false)
+  // The first built spec is the pristine baseline: the form re-emits
+  // whenever its async catalogs (extensions/modules/policies) settle,
+  // and a spec equal to that baseline is never an edit — an untouched
+  // stored spec keeps its verbatim text (see draftOf) and the editor
+  // stays Saved (P3/F3). Reset whenever the SpecForm remounts.
+  const specPristine = useRef<{ spec: InstanceSpec; text: string } | null>(null)
   const mounted = useRef(false)
   // Completion is built from the draft spec — no live instance needed.
   const editor = useApplicationEditor(draft.spec, app.workspace_id)
@@ -256,7 +261,7 @@ function Editor({ app, role, userID, qc }: Props) {
     setFailedFp(null)
     setWarn('')
     setOutdated(false)
-    specSeen.current = false
+    specPristine.current = null
     setSpecErrs([])
     setInitialSpec(parseSpec(fresh.draft.spec))
     setSpecKey((k) => k + 1)
@@ -270,11 +275,16 @@ function Editor({ app, role, userID, qc }: Props) {
     if (fp(latest.current) === cur.fp) adoptServer(app)
     else setReloadOpen((prev) => prev?.version === app.version ? prev : app)
   }, [app, adoptServer])
-  useEffect(() => { mounted.current = true; return () => {
-    mounted.current = false
-    streamCtl.current.dev?.abort()
-    streamCtl.current.call?.abort()
-  } }, [])
+  useEffect(() => {
+    mounted.current = true
+    // The controller map object is stable (entries are mutated in place).
+    const ctl = streamCtl.current
+    return () => {
+      mounted.current = false
+      ctl.dev?.abort()
+      ctl.call?.abort()
+    }
+  }, [])
 
   const view = role === 'owner' || role === 'editor' ? 'edit' : 'view'
   const dirty = fp(draft) !== base.fp || draft.input !== base.draft.input
@@ -290,32 +300,46 @@ function Editor({ app, role, userID, qc }: Props) {
     setDraft((cur) => {
       const next = { ...cur, ...(typeof patch === 'function' ? patch(cur) : patch) }
       setStoreFailed(!persist(scope, { draft: next, version: latestBase.current.version, fp: latestBase.current.fp }))
+      // a new persisted edit supersedes the "Published" banner
+      if (fp(next) !== latestBase.current.fp) setPublished(false)
       return next
     })
   }
-  // Only a real user edit rewrites draft.spec: the baseline call is
-  // skipped and no-op serializations are dropped, so a stored spec is
-  // never re-serialized without a change (see draftOf for why its
-  // verbatim text matters).
+  const editRef = useRef(edit)
+  editRef.current = edit
+  // Only a real user edit rewrites draft.spec: re-emissions equal to the
+  // pristine baseline restore the stored text and no-op serializations
+  // are dropped, so a stored spec is never re-serialized without a
+  // change (see draftOf for why its verbatim text matters).
   const onSpec = useCallback((_d: InstanceDraft, errs?: DraftError[], built?: { spec?: InstanceSpec; specJSON?: string }) => {
     setSpecErrs(errs ?? [])
-    if (!specSeen.current) { specSeen.current = true; return }
     if (!built) return
     const cur = latest.current.spec
+    const parse = (t: string): unknown => JSON.parse(t.trim() || 'null') ?? {}
     if (built.specJSON !== undefined) {
-      // Advanced JSON mode carries verbatim text; only a real edit lands.
-      if (built.specJSON !== cur) edit({ spec: built.specJSON })
+      // Advanced JSON mode carries verbatim text; only a real edit lands
+      // (opening the JSON view re-serializes the same spec).
+      if (built.specJSON === cur) return
+      try { if (sameJSON(parse(built.specJSON), parse(cur))) return } catch { /* invalid JSON is an edit */ }
+      editRef.current({ spec: built.specJSON })
       return
     }
     // Errors leave built.spec undefined — never clobber the stored
     // text with an empty serialization.
     if (!built.spec) return
+    const p = specPristine.current
+    if (!p) { specPristine.current = { spec: built.spec, text: cur }; return }
+    if (sameJSON(built.spec, p.spec)) {
+      // back at the baseline (e.g. an edit undone): restore verbatim text
+      if (cur !== p.text) editRef.current({ spec: p.text })
+      return
+    }
     // An order-insensitive equality keeps the stored formatting (and
     // precision) when the form merely re-describes the same spec; an
     // unparseable stored spec is left alone too.
     let curParsed: unknown
-    try { curParsed = JSON.parse(cur.trim() || 'null') } catch { return } // keep unparseable stored text
-    if (!sameJSON(curParsed, built.spec)) edit({ spec: JSON.stringify(built.spec) })
+    try { curParsed = parse(cur) } catch { return } // keep unparseable stored text
+    if (!sameJSON(curParsed, built.spec)) editRef.current({ spec: JSON.stringify(built.spec) })
   }, [])
   type Result = { id: string; output?: unknown; error?: { code: string; message: string }; duration_ms: number; steps: number; streaming?: boolean; stream_items?: number; stream_bytes?: number; sections?: { name: string; status: string }[] }
   type RunView = { result: Result; output_json?: string; run_id?: string; run_status?: string; waiting?: { interrupt_id: string; console_url: string } }
@@ -536,7 +560,7 @@ function Editor({ app, role, userID, qc }: Props) {
     mirror.delete(scope)
     const fresh: Saved = { draft: draftOf(app), version: app.version, fp: fp(draftOf(app)) }
     setDraft(fresh.draft); setBase(fresh); setCorrupt(false); setWarn('')
-    specSeen.current = false
+    specPristine.current = null
     setSpecErrs([])
     setInitialSpec(parseSpec(fresh.draft.spec))
     setSpecKey((k) => k + 1)
@@ -669,7 +693,7 @@ function Editor({ app, role, userID, qc }: Props) {
           </span>
         </div>
         <div className="wb-pane-body">
-          <textarea id="app-input" className="app-area wb-code wb-grow" spellCheck={false}
+          <textarea id="app-input" aria-label="Test input JSON" className="app-area wb-code wb-grow" spellCheck={false}
             value={draft.input} onChange={(e) => edit({ input: e.target.value })} />
           {validateJson(draft.input) && (
             <p className="wb-pane-note wb-note-pad text-warn-text" role="alert">JSON syntax: {validateJson(draft.input)}</p>
@@ -772,8 +796,9 @@ function Editor({ app, role, userID, qc }: Props) {
             />
           </span>
           <div className="ml-auto flex items-center gap-2">
-            <Button size="xs" variant="primary" disabled={!ready} onClick={() => goToView('invoke')}>Send test invoke</Button>
-            <Button size="xs" variant="ghost" onClick={() => goToView('history')}>Open release history</Button>
+            {activeView !== 'invoke' && <Button size="xs" variant="primary" disabled={!ready} onClick={() => goToView('invoke')}>Send test invoke</Button>}
+            {activeView !== 'history' && <Button size="xs" variant="ghost" onClick={() => goToView('history')}>Open release history</Button>}
+            <Button size="xs" variant="ghost" aria-label="Dismiss" title="Dismiss" onClick={() => setPublished(false)}>×</Button>
           </div>
         </div>
       )}
@@ -942,11 +967,12 @@ function Editor({ app, role, userID, qc }: Props) {
           <RunsTable appId={app.id} />
         </WorkView>
       </Tabs.Content>
-      <Tabs.Content value="history" className="work-panel app-view-panel">
-        {activeView === 'history' && (
-          <ReleaseHistory
+      {/* C3: History stays mounted like the other views — returning to it
+          never flashes a loader; it only polls while active. */}
+      <Tabs.Content value="history" forceMount hidden={activeView !== 'history'} className="work-panel app-view-panel">
+        <ReleaseHistory
             appId={app.id}
-            active
+            active={activeView === 'history'}
             draftVersion={base.version}
             hasUnsavedDraft={fpDirty}
             canConfigure={view === 'edit' && !corrupt}
@@ -956,14 +982,13 @@ function Editor({ app, role, userID, qc }: Props) {
               setDraft(next.draft)
               setBase(next)
               persist(scope, next)
-              specSeen.current = false
+              specPristine.current = null
               setSpecErrs([])
               setInitialSpec(parseSpec(next.draft.spec))
               setSpecKey((k) => k + 1)
               goToView('develop')
             }}
           />
-        )}
       </Tabs.Content>
       </Tabs.Root>
       <div className="app-result appnb-result" role="status" aria-live="polite"
@@ -1084,7 +1109,13 @@ function RunsTable({ appId }: { appId: string }) {
               <thead><tr><th>Status</th><th>Trigger</th><th className="wb-num">Steps</th><th>Started</th><th>Waiting on</th></tr></thead>
               <tbody>
                 {held.rows.map(({ item: { r } }) => (
-                  <tr key={r.id} className="wb-row-click" onClick={() => nav(`/applications/${appId}/runs/${r.id}`)}>
+                  <tr key={r.id} className="wb-row-click" onClick={(e) => {
+                    // A real link click (incl. Cmd/Ctrl/Shift for a new tab)
+                    // belongs to the link; only bare row clicks navigate.
+                    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+                    if ((e.target as HTMLElement).closest('a')) return
+                    nav(`/applications/${appId}/runs/${r.id}`)
+                  }}>
                     <td><Link className="link" to={`/applications/${appId}/runs/${r.id}`}><StatusCell status={r.status} /></Link></td>
                     <td className="text-xs text-sec">{r.trigger}</td>
                     <td className="text-xs text-sec wb-num">{r.steps}</td>

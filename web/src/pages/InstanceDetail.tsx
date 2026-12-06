@@ -184,7 +184,7 @@ export default function InstanceDetail() {
           {isOwner && <Button onClick={() => setShare(true)}>Share</Button>}
           <Button onClick={() => setPrompt(true)}>Copy prompt</Button>
           {canManage && live && (
-            <Button className="!w-8 !px-0" aria-label="Connect agent" title="Connect agent" onClick={() => setAgent(true)}>
+            <Button data-icon="" aria-label="Connect agent" title="Connect agent" onClick={() => setAgent(true)}>
               <NextSignal kind="connect" />
             </Button>
           )}

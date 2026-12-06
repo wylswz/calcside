@@ -131,8 +131,8 @@ Every invariant has an owner mechanism, in order of preference:
 | S4 | `SwapLabel` and `RevealNew`; inserter rows keep a fixed height; static label check; e2e "Show latest" and "Show N new", notebook "cell controls keep their box under hover" | enforced for state/request-driven labels and counters; module workbench autosave status, Publish preparation and Run use `SwapLabel`; notebook controls are the ghost/xs scale except the seg-filters Code|Graph toggle |
 | S5 | `useHeldOrder` + "Show N new"/"Show latest"; `stableList` unit tests; e2e activity, instance list and notebook sections; the directory keeps held order inside the sticky head (the side-column file list is not polled — refresh is explicit — so it needs no hold) | enforced for polled lists |
 | S6 | scroll-locked `Modal`; e2e "opening a dialog does not shift the page" | enforced for dialogs |
-| C1 | `Modal`/`Menu` return focus, removal falls back to a neighbour; e2e primitives and removal tests | enforced for overlays and removals |
-| C2 | `Modal` asks before Escape, the close control or an outside click discards input; create flow keeps configuration mounted behind Back; application and instance notebook/activity view panels stay mounted; the side column's State/Files panels stay mounted behind `hidden` (e2e "State/Files tabs keep the file browser mounted"); section drafts autosave through a serial CAS queue with tab-local pending backup and a beforeunload guard, and a 409 conflict keeps the draft behind an explicit reload/keep-draft choice; `applicationWorkbench.spec.ts` and `notebook.spec.ts` preserve code, inputs and invalid JSON/drafts; `completion.spec.ts` Escape preserves typed parameter text | enforced for dialogs, create flow, view switching, live-state tabs and notebook drafts |
+| C1 | `Modal`/`Menu` return focus, removal falls back to a neighbour; `Modal` opens on its first field (or the dialog itself), never the ×; e2e primitives and removal tests | enforced for overlays and removals |
+| C2 | `Modal` asks before Escape, the close control, a footer `ModalCancel` or an outside click discards input (Select/checkbox/radio choices count as input, and the header × is inert while it asks); create flow keeps configuration mounted behind Back; application and instance notebook/activity view panels stay mounted; the side column's State/Files panels stay mounted behind `hidden` (e2e "State/Files tabs keep the file browser mounted"); section drafts autosave through a serial CAS queue with tab-local pending backup and a beforeunload guard, and a 409 conflict keeps the draft behind an explicit reload/keep-draft choice; `applicationWorkbench.spec.ts` and `notebook.spec.ts` preserve code, inputs and invalid JSON/drafts; `completion.spec.ts` Escape preserves typed parameter text | enforced for dialogs, create flow, view switching, live-state tabs and notebook drafts |
 | C3 | `useHeldOrder` keeps shown order across refetches; application and notebook view panels retain editor DOM; the mounted State/Files tabs preserve the file browser's directory and selection and the variables filter across switches; chart views re-embed only when the serialized spec changes, so polls of the same execution keep zoom/brush state (`ChartView` effect keyed on spec JSON); `notebook.spec.ts` holds a dirty draft across polls and Notebook↔Activity switches | partial — polling, view continuity, live-state tabs, notebook drafts and chart interaction state covered; other scroll/selection by review |
 | C4 | create steps are addressable as `?step=config`; application views use `?view=invoke` / `?view=activity`, with browser history coverage; run detail breadcrumbs link directly to the application editor and Activity, including from a narrow viewport | partial — create steps and application views are addressable |
 | P1 | pending guards; static `mutate` check; e2e removal test | partial — async forms by review |
@@ -209,7 +209,7 @@ hide inactive panels without unmounting their editors or inputs (C2/C3).
   "Changed while saving"; a conflicting save offers a reload Confirm
   instead of overwriting.
 - The Invoke card is a separate call layer: its own input and output,
-  not shared with the Test panel's fields. Its Invoke button is always
+  not shared with the Debug run panel's fields. Its Invoke button is always
   rendered and merely disables until the app is ready, so its
   appearance never moves neighboring controls. "Create API key" in its
   title bar mints an application-bound key in a `Modal`.
@@ -342,7 +342,7 @@ dedicated field rather than a user label row.
   the status slot is a reserved constrained-width tabular-nums flex slot, and the `Confirm`-gated
   Stop button occupies a constant slot (hidden via visibility, never
   unmounted). e2e `applicationStream.spec.ts` measures head/pre/Stop/meta
-  bounding boxes across initial, prefix and completed phases. the Test panel's
+  bounding boxes across initial, prefix and completed phases. the Debug run panel's
   input and output live inside the editor frame, with an icon-only Run
   pinned to the editor toolbar's right edge. The resource column shares
   the frame's top and bottom in initial, running and terminal states.

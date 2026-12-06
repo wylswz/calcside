@@ -1,8 +1,25 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { LockKeyhole } from 'lucide-react'
 import { api, ApiError, Secret, wsPath } from '../api'
-import { Button, Confirm, EmptyRow, Field, Modal, Notice, PageHeader, Tag, inputCls } from '../components/ui'
+import { Button, Confirm, Field, Modal, ModalCancel, Notice, PageHeader, SwapLabel, Tag, inputCls } from '../components/ui'
+import { EmptyState } from '../ui/core'
 import { fmtTime } from '../format'
+import { useRole } from '../workspace'
+
+// Form feedback sits in the footer beside the buttons that cause it (P5);
+// Cancel goes through the dialog's guarded close (C2).
+function FormFooter({ err, children }: { err: string; children: ReactNode }) {
+  return (
+    <>
+      <p role="status" aria-live="polite" title={err} className="min-w-0 flex-1 truncate text-xs text-warn-text">{err}</p>
+      <div className="ml-auto flex gap-2">
+        <ModalCancel />
+        {children}
+      </div>
+    </>
+  )
+}
 
 function SecretForm({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient()
@@ -17,10 +34,16 @@ function SecretForm({ onClose }: { onClose: () => void }) {
         allowed_domains: domains.split('\n').map((s) => s.trim()).filter(Boolean),
       }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['secrets'] }); onClose() },
-    onError: (e: any) => setErr(e.message),
+    onError: (e: Error) => setErr(e.message),
   })
   return (
-    <Modal title="New secret" onClose={onClose}>
+    <Modal title="New secret" onClose={onClose} footer={
+      <FormFooter err={err}>
+        <Button variant="primary" disabled={!name || !value || create.isPending} onClick={() => create.mutate()}>
+          <SwapLabel show={create.isPending ? 'Creating…' : 'Create'} options={['Create', 'Creating…']} />
+        </Button>
+      </FormFooter>
+    }>
       <div className="space-y-4">
         <Field label="Name (SCREAMING_SNAKE)">
           <input className={inputCls + ' font-mono'} value={name} onChange={(e) => setName(e.target.value)} placeholder="GH_TOKEN" />
@@ -33,11 +56,6 @@ function SecretForm({ onClose }: { onClose: () => void }) {
           <textarea className={inputCls + ' font-mono text-xs'} rows={3} value={domains}
             onChange={(e) => setDomains(e.target.value)} placeholder="api.github.com" />
         </Field>
-        {err && <p className="text-xs text-warn-text">{err}</p>}
-        <div className="flex justify-end gap-2 pt-2">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!name || !value || create.isPending} onClick={() => create.mutate()}>Create</Button>
-        </div>
       </div>
     </Modal>
   )
@@ -55,10 +73,16 @@ function EditDomains({ s, onClose }: { s: Secret; onClose: () => void }) {
         allowed_domains: domains.split('\n').map((x) => x.trim()).filter(Boolean),
       }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['secrets'] }); onClose() },
-    onError: (e: any) => setErr(e.message),
+    onError: (e: Error) => setErr(e.message),
   })
   return (
-    <Modal title={`Edit ${s.name}`} onClose={onClose}>
+    <Modal title={`Edit ${s.name}`} onClose={onClose} footer={
+      <FormFooter err={err}>
+        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate()}>
+          <SwapLabel show={save.isPending ? 'Saving…' : 'Save'} options={['Save', 'Saving…']} />
+        </Button>
+      </FormFooter>
+    }>
       <div className="space-y-4">
         <Field label="Allowed domains (optional; one per line; empty = any host allowed by net)">
           <textarea className={inputCls + ' font-mono text-xs'} rows={3} value={domains} onChange={(e) => setDomains(e.target.value)} />
@@ -66,11 +90,6 @@ function EditDomains({ s, onClose }: { s: Secret; onClose: () => void }) {
         <Field label="Rotate value (optional — write-only)">
           <input type="password" className={inputCls + ' font-mono'} value={rotate} onChange={(e) => setRotate(e.target.value)} placeholder="leave blank to keep current value" autoComplete="new-password" />
         </Field>
-        {err && <p className="text-xs text-warn-text">{err}</p>}
-        <div className="flex justify-end gap-2 pt-2">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate()}>Save</Button>
-        </div>
       </div>
     </Modal>
   )
@@ -78,6 +97,8 @@ function EditDomains({ s, onClose }: { s: Secret; onClose: () => void }) {
 
 export default function Secrets({ bare }: { bare?: boolean }) {
   const qc = useQueryClient()
+  const role = useRole()
+  const canEdit = role === 'owner' || role === 'editor'
   const [showNew, setShowNew] = useState(false)
   const [editing, setEditing] = useState<Secret | null>(null)
   const [deleting, setDeleting] = useState<Secret | null>(null)
@@ -92,25 +113,30 @@ export default function Secrets({ bare }: { bare?: boolean }) {
   })
 
   const disabled = error instanceof ApiError && error.code === 'secrets_disabled'
+  // Viewers and a disabled vault never offer actions that cannot succeed.
+  const newButton = canEdit && !disabled ? <Button variant="primary" onClick={() => setShowNew(true)}>New secret</Button> : undefined
 
   return (
     <div>
-      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">Secrets</span><span className="ws-pane-actions"><Button variant="primary" onClick={() => setShowNew(true)}>New secret</Button></span></div>}
-{!bare && <PageHeader title="Secrets"
-        actions={!disabled && <Button variant="primary" onClick={() => setShowNew(true)}>New secret</Button>} />}
+      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">Secrets</span><span className="ws-pane-actions">{newButton}</span></div>}
+      {!bare && <PageHeader title="Secrets" actions={newButton} />}
       {disabled && (
         <Notice tone="warning">
           Secrets vault is disabled on this server (no <code>--secret-key</code>). Inline per-instance secrets still work.
         </Notice>
       )}
-      {!disabled && (
+      {!disabled && data && data.secrets.length === 0 && (
+        <EmptyState icon={<LockKeyhole className="h-5 w-5" strokeWidth={1.5} />} title="No secrets"
+          description="Vault secrets are write-only values that instances reference by name, optionally limited to allowed domains." action={newButton} />
+      )}
+      {!disabled && (data?.secrets.length ?? 0) > 0 && (
         <div className="tbl-wrap">
           <table className="tbl">
             <thead>
               <tr><th>Name</th><th>Allowed domains</th><th>Updated</th><th /></tr>
             </thead>
             <tbody>
-              {(data?.secrets ?? []).map((s) => (
+              {data!.secrets.map((s) => (
                 <tr key={s.id} className="row-hover">
                   <td className="font-mono text-xs font-medium text-ink">{s.name}</td>
                   <td>
@@ -120,12 +146,11 @@ export default function Secrets({ bare }: { bare?: boolean }) {
                   </td>
                   <td className="whitespace-nowrap text-xs text-sec">{fmtTime(s.updated_at)}</td>
                   <td className="space-x-2 whitespace-nowrap text-right">
-                    <Button size="sm" onClick={() => setEditing(s)}>Edit</Button>
-                    <Button size="sm" variant="danger" onClick={() => setDeleting(s)}>Delete</Button>
+                    {canEdit && <Button size="sm" onClick={() => setEditing(s)}>Edit</Button>}
+                    {canEdit && <Button size="sm" variant="danger" onClick={() => setDeleting(s)}>Delete</Button>}
                   </td>
                 </tr>
               ))}
-              {data && data.secrets.length === 0 && <EmptyRow cols={4}>no secrets</EmptyRow>}
             </tbody>
           </table>
         </div>

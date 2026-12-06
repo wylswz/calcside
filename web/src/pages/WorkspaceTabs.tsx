@@ -4,12 +4,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { workspaces, currentWorkspace, setWorkspace, Workspace } from '../api'
 import { Loading, Notice } from '../components/ui'
 import Members from './Members'
+import WorkspaceGeneral from './WorkspaceGeneral'
 import Policies from './Policies'
 import Secrets from './Secrets'
 import Providers from './Providers'
 import Keys from './Keys'
 
 const tabs = [
+  { to: 'general', label: 'General' },
   { to: 'members', label: 'Members' },
   { to: 'policies', label: 'Policies' },
   { to: 'secrets', label: 'Secrets' },
@@ -20,7 +22,7 @@ const tabs = [
 // Workspace settings for the current workspace: a left settings nav
 // (VS Code settings style) over the active sub-page's ListPage toolbar.
 export default function WorkspaceTabs() {
-  const { tab = 'members' } = useParams()
+  const { tab = 'general' } = useParams()
   const { data } = useQuery({ queryKey: ['workspaces'], queryFn: workspaces })
   const cur = currentWorkspace()
   const ws: Workspace | undefined = (data ?? []).find((w) => w.id === cur) ?? (data ?? []).find((w) => w.personal)
@@ -41,12 +43,13 @@ export default function WorkspaceTabs() {
           ))}
         </nav>
         <div className="ws-settings-content">
+          {tab === 'general' && <WorkspaceGeneral key={ws.id} ws={ws} />}
           {tab === 'members' && <Members ws={ws} />}
           {tab === 'policies' && <Policies bare />}
           {tab === 'secrets' && <Secrets bare />}
           {tab === 'providers' && <Providers bare />}
           {tab === 'keys' && <Keys bare />}
-          {!tabs.find((t) => t.to === tab) && <Navigate to="/workspace/members" replace />}
+          {!tabs.find((t) => t.to === tab) && <Navigate to="/workspace/general" replace />}
         </div>
       </div>
     </div>
@@ -68,7 +71,7 @@ export function WorkspaceRedirect() {
         qc.invalidateQueries({ queryKey: [k] })
       }
     }
-    nav('/workspace/members', { replace: true })
+    nav('/workspace/general', { replace: true })
   }, [id, data, nav, qc])
   if (data && id && !data.find((w) => w.id === id)) {
     return <Notice tone="warning">That workspace doesn't exist or you don't have access — showing your workspace.</Notice>

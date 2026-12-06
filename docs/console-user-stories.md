@@ -72,9 +72,9 @@ entry.
 - Every line `def <name>(<param>):` at the top level of a section gets a ▶ run
   marker in the editor gutter, exactly like VS Code's "Run | Debug" code lens.
   This includes `main` and every helper/handler/debug function with one parameter.
-- Clicking ▶ saves the draft, opens the Test panel with that function selected
+- Clicking ▶ saves the draft, opens the Debug run panel with that function selected
   as the entry, and runs it immediately with the panel's input.
-- The Test panel head shows `Entry: [name ▾]` (all detected functions, `main`
+- The Debug run panel head shows `Entry: [name ▾]` (all detected functions, `main`
   first), the input editor labelled `<name>(input)`, the Run button, and the
   output pane.
 - `main` runs exactly as before: schema-validated input, durable test run,

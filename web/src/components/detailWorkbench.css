@@ -161,6 +161,14 @@
 .detail-workbench .wb-pane-split { flex: 1; min-height: 0; display: flex; }
 .detail-workbench .wb-pane-split > .wb-pane + .wb-pane { border-left: 1px solid var(--edge); }
 .detail-workbench .wb-pane-split > .wb-pane { flex: 1; }
+/* Tests: fixed-width case directory beside the editor; stacks below 900px */
+.detail-workbench .wb-pane-split > .wb-case-list { flex: 0 0 260px; }
+@media (max-width: 900px) {
+  .detail-workbench .wb-pane-split.wb-split-stack { flex-direction: column; }
+  .detail-workbench .wb-pane-split.wb-split-stack > .wb-case-list { flex: 0 0 auto; max-height: 35%; }
+  .detail-workbench .wb-pane-split.wb-split-stack > .wb-pane + .wb-pane { border-left: 0; border-top: 1px solid var(--edge); }
+  .detail-workbench .wb-pane-split.wb-split-stack > .wb-pane:not(.wb-case-list) { min-height: 0; }
+}
 .detail-workbench .wb-view-scroll > .wb-pane + .wb-pane { border-top: 1px solid var(--edge); }
 
 /* flush code surfaces inside panes — hairlines do the separating.

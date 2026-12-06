@@ -1,18 +1,26 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { KeyRound } from 'lucide-react'
 import { api, APIKey, Application, wsPath } from '../api'
-import { Button, Confirm, EmptyRow, PageHeader } from '../components/ui'
+import { Button, Confirm, Notice, PageHeader } from '../components/ui'
+import { EmptyState } from '../ui/core'
 import { fmtTime } from '../format'
 import { allowedSummary } from '../activity'
+import { useRole } from '../workspace'
 
 export default function Keys({ bare }: { bare?: boolean }) {
   const nav = useNavigate()
   const qc = useQueryClient()
+  const role = useRole()
+  // Listing, creating and revoking keys all need Configure (editor or
+  // owner); viewers get an explanation instead of a 403.
+  const canEdit = role === 'owner' || role === 'editor'
   const [revoking, setRevoking] = useState<APIKey | null>(null)
   const { data } = useQuery({
     queryKey: ['keys'],
     queryFn: () => api.get<{ keys: APIKey[] }>(wsPath('/api/v1/keys')),
+    enabled: canEdit,
   })
   const applications = useQuery({
     queryKey: ['applications'],
@@ -25,11 +33,18 @@ export default function Keys({ bare }: { bare?: boolean }) {
   })
   const appName = (id: string) => applications.data?.applications.find((a) => a.id === id)?.name ?? id.slice(0, 12)
 
+  const newButton = canEdit ? <Button variant="primary" onClick={() => nav('/keys/new')}>New key</Button> : undefined
+
   return (
     <div>
-      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">API keys</span><span className="ws-pane-actions"><Button variant="primary" onClick={() => nav('/keys/new')}>New key</Button></span></div>}
-      {!bare && <PageHeader title="API keys" actions={<Button variant="primary" onClick={() => nav('/keys/new')}>New key</Button>} />}
-      <div className="tbl-wrap">
+      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">API keys</span><span className="ws-pane-actions">{newButton}</span></div>}
+      {!bare && <PageHeader title="API keys" actions={newButton} />}
+      {role && !canEdit && <Notice>API keys are managed by workspace editors and owners.</Notice>}
+      {data && data.keys.length === 0 && (
+        <EmptyState icon={<KeyRound className="h-5 w-5" strokeWidth={1.5} />} title="No API keys"
+          description="Keys let scripts, SDKs and agents call this workspace, optionally restricted to a spec, an instance or an application." action={newButton} />
+      )}
+      {(data?.keys.length ?? 0) > 0 && <div className="tbl-wrap">
         <table className="tbl">
           <thead>
             <tr><th>Name</th><th>Prefix</th><th>Access</th><th>Created</th><th>Expires</th><th>Status</th><th /></tr>
@@ -58,10 +73,9 @@ export default function Keys({ bare }: { bare?: boolean }) {
                 </td>
               </tr>
             ))}
-            {data && data.keys.length === 0 && <EmptyRow cols={7}>no keys</EmptyRow>}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       {revoking && (
         <Confirm tone="danger" title={`Revoke key ${revoking.name}?`} confirm="Revoke" pending="Revoking…"

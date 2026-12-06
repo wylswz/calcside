@@ -1,7 +1,9 @@
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Interrupt, listInterrupts, getInterrupt, currentWorkspace } from '../api'
+import { Inbox as InboxIcon } from 'lucide-react'
 import { useHeldOrder } from '../stableList'
+import { EmptyState } from '../ui/core'
 import { Loading, Notice, RevealNew, TimeLeft } from '../components/ui'
 import { ResumeForm } from '../components/ResumeForm'
 import { InterruptContext } from '../components/InterruptContext'
@@ -52,6 +54,8 @@ export default function Inbox() {
 	// show the live phase (a resumed run may wait again or finish).
 	const selRun = useRunProgress(selected && selected.status !== 'pending' ? selected.run_id : undefined)
 
+	const empty = held.rows.length === 0 && held.arrived === 0 && !q.isLoading && !q.isError
+
 	return (
 		<div className={`inbox-split${sel ? ' has-sel' : ''}`}>
 			<div className="inbox-list">
@@ -63,7 +67,7 @@ export default function Inbox() {
 				{q.isLoading && <Loading />}
 				{q.isError && <Notice tone="warning">Could not load interrupts: {(q.error as Error).message}</Notice>}
 				<div className="inbox-items">
-					{held.rows.length === 0 && held.arrived === 0 && !q.isLoading && (
+					{empty && (
 						<p className="inbox-empty">Nothing waiting for you.</p>
 					)}
 					{held.rows.map(({ item: { i }, gone }) => gone ? (
@@ -85,7 +89,10 @@ export default function Inbox() {
 			</div>
 			<div className="inbox-detail">
 				{sel && <button type="button" className="inbox-back" onClick={() => setParams({})}>‹ Inbox</button>}
-				{!selected && <p className="inbox-empty inbox-detail-empty">Select an interrupt</p>}
+				{!selected && (empty
+					? <div className="inbox-detail-empty"><EmptyState icon={<InboxIcon className="h-5 w-5" strokeWidth={1.5} />} title="No interrupts"
+						description="Runs that pause for input or approval wait here until someone resumes them." /></div>
+					: <p className="inbox-empty inbox-detail-empty">Select an interrupt</p>)}
 				{selected && (
 					<>
 						<header className="inbox-detail-head">

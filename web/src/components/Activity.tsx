@@ -107,7 +107,7 @@ export function Activity({ id, focusId }: { id: string; focusId?: string }) {
   const [open, setOpen] = useState<string | null>(focusId ?? null)
   const [attentionOnly, setAttentionOnly] = useState(false)
   useEffect(() => {
-    if (focusId) { setOpen(focusId); document.getElementById(`run-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
+    if (focusId) { setOpen(focusId); document.getElementById(`run-${focusId}`)?.scrollIntoView({ block: 'center' }) }
   }, [focusId])
   const [showConsole, setShowConsole] = useState(false)
 
@@ -178,7 +178,12 @@ export function Activity({ id, focusId }: { id: string; focusId?: string }) {
               <Fragment key={x.id}>
                 <tr id={`run-${x.id}`} className={`row-click ${open === x.id ? 'row-open' : ''}`} onClick={() => setOpen(open === x.id ? null : x.id)}>
                   <td className="whitespace-nowrap">
-                    <span className="mr-1.5 inline-block w-2 text-mute">{open === x.id ? '▾' : '▸'}</span>
+                    <button type="button" className="mr-1.5 inline-block w-2 text-mute focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                      aria-expanded={open === x.id} aria-controls={open === x.id ? `run-${x.id}-detail` : undefined}
+                      aria-label={`${open === x.id ? 'Collapse' : 'Expand'} run ${x.id}`}
+                      onClick={(ev) => { ev.stopPropagation(); setOpen(open === x.id ? null : x.id) }}>
+                      <span aria-hidden="true">{open === x.id ? '▾' : '▸'}</span>
+                    </button>
                     <RunByBadge runBy={runBy(x)} />
                   </td>
                   <td className="whitespace-nowrap text-sec" title={fmtTime(x.created_at)}>{relTime(x.created_at)}</td>
@@ -194,7 +199,7 @@ export function Activity({ id, focusId }: { id: string; focusId?: string }) {
                   <td className="num text-right text-sec">{fmtMs(x.duration_ms)}</td>
                 </tr>
                 {open === x.id && (
-                  <tr className="bg-surface">
+                  <tr id={`run-${x.id}-detail`} className="bg-surface">
                     <td colSpan={6} className="!px-4 !py-4"><RunDetail execId={x.id} /></td>
                   </tr>
                 )}

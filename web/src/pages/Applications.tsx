@@ -28,7 +28,7 @@ export default function Applications() {
   return (
     <ListPage title="Applications" count={held.rows.length}
       actions={<>
-        {held.arrived > 0 && <RevealNew count={held.arrived} moved={held.moved} onClick={held.reveal} />}
+        <RevealNew count={held.arrived} moved={held.moved} onClick={held.reveal} />
         {canEdit && <Button variant="primary" onClick={() => nav('/applications/new')}>New application</Button>}
       </>}>
       {q.isLoading && <Loading />}

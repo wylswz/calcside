@@ -21,14 +21,15 @@ export default function Login() {
 
   return (
     <div className="grid min-h-screen md:grid-cols-[1.1fr_1fr]">
-      <section className="relative hidden flex-col justify-between overflow-hidden bg-ink p-12 text-paper md:flex">
-        <div className="text-[11px] font-medium uppercase tracking-label text-paper/60">calcside · console</div>
+      {/* the brand panel stays dark in both themes (never inverts to a white block) */}
+      <section className="relative hidden flex-col justify-between overflow-hidden border-r border-line bg-[#0b1220] p-12 text-white md:flex">
+        <div className="text-[11px] font-medium uppercase tracking-label text-white/60">calcside · console</div>
         <div>
           <h1 className="text-5xl font-semibold leading-[1.05] tracking-tight">
             Sandbox the effects.
           </h1>
-          <div className="mt-8 h-0.5 w-full bg-paper/25" />
-          <p className="mt-5 text-[15px] text-paper/70">A capability-gated runtime for agent-written code.</p>
+          <div className="mt-8 h-0.5 w-full bg-white/25" />
+          <p className="mt-5 text-[15px] text-white/70">A capability-gated runtime for agent-written code.</p>
         </div>
       </section>
 
@@ -84,7 +85,7 @@ export default function Login() {
                 {cfg?.google && (
                   <a
                     href="/auth/google/login"
-                    className="flex h-11 items-center justify-between border border-accent bg-accent px-4 text-sm font-medium text-white transition-colors hover:border-ink hover:bg-ink hover:text-paper"
+                    className="flex h-11 items-center justify-between border border-accent bg-accent px-4 text-sm font-medium text-[color:var(--on-accent)] transition-colors hover:border-ink hover:bg-ink hover:text-paper"
                   >
                     Sign in with Google
                     <span aria-hidden>→</span>

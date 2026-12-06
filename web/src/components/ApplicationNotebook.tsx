@@ -8,7 +8,7 @@ import type { Application, NotebookSectionMeta } from '../api'
 import { cmTheme } from './codemirror'
 import { NotebookGraph } from './NotebookGraph'
 import { NotebookAddSection, NotebookCollapse, NotebookGraphPane, NotebookInsert, NotebookViewToggle, nextNotebookSectionName, type NotebookCatalogKind, type NotebookCatalogTargets } from './NotebookChrome'
-import { Play, SlidersHorizontal } from 'lucide-react'
+import { Play, Puzzle, Scale, SlidersHorizontal } from 'lucide-react'
 import { Button, Confirm, Icon, Menu, MenuItem, MenuSeparator, inputCls } from './ui'
 import './notebook.css'
 import './applicationNotebook.css'
@@ -174,18 +174,26 @@ function AppSectionCard({ sec, index, count, ids, movable, canDelete, canAdd, ex
   const [renText, setRenText] = useState('')
   const [renErr, setRenErr] = useState('')
   const startRename = () => { setRenText(sec.id); setRenErr(''); setRenaming(true) }
-  const submitRename = () => {
+  // Keyboard exits (Enter/Escape) hand focus back to the section's name
+  // button — the card re-keys on a committed rename, so look it up by id
+  // once the next frame has rendered (C1).
+  const refocusName = (id: string) => requestAnimationFrame(() => {
+    document.getElementById(`section-${id}`)?.querySelector<HTMLElement>('.appnb-name-btn')?.focus()
+  })
+  const cancelRename = (fromKey: boolean) => {
+    setRenaming(false)
+    setRenErr('')
+    if (fromKey) refocusName(sec.id)
+  }
+  const submitRename = (fromKey: boolean) => {
     const id = renText.trim()
-    if (!id || id === sec.id) {
-      setRenaming(false)
-      setRenErr('')
-      return
-    }
+    if (!id || id === sec.id) { cancelRename(fromKey); return }
     const err = !SECTION_ID.test(id) ? 'Use lowercase letters, digits and _; start with a letter (max 48 chars).'
       : ids.has(id) ? `Section "${id}" already exists.`
       : handlers.onRename(sec.id, id)
     if (err) { setRenErr(err); return }
     setRenaming(false)
+    if (fromKey) refocusName(id)
   }
   const lineCount = useMemo(() => (sec.code ? sec.code.split('\n').length : 1), [sec.code])
   const cls = 'nb-card' + (dropEdge ? ` appnb-drop-${dropEdge}` : '')
@@ -212,19 +220,21 @@ function AppSectionCard({ sec, index, count, ids, movable, canDelete, canAdd, ex
         <header className="nb-card-head">
           <span className="nb-ordinal">{index + 1}.</span>
           {renaming ? (
-            <form className="appnb-rename-form" onSubmit={(e) => { e.preventDefault(); submitRename() }}>
+            <form className="appnb-rename-form" onSubmit={(e) => { e.preventDefault(); submitRename(true) }}>
               <input className={inputCls} value={renText} maxLength={48} autoFocus
                 aria-label={`Rename section ${sec.id}`}
                 onChange={(e) => { setRenText(e.target.value); setRenErr('') }}
-                onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setRenaming(false) } }}
-                onBlur={() => { if (!renErr) submitRename() }} />
+                onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelRename(true) } }}
+                onBlur={() => { if (renErr) cancelRename(false); else submitRename(false) }} />
               {renErr && <p className="appnb-err" role="alert">{renErr}</p>}
             </form>
           ) : !readOnly ? (
-            <button type="button" className="nb-name appnb-name-btn" title="Click to rename"
-              onClick={startRename}>
-              {sec.id}
-            </button>
+            <h3 className="appnb-name-heading">
+              <button type="button" className="nb-name appnb-name-btn" title="Click to rename"
+                onClick={startRename}>
+                {sec.id}
+              </button>
+            </h3>
           ) : (
             <h3 className="nb-name">{sec.id}</h3>
           )}
@@ -290,7 +300,7 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
     setSettingsOpen(false)
     settingsButton.current?.focus({ preventScroll: true })
   }, [setSettingsOpen])
-  // A gutter ▶ runs that entry: the Test panel opens (Code view, no
+  // A gutter ▶ runs that entry: the Debug run panel opens (Code view, no
   // Settings) and the run fires with the panel's current input.
   const runEntry = useCallback((name: string) => {
     if (!canRun || readOnly) return
@@ -663,7 +673,7 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
             <Button variant="ghost" size="xs" aria-expanded={testVisible} aria-pressed={testVisible}
               onClick={() => { setSettingsOpen(false); if (view === 'graph') goView('code'); setTestOpen((t) => !t) }}>
               <Play className="mr-1 h-3 w-3" strokeWidth={2} aria-hidden="true" />
-              Test
+              Debug run
             </Button>
             <Button variant="ghost" size="xs" aria-pressed={settingsOpen} ref={settingsButton}
               onClick={() => { if (!settingsOpen) captureScroll(); setSettingsOpen(!settingsOpen) }}>
@@ -688,12 +698,8 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
         <Button variant="ghost" size="xs" className="nb-icon-btn"
           aria-label="Extensions" title="Extensions" aria-pressed={rail === 'extensions'}
           onClick={() => setRail((r) => (r === 'extensions' ? null : 'extensions'))}>
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
-            <rect x="4" y="4" width="7" height="7" rx="1" />
-            <rect x="13" y="4" width="7" height="7" rx="1" />
-            <rect x="4" y="13" width="7" height="7" rx="1" />
-            <rect x="13" y="13" width="7" height="7" rx="1" />
-          </svg>
+          {/* distinct from the global rail's Modules grid (Blocks) */}
+          <Puzzle strokeWidth={1.6} aria-hidden="true" />
         </Button>
         <Button variant="ghost" size="xs" className="nb-icon-btn"
           aria-label="Modules" title="Modules" aria-pressed={rail === 'modules'}
@@ -706,10 +712,8 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
         <Button variant="ghost" size="xs" className="nb-icon-btn"
           aria-label="Policies" title="Policies" aria-pressed={rail === 'policies'}
           onClick={() => setRail((r) => (r === 'policies' ? null : 'policies'))}>
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
-            <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z" />
-            <path d="M9 12l2 2 4-4" strokeLinecap="round" />
-          </svg>
+          {/* distinct from the global rail's Audit shield (ShieldCheck) */}
+          <Scale strokeWidth={1.6} aria-hidden="true" />
         </Button>
       </aside>
 
@@ -808,9 +812,9 @@ export function ApplicationNotebook({ sections, saved, extensions, readOnly, can
       </NotebookGraphPane>
 
       <div className="appnb-utility" hidden={!testVisible}>
-        <section className="appnb-utility-panel" aria-label="Test notebook" hidden={!testVisible}>
+        <section className="appnb-utility-panel" aria-label="Debug run" hidden={!testVisible}>
           <div className="appnb-utility-head wb-pane-head">
-            <h2 className="nb-outline-title" tabIndex={-1} ref={testHead}>Test</h2>
+            <h2 className="nb-outline-title" tabIndex={-1} ref={testHead}>Debug run</h2>
             {testControls}
           </div>
           {test}

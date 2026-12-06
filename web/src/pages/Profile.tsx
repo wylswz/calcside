@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { api, User } from '../api'
-import { Button, Field, Notice, PageHeader, SectionTitle, SwapLabel, inputCls } from '../components/ui'
+import { Button, Field, ListPage, Notice, SectionTitle, SwapLabel, inputCls } from '../components/ui'
 
 export default function Profile({ user }: { user: User }) {
   const [currentPassword, setCurrentPassword] = useState('')
@@ -20,8 +20,8 @@ export default function Profile({ user }: { user: User }) {
   const error = validationError || changePassword.error?.message
 
   return (
-    <div className="max-w-xl">
-      <PageHeader title="Profile" />
+    <ListPage title="Profile">
+      <div className="max-w-xl p-4">
       <SectionTitle>Account</SectionTitle>
       <dl className="mb-10 grid grid-cols-[auto_1fr] gap-x-8 gap-y-3 text-sm">
         <dt className="text-sec">Name</dt><dd className="text-ink">{user.name || '—'}</dd>
@@ -64,6 +64,7 @@ export default function Profile({ user }: { user: User }) {
       ) : (
         <Notice>This account does not use a local password.</Notice>
       )}
-    </div>
+      </div>
+    </ListPage>
   )
 }

@@ -916,8 +916,13 @@ export const SpecForm = forwardRef<SpecFormHandle, Props>(function SpecForm({
           </div>
           <Tabs.Content value="general" forceMount hidden={advanced || notebookPage !== 'general'} className="appnb-settings-content">
             <fieldset disabled={notebookSettings.readOnly} className="app-fieldset">
-              <NotebookSettingGroup title="Application identity" description="Name shown in the console.">
+              <NotebookSettingGroup title="Application identity" description="Name and description shown in the console.">
                 {notebookSettings.general}
+                {/* spec.labels.description — the line the Applications list shows */}
+                <Field label="Description">
+                  <textarea id="app-description" className={inputCls} rows={2} value={draft.description}
+                    placeholder="What this application does" onChange={(e) => set({ description: e.target.value })} />
+                </Field>
               </NotebookSettingGroup>
               <NotebookSettingGroup title="Environment" description="Variables, secrets and labels available to calls.">
                 {inputsEditor}

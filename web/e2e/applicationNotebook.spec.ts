@@ -120,12 +120,12 @@ test('notebook: create -> sections -> test main -> graph -> publish -> invoke', 
 
 	// The toolbar Test button opens the Test panel —
 	// the output placeholder stays until Run is clicked.
-	await page.getByRole('button', { name: 'Test', exact: true }).click()
-	const testPanel = page.getByRole('region', { name: 'Test notebook' })
+	await page.getByRole('button', { name: 'Debug run', exact: true }).click()
+	const testPanel = page.getByRole('region', { name: 'Debug run' })
 	await expect(testPanel).toBeVisible()
 	await expect(testPanel.locator('.app-out-pre')).toContainText('Run to see output')
 	await page.getByTestId('app-run').click()
-	await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('Notebook world', { timeout: 30_000 })
+	await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('Notebook world', { timeout: 30_000 })
 
 	// Saved graph carries the format -> main greet edge and entry labels.
 	const app = (await (await client.get(`/api/v1/applications/${id}`)).json()).application
@@ -242,9 +242,9 @@ test('notebook: docked extension catalog installs and configures into the draft'
 	// Draft main calls the pinned extension; Test runs it pre-publish.
 	await page.locator('[aria-label="Application section main"] .cm-content')
 		.fill('def main(input):\n    return ext.probe.echo(input["name"])')
-	await page.getByRole('button', { name: 'Test', exact: true }).click()
+	await page.getByRole('button', { name: 'Debug run', exact: true }).click()
 	await page.getByTestId('app-run').click()
-	await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('"release":"v1"', { timeout: 30_000 })
+	await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('"release":"v1"', { timeout: 30_000 })
 	const app = (await (await client.get(`/api/v1/applications/${id}`)).json()).application
 	expect(app.published_version ?? 0).toBe(0)
 
@@ -488,11 +488,11 @@ test('notebook graph: Code / Graph interaction parity on desktop and narrow scre
 
 	// --- narrow: Test hides in Graph, the explorer is an overlay ---
 	await page.setViewportSize({ width: 390, height: 844 })
-	await page.getByRole('button', { name: 'Test', exact: true }).click()
-	await expect(page.getByRole('region', { name: 'Test notebook' })).toBeVisible()
+	await page.getByRole('button', { name: 'Debug run', exact: true }).click()
+	await expect(page.getByRole('region', { name: 'Debug run' })).toBeVisible()
 	await page.locator('.nb-view-toggle').getByRole('button', { name: 'Graph' }).click()
 	await expect(page.locator('.nb-graph')).toBeVisible()
-	await expect(page.getByRole('region', { name: 'Test notebook' })).toBeHidden()
+	await expect(page.getByRole('region', { name: 'Debug run' })).toBeHidden()
 	const gb = (await page.locator('.nb-graph-panel').boundingBox())!
 	for (const box of [await canvas.boundingBox()!, await page.locator('.nb-graph-aside').boundingBox()!]) {
 		expect(box.x).toBeGreaterThanOrEqual(gb.x - 1)
@@ -576,8 +576,8 @@ test('notebook: gutter run on a non-main entry is a debug run', async ({ page })
 
 	// The gutter marks both entries; clicking "Run double" fires a
 	// debug run with the Test panel's current input.
-	await page.getByRole('button', { name: 'Test', exact: true }).click()
-	const testPanel = page.getByRole('region', { name: 'Test notebook' })
+	await page.getByRole('button', { name: 'Debug run', exact: true }).click()
+	const testPanel = page.getByRole('region', { name: 'Debug run' })
 	await expect(testPanel).toBeVisible()
 	await page.locator('#app-input').fill('21')
 	await page.locator('button[aria-label="Run double"]').click()
