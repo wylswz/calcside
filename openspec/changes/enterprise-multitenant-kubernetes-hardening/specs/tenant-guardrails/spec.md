@@ -6,6 +6,32 @@ Defines enterprise multi-tenant isolation and fairness controls: global quotas, 
 
 ## ADDED Requirements
 
+### Requirement: Tenant-owned persistence access is workspace-scoped
+
+Store and service interfaces that access tenant-owned data SHALL require the owning workspace scope. Queries SHALL combine workspace and resource identity rather than fetching tenant data by resource ID alone. Client workspace values SHALL be untrusted hints until authentication establishes the active workspace.
+
+#### Scenario: Cross-workspace lookup is invisible
+
+- **GIVEN** an instance owned by workspace A
+- **WHEN** a scoped store read uses workspace B with the same instance ID
+- **THEN** the result is not found and no instance data is returned
+
+#### Scenario: Client workspace input is not authoritative
+
+- **GIVEN** an authenticated caller who is not a member of workspace B
+- **WHEN** the caller supplies workspace B as a query, header or path parameter
+- **THEN** authentication or authorization rejects the workspace selection before any service or store operation uses it
+
+### Requirement: Legacy tenant resolution is narrow
+
+Legacy unqualified resource lookup MAY use a narrow tenant locator. The locator SHALL return at most the owning workspace and resource kind, and MUST NOT return resource payloads, ciphertexts, files, secrets or object bytes.
+
+#### Scenario: Legacy locator does not expose payloads
+
+- **GIVEN** a legacy route that only carries an opaque resource ID
+- **WHEN** tenant resolution runs before authorization
+- **THEN** the locator returns at most the owning workspace and resource kind, and all subsequent data access is workspace-scoped
+
 ### Requirement: User quotas apply across all workspaces
 
 Resource quotas for instances, applications and other execution capacity SHALL apply to the owning user globally across every workspace they can create or use. The number of workspaces a user may create SHALL also be bounded.

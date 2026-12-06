@@ -24,7 +24,7 @@ Runtime objects such as artifact previews, export intermediates and future runti
 
 ### Requirement: Runtime objects are bounded, scoped and expiring
 
-Object keys SHALL carry a non-guessable namespace that prevents cross-workspace enumeration. Writes and reads SHALL enforce product byte, count and expiry limits, and expired objects SHALL be deleted or become unavailable without manual cleanup.
+Object access SHALL require an explicit server-authorized workspace scope. Providers SHALL generate object keys inside a tenant namespace rather than accepting caller-controlled raw keys. Writes and reads SHALL enforce product byte, count and expiry limits, and expired objects SHALL be deleted or become unavailable without manual cleanup.
 
 #### Scenario: An expired preview is unavailable
 
@@ -37,6 +37,22 @@ Object keys SHALL carry a non-guessable namespace that prevents cross-workspace 
 - **GIVEN** two workspaces writing runtime objects
 - **WHEN** their object keys are compared
 - **THEN** neither key reveals a sequential or workspace-guessable object name
+
+### Requirement: Cloud-resource interfaces reject wrong-tenant references
+
+Object storage, tenant secret resolution and tenant-owned encryption operations SHALL require an explicit workspace scope and SHALL validate that tenant-bound references or ciphertext identity match that scope before accessing the backend. A mismatched scope MUST NOT read, write, delete or decrypt another workspace's data.
+
+#### Scenario: Wrong workspace cannot read an object reference
+
+- **GIVEN** an object reference created in workspace A
+- **WHEN** the object store is called with workspace B scope and that reference
+- **THEN** the provider rejects the access before reading the object and returns a non-enumerating product error
+
+#### Scenario: Wrong workspace cannot open tenant ciphertext
+
+- **GIVEN** tenant ciphertext bound to workspace A and a stable secret identity
+- **WHEN** decryption is attempted with workspace B scope or a different secret identity
+- **THEN** decryption fails and no plaintext is returned
 
 ### Requirement: Cloud object storage uses managed identity
 

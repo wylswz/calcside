@@ -58,22 +58,36 @@ Keep the existing HMAC-signed worker protocol, but add a nonce/timestamp replay 
 Add a small internal package, tentatively `server/internal/cloud`, with three interfaces:
 
 ```go
+// TenantScope is constructed only by server-side authentication/access code
+// after the active or owning workspace has been established. Clients never
+// provide an authoritative scope object. Implementations reject the zero value.
+type TenantScope struct { workspaceID string }
+
 type ObjectStore interface {
-    Put(ctx context.Context, key string, body []byte, opts PutOptions) error
-    Get(ctx context.Context, key string) ([]byte, ObjectMeta, error)
-    Delete(ctx context.Context, key string) error
+    Put(ctx context.Context, scope TenantScope, kind ObjectKind, body []byte, opts PutOptions) (ObjectRef, error)
+    Get(ctx context.Context, scope TenantScope, ref ObjectRef) ([]byte, ObjectMeta, error)
+    Delete(ctx context.Context, scope TenantScope, ref ObjectRef) error
 }
 
 type KeyProvider interface {
-    Seal(ctx context.Context, plaintext, aad []byte) ([]byte, error)
-    Open(ctx context.Context, ciphertext, aad []byte) ([]byte, error)
+    Seal(ctx context.Context, scope TenantScope, plaintext, aad []byte) ([]byte, error)
+    Open(ctx context.Context, scope TenantScope, ciphertext, aad []byte) ([]byte, error)
     ActiveKeyID(ctx context.Context) (string, error)
 }
 
 type SecretSource interface {
-    Resolve(ctx context.Context, ref string) ([]byte, error)
+    ResolveTenant(ctx context.Context, scope TenantScope, ref TenantSecretRef) ([]byte, error)
+    ResolveOperator(ctx context.Context, ref OperatorSecretRef) ([]byte, error)
 }
 ```
+
+Tenant scoping is part of the interface contract, not a convention:
+
+- `ObjectStore` callers never choose a complete raw object key. They pass a tenant scope and object kind; the provider generates a server-side random object ID inside a tenant namespace and returns an opaque `ObjectRef` bound to that namespace.
+- Physical object names include a tenant namespace derived from the workspace ID plus a random object ID, for example `tenant/<workspace-hash>/<kind>/<random>`. Providers reject a reference whose namespace does not match the supplied scope before touching the backend.
+- Tenant-owned encryption uses `TenantScope`; payload AAD additionally binds resource kind and stable resource ID. Opening ciphertext with the wrong tenant scope or wrong resource identity fails even when the same key version is active.
+- `SecretSource.ResolveTenant` is only for tenant-owned logical secret references. Control-plane secrets use the separate `ResolveOperator` method so there is no ambient or implicit scope confusion. Tenants and Starlark still cannot name operator secret paths.
+- Provider conformance tests must include wrong-workspace references for every implementation, not only happy-path local storage.
 
 Important boundaries:
 
@@ -83,6 +97,40 @@ Important boundaries:
 - Static cloud access keys are rejected in provider configuration. AWS/Azure implementations can later use pod identity/IRSA or Azure Workload Identity without changing callers.
 
 `ObjectStore` stores only runtime objects. Artifact preview HTML is the first consumer. Keys include random object ids, workspace/instance hashes and expiry metadata; they are not sequential or user-controlled. The local object store applies the same TTL and size semantics so tests and local Kubernetes match cloud behavior.
+
+#### Tenant-owned persistence uses the same rule
+
+The store layer is part of the tenant boundary as well. Interfaces that read, mutate or delete tenant-owned rows must take the owning workspace scope and include `(workspace_id, resource_id)` in the underlying query. Bare-ID methods such as “get secret/application/module/run by id and then inspect its workspace” are removed for tenant-owned data. This is defense in depth below the access checker: even if a service forgets an authorization check or passes an ID from the wrong tenant, the storage interface cannot return another tenant's row.
+
+Legacy public routes such as `/api/v1/instances/{id}` initially need a way to locate the owning tenant. That is handled by a dedicated narrow tenant locator, not general resource access:
+
+- the locator accepts an opaque resource ID and returns only the owning workspace ID plus resource kind;
+- it never returns secrets, specifications, files, object bytes, ciphertexts or user data;
+- it is callable only by the access checker/tenant-resolution layer;
+- after locating the tenant, the access decision is made and all real row access uses scoped store methods;
+- share rows and other authorization metadata needed for cross-workspace sharing carry or are indexed by owning workspace so they can also be queried in scoped form;
+- new or revised API contracts prefer explicit workspace-qualified parameters where product compatibility allows, but client-supplied workspace values are never trusted until authorization succeeds.
+
+A wrong-tenant scoped lookup is indistinguishable from a missing resource at the service boundary (`not_found` or the existing hidden authorization error). Cross-tenant existence must not leak through differing backend errors.
+
+#### Authentication establishes the active workspace
+
+The authentication/principal layer is the only layer that resolves the caller's active workspace. On every request it:
+
+1. authenticates the session or API key;
+2. reads any client-supplied workspace hint as untrusted input;
+3. defaults to the key's fixed workspace or the session user's personal workspace when no hint is present;
+4. validates membership, key workspace binding, user/workspace suspension and operator restrictions; and
+5. constructs the immutable active `TenantScope` carried by the service actor.
+
+Services, stores and cloud providers must not reinterpret workspace query parameters, headers or path fragments. They consume the authenticated actor/scope passed down from the auth and access layers.
+
+There are two related but distinct scopes:
+
+- **Active tenant scope** — the workspace in which the authenticated identity is currently acting. It is produced by authentication and is authoritative for workspace list/create operations.
+- **Resource tenant scope** — the workspace that owns a specific resource. It is produced by the access layer after tenant resolution and authorization, and is the scope passed to tenant-owned persistence, object storage, key management and tenant secret access.
+
+For normal workspace operations the two scopes are the same. Legacy id-addressed shared resources can have a different owning workspace; in that case the access layer must first prove the share/membership authorization, then use the owning workspace as the resource tenant scope. The caller's active workspace is never silently switched, and a client cannot forge either scope.
 
 ### 4. Move preview snapshots out of API memory
 
@@ -287,6 +335,8 @@ State extensions:
 
 - User and workspace suspension bits plus explicit operator transition history.
 - Global per-user usage for instances/applications and per-workspace entity usage.
+- Resource ownership mapping from every tenant-owned object/row to exactly one workspace.
+- Authenticated active-workspace assignment for sessions and keys, separate from resource ownership.
 - In-flight admission attempts that either reserve capacity transactionally or abort without effect.
 - Invitation states `pending`, `accepted`, `expired` and `revoked`, with externally neutral request outcomes.
 
@@ -295,6 +345,8 @@ Actions added or changed:
 - `admitCreate(user, workspace, resource)` performs one transaction that checks suspension, quota and capacity then inserts usage/resource.
 - `suspendUser` / `restoreUser` and `suspendWorkspace` / `restoreWorkspace` are explicit operator transitions.
 - `invite`, `acceptInvite`, `expireInvite` and `revokeInvite` model membership consent.
+- `scopedRead` / `scopedWrite` access resources only through an explicit workspace scope.
+- `activateWorkspace` is an authentication-layer transition that validates membership/key binding before changing active scope.
 - Concurrent duplicate admissions for the same remaining quota slot are explicit interleavings.
 
 Required invariants:
@@ -304,6 +356,8 @@ Required invariants:
 - Pending, expired or revoked invitations do not create membership or resource access.
 - Acceptance of one invitation cannot consume or reveal another user's invitation.
 - Failed/admitted-but-aborted operations release reservations exactly once.
+- A successful scoped read or write implies `resource.workspace == scope.workspace`; wrong-tenant access never returns or mutates tenant data.
+- Workspace-addressed operations use the authenticated active scope, and no action can fabricate a scope for a workspace the identity cannot activate or otherwise access through an explicit share.
 
 Harness design: prefer Quint → Go MBT over service/store transaction primitives. Expose a test primitive equivalent to `TryAdmitCreate` that commits or aborts atomically. Use deterministic user/workspace/resource ID mapping and a fake clock for invitation expiry. True database race coverage remains a PostgreSQL concurrent integration test; its linearized committed outcomes can also be replayed through the same Quint model.
 
