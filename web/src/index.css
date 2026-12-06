@@ -144,13 +144,16 @@
   /* ListPage: 40px toolbar over full-bleed content; the scroller is the
      shell's .console-main, so the body just flows. */
   .list-page { display: flex; flex-direction: column; min-height: 100%; }
+  /* 40px tall on one line; on narrow screens filters wrap onto further
+     rows instead of overflowing (the row height never changes on hover or
+     state, only with the viewport — S1/S3). */
   .list-toolbar {
-    display: flex; align-items: center; gap: 12px; height: 40px; flex: none;
-    padding: 0 16px; border-bottom: 1px solid rgb(var(--line));
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 40px; flex: none;
+    padding: 6px 16px; border-bottom: 1px solid rgb(var(--line));
   }
   .list-title { font-size: 14px; font-weight: 600; color: rgb(var(--ink)); white-space: nowrap; }
   .list-count { font-size: 12px; color: rgb(var(--sec)); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .list-toolbar .list-filters { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .list-toolbar .list-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
   .list-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
   .list-body { flex: 1; min-height: 0; }
   /* group sub-headers inside a list (Instances' Live/Ended/Shared) */
@@ -317,7 +320,17 @@
 .ability-choice > svg { flex-shrink: 0; color: rgb(var(--sec)); }
 .ability-choice strong { display: block; font-size: 13px; }
 .ability-choice small { display: block; font-size: 12px; color: rgb(var(--sec)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ability-add { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; width: 72px; flex-shrink: 0; font-size: 12px; font-weight: 500; color: rgb(var(--accent)); white-space: nowrap; }
+/* The Add affordance is the same pill every catalog card uses (the
+   extension split pill, the module/policy Add button): bordered, paper
+   fill, fixed width so adding never moves the card (S1). */
+.ability-add {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  width: 128px; flex-shrink: 0; min-height: 32px; padding: 0 10px;
+  border: 1px solid var(--edge); border-radius: var(--radius-control);
+  background-color: rgb(var(--paper)); box-shadow: var(--shadow-control);
+  font-size: 12px; font-weight: 500; color: rgb(var(--ink)); white-space: nowrap;
+}
+.ability-choice[data-selected='true'] .ability-add { color: rgb(var(--accent)); }
 .ability-choice[data-selected='true'] { border-color: rgb(var(--accent) / 0.35); }
 
 .ext-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }

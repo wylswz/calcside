@@ -148,7 +148,7 @@ export function DigestChip({ digest, length = 14, prefix }: { digest: string; le
 export function RowActionsMenu({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <Menu trigger={
-      <Button variant="ghost" size="xs" className="w-6 px-0" aria-label={label}>
+      <Button variant="ghost" size="xs" data-icon="" aria-label={label}>
         <MoreHorizontal className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
       </Button>
     }>
@@ -278,7 +278,7 @@ export function Checkbox({
       disabled={disabled}
       aria-label={ariaLabel}
       onCheckedChange={(v) => onCheckedChange(v === true)}
-      className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border border-line-strong bg-paper text-white transition-colors hover:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-accent data-[state=checked]:bg-accent ${className}`}
+      className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border border-line-strong bg-paper text-[color:var(--on-accent)] transition-colors hover:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-accent data-[state=checked]:bg-accent ${className}`}
     >
       <RadixCheckbox.Indicator className="inline-flex items-center justify-center">
         <Check className="h-2.5 w-2.5" strokeWidth={2.75} aria-hidden="true" />

@@ -15,9 +15,12 @@ const rank: Record<Finding['severity'], number> = { blocker: 0, warning: 1, info
 // FindingList: structured readiness & diagnostic list (blockers first,
 // warnings second, info last) with optional jump actions. Shared by
 // DAG diagnostics, spec validation, and EP-0026 release readiness.
-export function FindingList({ findings, onJump }: {
+// canJump lets the caller decide which findings have a destination
+// (default: findings tied to a section).
+export function FindingList({ findings, onJump, canJump = (f) => !!f.section }: {
   findings: Finding[]
   onJump?: (finding: Finding) => void
+  canJump?: (finding: Finding) => boolean
 }) {
   if (findings.length === 0) return null
   const ordered = [...findings].sort((a, b) => rank[a.severity] - rank[b.severity])
@@ -52,7 +55,7 @@ export function FindingList({ findings, onJump }: {
               <p className="mt-0.5 text-body">{f.message}</p>
               {f.fix && <p className="mt-0.5 text-mute">{f.fix}</p>}
             </div>
-            {onJump && f.section && (
+            {onJump && canJump(f) && (
               <Button variant="ghost" size="xs" onClick={() => onJump(f)}>
                 Open
               </Button>

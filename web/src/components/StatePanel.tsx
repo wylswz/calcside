@@ -89,10 +89,10 @@ export function StatePanel({ data, error, running, capNames = [], heading = true
                       </td>
                       <td className="align-top">
                         <div className="flex items-start gap-1">
-                          <pre className="m-0 max-h-24 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-4 text-sec">{val}</pre>
+                          <pre className="m-0 max-h-24 min-w-0 flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-4 text-sec">{val}</pre>
                           <div className="flex shrink-0 items-center gap-0.5">
                             <Tooltip content="Copy value">
-                              <Button variant="ghost" size="xs" className="w-5 px-0" aria-label={`Copy ${name}`} onClick={() => void copyValue(name, val)}>
+                              <Button variant="ghost" size="xs" data-icon="" aria-label={`Copy ${name}`} onClick={() => void copyValue(name, val)}>
                                 {copiedName === name
                                   ? <Check className="h-3 w-3 text-live" strokeWidth={1.75} aria-hidden="true" />
                                   : <Copy className="h-3 w-3 text-mute" strokeWidth={1.5} aria-hidden="true" />}
@@ -100,7 +100,7 @@ export function StatePanel({ data, error, running, capNames = [], heading = true
                             </Tooltip>
                             {isLong && (
                               <Tooltip content="Expand value">
-                                <Button variant="ghost" size="xs" className="w-5 px-0" aria-label={`Expand ${name}`} onClick={() => setExpanded({ name, value: val })}>
+                                <Button variant="ghost" size="xs" data-icon="" aria-label={`Expand ${name}`} onClick={() => setExpanded({ name, value: val })}>
                                   <Maximize2 className="h-3 w-3 text-mute" strokeWidth={1.5} aria-hidden="true" />
                                 </Button>
                               </Tooltip>

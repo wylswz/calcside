@@ -29,7 +29,6 @@ export default function RunDetail() {
 	const me = qc.getQueryData<{ user: { id: string } }>(['me'])
 	const ws = currentWorkspace() ?? ''
 	const [confirm, setConfirm] = useState<'' | 'cancel' | 'retry'>('')
-	const [err, setErr] = useState('')
 
 	const q = useQuery({
 		queryKey: ['run', runId],
@@ -119,7 +118,6 @@ export default function RunDetail() {
 				<div><dt>Duration</dt><dd>{runDuration(run)}</dd></div>
 				<div><dt>Steps</dt><dd>{steps.length || run.steps}</dd></div>
 			</dl>
-			{err !== '' && <div className="detail-error"><Notice tone="warning">{err}</Notice></div>}
 
 			<WorkView scroll>
 			{run.status === 'failed' && run.error_code && (
@@ -193,10 +191,9 @@ export default function RunDetail() {
 			{confirm === 'cancel' && (
 				<Confirm tone="danger" title={`Cancel run ${run.id}?`} confirm="Cancel run" pending="Cancelling…"
 					action={async () => {
-						try { await cancelRun(run.id); setErr('') }
-						catch (e) { setErr(e instanceof Error ? e.message : 'cancel failed') }
-						setConfirm('')
-						await qc.invalidateQueries({ queryKey: ['run', runId] })
+						// a failure throws so Confirm keeps the dialog and shows it inline
+						try { await cancelRun(run.id) }
+						finally { await qc.invalidateQueries({ queryKey: ['run', runId] }) }
 					}}
 					onClose={() => setConfirm('')}>
 					<p className="text-sm text-body">Pending interrupts are cancelled and their callback keys revoked.</p>
@@ -205,10 +202,9 @@ export default function RunDetail() {
 			{confirm === 'retry' && (
 				<Confirm title={`Retry the failed step of ${run.id}?`} confirm="Retry" pending="Retrying…"
 					action={async () => {
-						try { await retryRun(run.id); setErr('') }
-						catch (e) { setErr(e instanceof Error ? e.message : 'retry failed') }
-						setConfirm('')
-						await qc.invalidateQueries({ queryKey: ['run', runId] })
+						// a failure throws so Confirm keeps the dialog and shows it inline
+						try { await retryRun(run.id) }
+						finally { await qc.invalidateQueries({ queryKey: ['run', runId] }) }
 					}}
 					onClose={() => setConfirm('')}>
 					<p className="text-sm text-body">The handler may repeat side effects; it runs again with the same interrupt id.</p>

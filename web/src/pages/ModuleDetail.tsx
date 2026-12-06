@@ -385,6 +385,9 @@ function DebugWorkspace({ id, draftVersion, workspaceId, debug, modDirty, modCon
   const recovering = useRef(false)
   const configErrorRef = useRef(configurationError)
   configErrorRef.current = configurationError
+  // The queue outlives renders; read the latest flush through a ref.
+  const flushModuleRef = useRef(flushModule)
+  flushModuleRef.current = flushModule
   const conflict = dbgState?.conflict ?? false
 
   // Initialize once per identity — empty script is a valid config.
@@ -403,7 +406,7 @@ function DebugWorkspace({ id, draftVersion, workspaceId, debug, modDirty, modCon
         save: async (v, ver) => {
           if (configErrorRef.current) throw new Error(configErrorRef.current)
           // Deps must exist server-side before the debug PUT.
-          await flushModule()
+          await flushModuleRef.current()
           // Persist the SNAPSHOT specText — never the live editor state.
           const body = `{"version":${ver},"script":${JSON.stringify(v.script ?? '')},"spec":${v.specText}}`
           const r = await api.putRawJson<{ debug: DebugView }>(wsPath(`/api/v1/modules/${id}/debug`), body)

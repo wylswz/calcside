@@ -2,8 +2,10 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import CodeMirror from '@uiw/react-codemirror'
 import { api, Policy, wsPath } from '../api'
-import { Button, EmptyRow, Field, Confirm, Modal, PageHeader, SwapLabel, inputCls, Tag } from '../components/ui'
-import { Select } from '../ui/core'
+import { ShieldCheck } from 'lucide-react'
+import { Button, Field, Confirm, Modal, ModalCancel, PageHeader, SwapLabel, inputCls, Tag } from '../components/ui'
+import { EmptyState, Select } from '../ui/core'
+import { useRole } from '../workspace'
 import { fmtTime } from '../format'
 import { cmTheme } from '../components/codemirror'
 import { useRegoEditor } from '../components/editor'
@@ -83,7 +85,7 @@ function PolicyEditor({ policy, onClose }: { policy: Policy | null; onClose: () 
           {feedback}
         </p>
         <div className="ml-auto flex gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <ModalCancel />
           <Button variant="primary" disabled={!nameRe.test(name) || save.isPending} onClick={() => save.mutate()}>
             <SwapLabel show={save.isPending ? 'Saving…' : 'Save'} options={['Save', 'Saving…']} />
           </Button>
@@ -157,6 +159,8 @@ function PolicyEditor({ policy, onClose }: { policy: Policy | null; onClose: () 
 
 export default function Policies({ bare }: { bare?: boolean }) {
   const qc = useQueryClient()
+  const role = useRole()
+  const canEdit = role === 'owner' || role === 'editor'
   const [editing, setEditing] = useState<Policy | null>(null)
   const [showNew, setShowNew] = useState(false)
   const [deleting, setDeleting] = useState<Policy | null>(null)
@@ -169,12 +173,18 @@ export default function Policies({ bare }: { bare?: boolean }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['policies'] }),
   })
 
+  // Viewers read the catalog but never see actions they cannot take.
+  const newButton = canEdit ? <Button variant="primary" onClick={() => setShowNew(true)}>New policy</Button> : undefined
+
   return (
     <div>
-      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">Policies</span><span className="ws-pane-actions"><Button variant="primary" onClick={() => setShowNew(true)}>New policy</Button></span></div>}
-{!bare && <PageHeader title="Policies"
-        actions={<Button variant="primary" onClick={() => setShowNew(true)}>New policy</Button>} />}
-      <div className="tbl-wrap">
+      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">Policies</span><span className="ws-pane-actions">{newButton}</span></div>}
+      {!bare && <PageHeader title="Policies" actions={newButton} />}
+      {data && data.policies.length === 0 && (
+        <EmptyState icon={<ShieldCheck className="h-5 w-5" strokeWidth={1.5} />} title="No policies"
+          description="Rego policies deny capability calls; instances and applications select them by name." action={newButton} />
+      )}
+      {(data?.policies.length ?? 0) > 0 && <div className="tbl-wrap">
         <table className="tbl">
           <thead>
             <tr><th>Name</th><th>Type</th><th>Updated</th><th /></tr>
@@ -190,17 +200,16 @@ export default function Policies({ bare }: { bare?: boolean }) {
                 <td><Tag>{p.kind === 'builtin' ? 'Built-in' : 'Rego'}</Tag></td>
                 <td className="whitespace-nowrap text-xs text-sec">{p.updated_at ? fmtTime(p.updated_at) : '—'}</td>
                 <td className="space-x-2 whitespace-nowrap text-right">
-                  {p.kind === 'builtin' ? <span className="text-xs text-mute">Read-only</span> : <>
+                  {p.kind === 'builtin' || !canEdit ? <span className="text-xs text-mute">Read-only</span> : <>
                     <Button size="sm" onClick={() => setEditing(p)}>Edit</Button>
                     <Button size="sm" variant="danger" onClick={() => setDeleting(p)}>Delete</Button>
                   </>}
                 </td>
               </tr>
             ))}
-            {data && data.policies.length === 0 && <EmptyRow cols={4}>no policies</EmptyRow>}
           </tbody>
         </table>
-      </div>
+      </div>}
       {(editing || showNew) && <PolicyEditor policy={editing} onClose={() => { setEditing(null); setShowNew(false) }} />}
       {deleting && (
         <Confirm tone="danger" title={`Delete policy ${deleting.name}?`} confirm="Delete" pending="Deleting…"

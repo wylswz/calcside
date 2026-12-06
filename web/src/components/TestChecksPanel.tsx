@@ -62,11 +62,11 @@ export function TestChecksPanel({
       {/* GitHub PR Checks header */}
       <div className="flex flex-wrap items-center gap-2.5 border-b border-line bg-surface px-3 py-2.5">
         {headerIcon}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-[1_1_12rem]">
           <div className="font-semibold text-ink">{headline}</div>
           <div className="font-mono text-[11px] text-sec tabular-nums">{subline}</div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
           {onOpenTests && (
             <button type="button" className="text-btn" onClick={() => onOpenTests()}>
               Manage tests
@@ -86,7 +86,9 @@ export function TestChecksPanel({
             const isOpen = expanded[r.case_id] ?? (r.status === 'failed')
             return (
               <li key={r.case_id} className="bg-paper">
-                <div className="flex items-center gap-2 px-3 py-2">
+                {/* Narrow: the meta group wraps to a second line instead of
+                    squeezing the case name to zero width. */}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
                   <button
                     type="button"
                     onClick={() => toggle(r.case_id)}
@@ -105,23 +107,25 @@ export function TestChecksPanel({
                   <button
                     type="button"
                     onClick={() => toggle(r.case_id)}
-                    className="min-w-0 flex-1 truncate text-left font-medium text-ink hover:underline"
+                    className="min-w-[8rem] flex-1 truncate text-left font-medium text-ink hover:underline"
                   >
                     {r.case_name}
                   </button>
-                  {r.error_code && (
-                    <span className="shrink-0 rounded-[2px] border border-danger/30 bg-danger/5 px-1.5 py-px font-mono text-[10px] text-danger">
-                      {r.error_code}
+                  <span className="ml-auto flex shrink-0 items-center gap-2">
+                    {r.error_code && (
+                      <span className="rounded-[2px] border border-danger/30 bg-danger/5 px-1.5 py-px font-mono text-[10px] text-danger">
+                        {r.error_code}
+                      </span>
+                    )}
+                    <span className="font-mono text-[11px] text-mute tabular-nums">
+                      {r.duration_ms}ms · {r.steps} steps
                     </span>
-                  )}
-                  <span className="shrink-0 font-mono text-[11px] text-mute tabular-nums">
-                    {r.duration_ms}ms · {r.steps} steps
+                    {onOpenTests && r.status === 'failed' && (
+                      <button type="button" className="link" onClick={() => onOpenTests(r.case_id)}>
+                        Edit
+                      </button>
+                    )}
                   </span>
-                  {onOpenTests && r.status === 'failed' && (
-                    <button type="button" className="link shrink-0" onClick={() => onOpenTests(r.case_id)}>
-                      Edit
-                    </button>
-                  )}
                 </div>
 
                 {isOpen && (

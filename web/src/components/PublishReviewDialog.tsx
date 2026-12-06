@@ -146,6 +146,10 @@ export function PublishReviewDialog({
     fix: f.fix,
   }))
 
+  const canJump = (f: Finding) =>
+    (!!f.section && !!onJumpSection) ||
+    ((f.category === 'schema' || f.category === 'boundary') && !!onOpenSettings)
+
   const handleJump = (f: Finding) => {
     if (f.section && onJumpSection) {
       onClose()
@@ -236,7 +240,7 @@ export function PublishReviewDialog({
           {resource === 'applications' && findings.length > 0 && (
             <section aria-label="Readiness">
               <div className="mb-1.5 font-medium text-ink">Readiness</div>
-              <FindingList findings={findings} onJump={(onJumpSection || onOpenSettings) ? handleJump : undefined} />
+              <FindingList findings={findings} onJump={(onJumpSection || onOpenSettings) ? handleJump : undefined} canJump={canJump} />
             </section>
           )}
 
@@ -252,7 +256,7 @@ export function PublishReviewDialog({
             />
           )}
           {resource === 'applications' && testCaseCount === 0 && onOpenTests && (
-            <div className="flex items-center justify-between rounded-[3px] border border-line bg-surface/50 px-3 py-2 text-sec">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-line bg-surface/50 px-3 py-2 text-sec">
               <span>No test cases configured for this application.</span>
               <button type="button" className="link" onClick={() => { onClose(); onOpenTests() }}>
                 Add test cases

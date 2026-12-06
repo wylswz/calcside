@@ -16,6 +16,13 @@
   --radius-surface: 4px;
   --radius-control: 3px;
   --radius-inset: 3px;
+  /* floating menus: items sit concentric inside the menu, so the item
+     radius is derived as --radius-menu − --menu-gap (never hardcoded) */
+  --radius-menu: 6px;
+  --menu-gap: 4px;
+  /* text/glyphs drawn on an accent fill: white on the light-theme blue,
+     near-black on the lighter dark-theme blue (contrast >= 4.5:1) */
+  --on-accent: #ffffff;
   --edge: rgba(15, 23, 42, 0.1);
   --edge-strong: rgba(15, 23, 42, 0.16);
   --fill-muted: rgb(240 244 248);
@@ -48,6 +55,7 @@
     --glass: rgba(12 19 31, 0.92);
     --glass-strong: rgba(20 31 49, 0.96);
     --shadow-float: 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 36px -18px rgba(0, 0, 0, 0.8);
+    --on-accent: #08111f;
   }
 }
 
@@ -60,6 +68,7 @@
   --glass: rgba(12 19 31, 0.92);
   --glass-strong: rgba(20 31 49, 0.96);
   --shadow-float: 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 36px -18px rgba(0, 0, 0, 0.8);
+  --on-accent: #08111f;
 }
 
 body {
@@ -152,15 +161,11 @@ body {
 [data-ui='button'][data-variant='primary'] {
   background-color: rgb(var(--accent));
   border-color: transparent;
-  color: #ffffff;
+  color: var(--on-accent);
   box-shadow: none;
 }
 [data-ui='button'][data-variant='primary']:hover:not(:disabled) { background-color: rgb(var(--accent) / 0.88); }
 [data-ui='button'][data-variant='primary']:active:not(:disabled) { background-color: rgb(var(--accent) / 0.75); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) [data-ui='button'][data-variant='primary'] { color: #08111f; }
-}
-:root[data-theme='dark'] [data-ui='button'][data-variant='primary'] { color: #08111f; }
 /* danger: the same flat control, only the colour marks it destructive (S1) */
 [data-ui='button'][data-variant='danger'] {
   color: rgb(var(--danger));
@@ -207,10 +212,17 @@ button[data-ui='button'][data-size='sm'] {
   font-size: 12px;
   border-radius: var(--radius-inset);
 }
+/* icon: a square, padding-free control (`data-icon` on Button); the width
+   tracks the size scale so the glyph never gets squeezed by text padding */
+button[data-ui='button'][data-icon] { width: 28px; padding: 0; flex-shrink: 0; }
+button[data-ui='button'][data-icon][data-size='sm'] { width: 24px; padding: 0; }
+button[data-ui='button'][data-icon][data-size='xs'] { width: 22px; padding: 0; }
+button[data-ui='button'][data-icon] svg { flex-shrink: 0; }
 @media (max-width: 900px) {
   [data-ui='button'] { min-height: 44px; }
   button[data-ui='button'][data-size='xs'],
   button[data-ui='button'][data-size='sm'] { height: auto; min-height: 44px; min-width: 44px; }
+  button[data-ui='button'][data-icon] { min-width: 44px; }
 }
 
 .segmented [role='tab']:not([aria-selected='true']):hover,
@@ -281,10 +293,11 @@ button[data-ui='button'][data-size='sm'] {
 [data-ui='dialog-close']:hover { background: var(--fill-muted); color: rgb(var(--ink)); }
 
 /* ---- menu ---- */
-[data-ui='menu'] { z-index: 60; min-width: 200px; padding: 6px; border-radius: 6px; }
+/* concentric corners: item radius = menu radius − menu padding (gap) */
+[data-ui='menu'] { z-index: 60; min-width: 200px; padding: var(--menu-gap); border-radius: var(--radius-menu); }
 [data-ui='menu-item'] {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 8px 10px; border-radius: 3px;
+  padding: 8px 10px; border-radius: calc(var(--radius-menu) - var(--menu-gap));
   font-size: 13px; color: rgb(var(--ink)); cursor: pointer; outline: none; user-select: none;
   transition: background-color 150ms var(--ease-damped), color 150ms var(--ease-damped);
 }
@@ -292,7 +305,7 @@ button[data-ui='button'][data-size='sm'] {
 [data-ui='menu-item'][data-disabled] { opacity: 0.5; cursor: default; }
 [data-ui='menu-item'][data-tone='danger'] { color: rgb(var(--danger)); }
 [data-ui='menu-item'][data-tone='danger'][data-highlighted] { background: rgb(var(--danger) / 0.08); }
-[data-ui='menu-separator'] { height: 1px; margin: 6px -6px; background: var(--edge); }
+[data-ui='menu-separator'] { height: 1px; margin: var(--menu-gap) calc(-1 * var(--menu-gap)); background: var(--edge); }
 
 /* ---- tooltip & popover ---- */
 [data-ui='tooltip'] {
@@ -323,7 +336,7 @@ button[data-ui='button'][data-size='sm'] {
   [data-ui='dialog-overlay'][data-state='open'] { animation: material-fade 180ms var(--ease-damped); }
   [data-ui='dialog-surface'][data-state='open'] { animation: material-rise 280ms var(--ease-damped); }
   [data-ui='menu'][data-state='open'],
-  [data-ui='popover'][data-state='open'] { animation: material-drop 220ms var(--ease-damped); transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-popover-content-transform-origin)); }
+  [data-ui='popover'][data-state='open'] { animation: material-drop 220ms var(--ease-damped); transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-popover-content-transform-origin, var(--radix-select-content-transform-origin))); }
   [data-ui='tooltip'][data-state='delayed-open'] { animation: material-fade 140ms var(--ease-damped); }
   .selected-row:not(.is-empty):not(.is-removed) { animation: material-settle 280ms var(--ease-damped); }
 }

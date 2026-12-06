@@ -66,7 +66,7 @@ export default function Modules() {
   return (
     <ListPage title="Modules" count={held.rows.length}
       actions={<>
-        {held.arrived > 0 && <RevealNew count={held.arrived} moved={held.moved} onClick={held.reveal} />}
+        <RevealNew count={held.arrived} moved={held.moved} onClick={held.reveal} />
         {canEdit && <Button variant="primary" onClick={() => setCreating(true)}>New module</Button>}
       </>}>
       {q.isLoading && <Loading />}

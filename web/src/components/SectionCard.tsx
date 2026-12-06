@@ -120,6 +120,7 @@ export function SectionCard({ id, inst, meta, order, incarnation, canRun, busy, 
   const [value, setValue] = useState<SectionValue | null>(null)
   const valueRef = useRef<SectionValue | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmDrop, setConfirmDrop] = useState<'reload' | 'backup' | null>(null)
   const [confirmOnce, setConfirmOnce] = useState(false)
   const [codeOpen, setCodeOpen] = useState(true)
   const [structErr, setStructErr] = useState('')
@@ -307,6 +308,7 @@ export function SectionCard({ id, inst, meta, order, incarnation, canRun, busy, 
   // as it is picked, before the poll returns the saved meta; the header
   // `once` tag stays on saved meta only.
   const draftRerun = value?.rerun ?? meta.rerun
+  const lineCount = value?.code ? value.code.split('\n').length : 1
   // Output provenance comes from the section DETAIL (fresher than the
   // outline row): a previous incarnation marks it previous-runtime,
   // and a stale state means the code changed since that run.
@@ -382,6 +384,9 @@ export function SectionCard({ id, inst, meta, order, incarnation, canRun, busy, 
         <header className="nb-card-head">
           <span className="nb-ordinal">{meta.position + 1}.</span>
           <h3 className="nb-name">{name}</h3>
+          {!codeOpen && (
+            <span className="whitespace-nowrap font-mono text-[11px] text-mute">{lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>
+          )}
           <SectionStateBadge state={meta.state} title={stateDetails} />
           {meta.rerun === 'once' && (
             <span className="nb-once">once</span>
@@ -449,7 +454,7 @@ export function SectionCard({ id, inst, meta, order, incarnation, canRun, busy, 
               <div className="nb-conflict" role="alert">
                 <p className="nb-conflict-text">This section changed elsewhere — your draft is kept.</p>
                 <div className="nb-conflict-actions">
-                  <Button size="xs" onClick={() => void resolveConflict('reload').catch((e) => setStructErr(e.message))}>Reload server copy</Button>
+                  <Button size="xs" onClick={() => setConfirmDrop('reload')}>Reload server copy…</Button>
                   <Button size="xs" onClick={() => void resolveConflict('draft').catch((e) => setStructErr(e.message))}>Keep my draft</Button>
                 </div>
               </div>
@@ -458,7 +463,7 @@ export function SectionCard({ id, inst, meta, order, incarnation, canRun, busy, 
               <div className="nb-conflict" role="alert">
                 <p className="nb-conflict-text">Unsaved local edits from a previous visit are still here.</p>
                 <div className="nb-conflict-actions">
-                  <Button size="xs" onClick={discardPending}>Discard backup</Button>
+                  <Button size="xs" onClick={() => setConfirmDrop('backup')}>Discard backup…</Button>
                   <Button size="xs" onClick={restorePending}>Restore edits</Button>
                 </div>
               </div>
@@ -511,6 +516,30 @@ export function SectionCard({ id, inst, meta, order, incarnation, canRun, busy, 
           onClose={() => setConfirmOnce(false)}
         >
           <p className="text-sm text-body">It already succeeded once.</p>
+        </Confirm>
+      )}
+      {confirmDrop === 'reload' && (
+        <Confirm
+          title="Reload server copy?"
+          confirm="Reload"
+          pending="Reloading…"
+          tone="danger"
+          action={() => resolveConflict('reload')}
+          onClose={() => setConfirmDrop(null)}
+        >
+          <p className="text-sm text-body">Your unsaved draft of {name} is replaced by the version saved elsewhere.</p>
+        </Confirm>
+      )}
+      {confirmDrop === 'backup' && (
+        <Confirm
+          title="Discard backup?"
+          confirm="Discard"
+          pending="Discarding…"
+          tone="danger"
+          action={async () => { discardPending() }}
+          onClose={() => setConfirmDrop(null)}
+        >
+          <p className="text-sm text-body">The unsaved local edits of {name} from a previous visit are deleted.</p>
         </Confirm>
       )}
       {confirmDelete && (

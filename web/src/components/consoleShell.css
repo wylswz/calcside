@@ -15,8 +15,16 @@
 .shell-activity {
   display: none;
   flex: none; width: 48px; flex-direction: column; align-items: center;
-  padding: 4px 0; gap: 2px;
+  padding: 0 0 4px; gap: 2px;
   background: rgb(var(--surface)); border-right: 1px solid rgb(var(--line));
+}
+/* the header row continues across the rail as an empty cap, so the first
+   nav icon sits below the header hairline and never reads as the brand
+   mark next to the wordmark */
+.shell-activity::before {
+  content: ''; flex: none; align-self: stretch;
+  height: 37px; margin-bottom: 4px;
+  border-bottom: 1px solid rgb(var(--line));
 }
 .shell-activity-link {
   position: relative; display: inline-flex; align-items: center; justify-content: center;
@@ -34,7 +42,7 @@
   position: absolute; top: 2px; right: 2px;
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 1.5em; height: 14px; padding: 0 3px; box-sizing: border-box;
-  border-radius: 7px; background: rgb(var(--accent)); color: #fff;
+  border-radius: 7px; background: rgb(var(--accent)); color: var(--on-accent);
   font-size: 10px; font-weight: 600; line-height: 1;
 }
 @media (min-width: 901px) { .shell-activity { display: flex; } }
@@ -59,7 +67,7 @@
   margin-left: auto;
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 1.5em; height: 16px; padding: 0 4px; box-sizing: border-box;
-  border-radius: 8px; background: rgb(var(--accent)); color: #fff;
+  border-radius: 8px; background: rgb(var(--accent)); color: var(--on-accent);
   font-size: 10px; font-weight: 600; line-height: 1;
 }
 .shell-footer { padding: 12px 16px; border-top: 1px solid rgb(var(--line)); }
@@ -93,3 +101,11 @@
 .shell-canvas .ws-switcher { max-width: min(280px, 100%); }
 .ws-switcher { display: inline-flex; align-items: center; min-width: 0; }
 .ws-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.shell-skip {
+  position: fixed; top: 4px; left: 4px; z-index: 100;
+  padding: 6px 12px; border-radius: var(--radius-control);
+  background: rgb(var(--paper)); color: rgb(var(--ink)); font-size: 13px;
+  border: 1px solid rgb(var(--accent));
+  opacity: 0; pointer-events: none;
+}
+.shell-skip:focus-visible { opacity: 1; pointer-events: auto; outline: none; }

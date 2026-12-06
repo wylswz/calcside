@@ -44,9 +44,9 @@ async function startApplication(page: Page, name?: string) {
 // The notebook workbench runs the draft through its Test panel: the
 // the toolbar Test button opens the panel, then Run executes.
 async function openTest(page: Page) {
-  const panel = page.getByRole('region', { name: 'Test notebook' })
+  const panel = page.getByRole('region', { name: 'Debug run' })
   if (!(await panel.isVisible())) {
-    await page.getByRole('button', { name: 'Test', exact: true }).click()
+    await page.getByRole('button', { name: 'Debug run', exact: true }).click()
   }
 }
 
@@ -68,7 +68,7 @@ test('a) create -> scaffold -> test -> publish -> ready -> live invoke', async (
   await expect(page.locator('[aria-label="Application section main"]')).toContainText('def main(input)')
 
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('Hello, world', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('Hello, world', { timeout: 30_000 })
 
   await publishViaDialog(page)
   await waitReady(id)
@@ -197,7 +197,7 @@ test('c2) input-only mid-save change aborts and keeps the input', async ({ page 
   await expect(page.locator('#app-input')).toHaveValue('{"changed":true}')
   // a follow-up Run works on the saved baseline
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('"c":1', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('"c":1', { timeout: 30_000 })
 })
 
 test('d) SPA navigation resets scope; B never receives A draft', async ({ page }) => {
@@ -278,13 +278,13 @@ test('g) mobile populated layout, no horizontal overflow', async ({ page }) => {
   // change does not remount, so the populated state is preserved
   await page.goto(`${viteURL}/applications/${id}`)
   await runMain(page)
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('Hello, world', { timeout: 30_000 })
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('Hello, world', { timeout: 30_000 })
   await page.setViewportSize({ width: 390, height: 844 })
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   expect(overflow).toBe(false)
   await page.screenshot({ path: '/tmp/calcside-ep14-logs/application-ui-mobile.png', fullPage: true })
   await page.setViewportSize({ width: 1440, height: 1000 })
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('Hello, world')
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('Hello, world')
   await page.screenshot({ path: '/tmp/calcside-ep14-logs/application-ui-desktop.png', fullPage: true })
 })
 

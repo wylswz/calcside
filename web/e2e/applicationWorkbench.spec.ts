@@ -25,10 +25,10 @@ test('notebook workbench retains section editor, test input and call input acros
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.insertText('\n# keep this edit')
 
-  await page.getByRole('button', { name: 'Test', exact: true }).click()
+  await page.getByRole('button', { name: 'Debug run', exact: true }).click()
   await page.locator('#app-input').fill('{"name":"keep draft input"}')
   await page.getByTestId('app-run').click()
-  await expect(page.locator('[aria-label="Test notebook"] .app-out-pre')).toContainText('keep draft input')
+  await expect(page.locator('[aria-label="Debug run"] .app-out-pre')).toContainText('keep draft input')
 
   await tabs.getByRole('tab', { name: 'Invoke', exact: true }).click()
   await expect(page).toHaveURL(/view=invoke/)

@@ -2,8 +2,9 @@ import { findExtension, groupExtensions } from '../builderCatalog.ts'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ExtensionInfo, LLMProvider, Secret, wsPath } from '../api'
-import { Button, Confirm, EmptyRow, Field, Modal, Notice, PageHeader, SwapLabel, Tag, inputCls } from '../components/ui'
-import { Select } from '../ui/core'
+import { Bot } from 'lucide-react'
+import { Button, Confirm, Field, Modal, ModalCancel, Notice, PageHeader, SwapLabel, Tag, inputCls } from '../components/ui'
+import { EmptyState, Select } from '../ui/core'
 import { fmtTime } from '../format'
 import { useRole } from '../workspace'
 
@@ -80,7 +81,7 @@ function ProviderForm({ provider, entries, secrets, onClose }: {
           {err ? `Save failed: ${err}` : !NAME_RE.test(name) ? 'Enter a name (letters, digits, _ . -).' : !entry ? 'Choose a provider extension.' : !modelList.length ? 'Add at least one model.' : !baseURL.trim() ? 'Enter a base URL.' : missingSecret ? 'Choose a workspace secret for the API key.' : ''}
         </p>
         <div className="ml-auto flex gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <ModalCancel />
           <Button variant="primary" disabled={!valid || save.isPending} onClick={() => save.mutate()}>
             <SwapLabel show={save.isPending ? 'Saving…' : 'Save'} options={['Save', 'Saving…']} />
           </Button>
@@ -191,11 +192,17 @@ export default function Providers({ bare }: { bare?: boolean }) {
   const providers = data?.providers ?? []
   const entries = (catalog.data?.extensions ?? []).filter((e) => e.interface === 'llm')
 
+  const newButton = canEdit ? <Button variant="primary" onClick={() => setShowNew(true)}>New provider</Button> : undefined
+
   return (
     <div>
-      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">LLM providers</span><span className="ws-pane-actions"><Button variant="primary" disabled={!canEdit} onClick={() => setShowNew(true)}>New provider</Button></span></div>}
-      {!bare && <PageHeader title="LLM providers" actions={canEdit && <Button variant="primary" onClick={() => setShowNew(true)}>New provider</Button>} />}
-      <div className="tbl-wrap">
+      {bare && <div className="ws-pane-bar"><span className="ws-pane-title">LLM providers</span><span className="ws-pane-actions">{newButton}</span></div>}
+      {!bare && <PageHeader title="LLM providers" actions={newButton} />}
+      {data && providers.length === 0 && (
+        <EmptyState icon={<Bot className="h-5 w-5" strokeWidth={1.5} />} title="No LLM providers"
+          description="Providers configure an llm extension once per workspace — models, base URL and an API key from the vault." action={newButton} />
+      )}
+      {providers.length > 0 && <div className="tbl-wrap">
         <table className="tbl">
           <thead>
             <tr><th>Name</th><th>Provider</th><th>Models</th><th>Config</th><th>API key</th><th>Updated</th><th /></tr>
@@ -215,10 +222,9 @@ export default function Providers({ bare }: { bare?: boolean }) {
                 </td>
               </tr>
             ))}
-            {data && providers.length === 0 && <EmptyRow cols={7}>no LLM providers</EmptyRow>}
           </tbody>
         </table>
-      </div>
+      </div>}
       {showNew && <ProviderForm provider={null} entries={entries} secrets={secrets.data?.secrets ?? []} onClose={() => setShowNew(false)} />}
       {editing && <ProviderForm provider={editing} entries={entries} secrets={secrets.data?.secrets ?? []} onClose={() => setEditing(null)} />}
       {deleting && (

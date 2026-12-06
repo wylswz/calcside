@@ -247,6 +247,7 @@ export function ReleaseHistory({
             </p>
             <input
               className={inputCls}
+              aria-label="Rollback reason"
               value={rbNote}
               maxLength={500}
               placeholder="Rollback reason (recorded in history)"

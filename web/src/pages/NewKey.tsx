@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, APIKey, CreateKeyRequest, currentWorkspace, workspaces } from '../api'
-import { Button, Field, Loading, Notice, PageHeader, SwapLabel, inputCls } from '../components/ui'
+import { Button, Field, ListPage, Loading, Notice, SwapLabel, inputCls } from '../components/ui'
 import { Checkbox, RadioGroup, RadioItem } from '../ui/core'
 import { SpecForm, type SpecFormHandle } from '../components/SpecForm'
 import { CopyBlock, MCPGuide } from '../components/MCP'
@@ -162,9 +162,9 @@ export default function NewKey() {
 
   if (created) {
     return (
-      <div className="page mx-auto max-w-4xl">
-        <PageHeader title="API key created">The secret is shown once. Copy it now.</PageHeader>
-        <div className="space-y-4">
+      <ListPage title="API key created">
+        <div className="max-w-4xl space-y-4 p-4">
+          <p className="text-sm text-sec">The secret is shown once. Copy it now.</p>
           <Notice tone="warning">
             <span className="font-medium text-ink">Copy this secret now — it will never be shown again.</span>
           </Notice>
@@ -176,15 +176,14 @@ export default function NewKey() {
             <Button variant="primary" onClick={() => nav('/workspace/keys')}>Done</Button>
           </div>
         </div>
-      </div>
+      </ListPage>
     )
   }
 
   return (
-    <div className="page mx-auto max-w-6xl">
-      <PageHeader title="New workspace key" actions={<Button onClick={() => nav('/workspace/keys')}>Cancel</Button>}>
-        Workspace keys carry an ACL and can create/access instances and applications. Resource keys are created from an instance or application page.
-      </PageHeader>
+    <ListPage title="New workspace key" actions={<Button onClick={() => nav('/workspace/keys')}>Cancel</Button>}>
+      <div className="max-w-6xl p-4">
+      <p className="mb-5 max-w-3xl text-sm text-sec">Workspace keys carry an ACL and can create/access instances and applications. Resource keys are created from an instance or application page.</p>
 
       <div className="space-y-5">
         <section className="settings-card p-4">
@@ -288,6 +287,7 @@ export default function NewKey() {
           </div>
         )}
       </div>
-    </div>
+      </div>
+    </ListPage>
   )
 }

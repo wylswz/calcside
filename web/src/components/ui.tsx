@@ -262,14 +262,35 @@ function returnFocus(): () => void {
   }
 }
 
+// ModalClose carries the dialog's guarded close: it asks before discarding
+// edits exactly like Escape, an outside click and the header × do (C2).
+const ModalClose = React.createContext<(() => void) | null>(null)
+
+// ModalCancel is the footer Cancel button. It goes through the guarded
+// close, so a footer Cancel can never drop edits silently (C2/F2).
+export function ModalCancel({ children = 'Cancel', disabled }: { children?: React.ReactNode; disabled?: boolean }) {
+  const close = React.useContext(ModalClose)
+  return <Button onClick={() => close?.()} disabled={disabled}>{children}</Button>
+}
+
+// Choices made through custom controls never fire `input` in the dialog's
+// DOM: Radix Select items live in a portal, Radix checkboxes/radios/switches
+// are buttons. React events still bubble through portals, so a choice is
+// recognised by its role on pointer/keyboard activation.
+const choiceRoles = '[role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="menuitemradio"], [role="menuitemcheckbox"]'
+const isChoice = (t: EventTarget | null) => t instanceof Element && !!t.closest(choiceRoles)
+const firstField = 'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [role="combobox"]:not([disabled])'
+
 // Modal is a Radix dialog: focus is trapped and returned (C1), the title
 // labels it, and it is anchored at the top so content changes grow it
-// downwards without moving what is above (S3). Escape and an outside click
-// close it, except once the user has typed or chosen anything in it: then
-// they ask first, in place over the dialog (C2). dirty overrides the
-// detection: true for content that cannot be had again (a one-time
-// secret, with a discardPrompt saying what would be lost), false where
-// nothing is lost.
+// downwards without moving what is above (S3). Escape, an outside click,
+// the header × and a footer ModalCancel close it, except once the user has
+// typed or chosen anything in it (Select choices included): then they ask
+// first, in place over the dialog, with the rest of the dialog inert (C2).
+// dirty overrides the detection: true for content that cannot be had again
+// (a one-time secret, with a discardPrompt saying what would be lost),
+// false where nothing is lost. Opening focuses the first field, or the
+// dialog itself, never the ×.
 export function Modal({ title, onClose, children, footer, wide, dirty: dirtyProp, placement = 'center', bodyClassName = '', discardPrompt = 'Discard unsaved changes?', discardConfirm = 'Discard' }: {
   title: string
   onClose: () => void
@@ -305,23 +326,36 @@ export function Modal({ title, onClose, children, footer, wide, dirty: dirtyProp
     setDiscarding(false)
     window.setTimeout(() => resume.current?.focus(), 0)
   }
+  const requestClose = () => { if (dirty) ask(); else onClose() }
+  const surface = React.useRef<HTMLDivElement>(null)
+  const body = React.useRef<HTMLDivElement>(null)
+  const inert = discarding ? { inert: '' } : {}
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay data-ui="dialog-overlay" data-placement={placement} />
-        <Dialog.Content data-ui="dialog-surface" aria-describedby={undefined} data-placement={placement} className={wide ? 'max-w-5xl' : 'max-w-xl'}
+        <Dialog.Content ref={surface} data-ui="dialog-surface" aria-describedby={undefined} data-placement={placement} className={`outline-none ${wide ? 'max-w-5xl' : 'max-w-xl'}`}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault()
+            const field = body.current?.querySelector<HTMLElement>(firstField)
+            ;(field ?? surface.current)?.focus()
+          }}
           onEscapeKeyDown={(e) => { if (!dirty) return; e.preventDefault(); if (asking.current) keep(); else ask() }}
           onInteractOutside={(e) => { if (!dirty) return; e.preventDefault(); ask() }}
           onCloseAutoFocus={(e) => { e.preventDefault(); restore() }}>
-          <div className="flex items-center justify-between border-b border-line px-6 py-4">
+          <div className="flex items-center justify-between border-b border-line px-6 py-4" {...inert}>
             <Dialog.Title className="text-lg font-semibold tracking-tight text-ink">{title}</Dialog.Title>
-            <button data-ui="dialog-close" aria-label="Close" onClick={() => { if (dirty) ask(); else onClose() }}>&times;</button>
+            <button data-ui="dialog-close" aria-label="Close" onClick={requestClose}>&times;</button>
           </div>
-          <div className="flex min-h-0 flex-col" onInputCapture={() => setEdited(true)}
-            onFocusCapture={(e) => { if (e.target instanceof HTMLElement) lastFocused.current = e.target }}
-            {...(discarding ? { inert: '' } : {})}>
-            <div className={`overflow-y-auto px-6 py-5${bodyClassName ? ` ${bodyClassName}` : ''}`}>{children}</div>
-            {footer && <div className="flex items-center gap-2 border-t border-line px-6 py-4">{footer}</div>}
+          <div ref={body} className="flex min-h-0 flex-col" onInputCapture={() => setEdited(true)}
+            onPointerUpCapture={(e) => { if (isChoice(e.target)) setEdited(true) }}
+            onKeyDownCapture={(e) => { if ((e.key === 'Enter' || e.key === ' ') && isChoice(e.target)) setEdited(true) }}
+            onFocusCapture={(e) => { if (e.target instanceof HTMLElement && body.current?.contains(e.target)) lastFocused.current = e.target }}
+            {...inert}>
+            <ModalClose.Provider value={requestClose}>
+              <div className={`overflow-y-auto px-6 py-5${bodyClassName ? ` ${bodyClassName}` : ''}`}>{children}</div>
+              {footer && <div className="flex items-center gap-2 border-t border-line px-6 py-4">{footer}</div>}
+            </ModalClose.Provider>
           </div>
           {discarding && (
             <div data-ui="dialog-discard" role="alertdialog" aria-label={discardPrompt}>
