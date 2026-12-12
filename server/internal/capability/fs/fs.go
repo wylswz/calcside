@@ -88,27 +88,38 @@ var (
 	ErrRootDelete   = errors.New("fs: cannot delete root")
 )
 
-func (v *VFS) mkdirAllLocked(p string) error {
-	if p == Root {
-		return nil
+func (v *VFS) entriesLocked() int {
+	if len(v.nodes) <= 1 {
+		return 0
 	}
-	// Ensure each ancestor exists as a dir, creating as needed.
+	return len(v.nodes) - 1 // exclude Root (/work)
+}
+
+func (v *VFS) planMkdirLocked(p string) ([]string, error) {
+	if p == Root {
+		return nil, nil
+	}
+	// Ensure each ancestor exists as a dir, collecting missing dirs without mutating.
 	var missing []string
 	cur := p
 	for cur != Root {
 		if n, ok := v.nodes[cur]; ok {
 			if !n.isDir {
-				return fmt.Errorf("%w: %s", ErrNotDir, cur)
+				return nil, fmt.Errorf("%w: %s", ErrNotDir, cur)
 			}
 			break
 		}
 		missing = append(missing, cur)
 		cur = path.Dir(cur)
 	}
+	return missing, nil
+}
+
+func (v *VFS) createDirsLocked(missing []string) {
+	now := v.now()
 	for i := len(missing) - 1; i >= 0; i-- {
-		v.nodes[missing[i]] = &node{isDir: true, mtime: v.now()}
+		v.nodes[missing[i]] = &node{isDir: true, mtime: now}
 	}
-	return nil
 }
 
 // Write stores content at path, creating parent dirs. Returns bytes written.
@@ -134,12 +145,18 @@ func (v *VFS) Write(p, content string, appendMode bool) (int, error) {
 	if v.bytes-removed+add > v.cfg.QuotaBytes {
 		return 0, ErrQuota
 	}
-	if !exists && v.files+1 > v.cfg.MaxFiles {
-		return 0, ErrMaxFiles
-	}
-	if err := v.mkdirAllLocked(path.Dir(full)); err != nil {
+	missing, err := v.planMkdirLocked(path.Dir(full))
+	if err != nil {
 		return 0, err
 	}
+	newEntries := len(missing)
+	if !exists {
+		newEntries++
+	}
+	if v.entriesLocked()+newEntries > v.cfg.MaxFiles {
+		return 0, ErrMaxFiles
+	}
+	v.createDirsLocked(missing)
 	if exists && appendMode {
 		n.content = append(n.content, content...)
 		n.mtime = v.now()
@@ -189,12 +206,18 @@ func (v *VFS) WriteBytes(p string, content []byte, overwrite bool) (Entry, bool,
 	if v.bytes-removed+int64(len(content)) > v.cfg.QuotaBytes {
 		return Entry{}, false, ErrQuota
 	}
-	if !exists && v.files+1 > v.cfg.MaxFiles {
-		return Entry{}, false, ErrMaxFiles
-	}
-	if err := v.mkdirAllLocked(path.Dir(full)); err != nil {
+	missing, err := v.planMkdirLocked(path.Dir(full))
+	if err != nil {
 		return Entry{}, false, err
 	}
+	newEntries := len(missing)
+	if !exists {
+		newEntries++
+	}
+	if v.entriesLocked()+newEntries > v.cfg.MaxFiles {
+		return Entry{}, false, ErrMaxFiles
+	}
+	v.createDirsLocked(missing)
 	stored := make([]byte, len(content))
 	copy(stored, content)
 	v.nodes[full] = &node{content: stored, mtime: v.now()}
@@ -344,7 +367,15 @@ func (v *VFS) Mkdir(p string) error {
 	if _, ok := v.nodes[full]; ok {
 		return fmt.Errorf("%w: %s", ErrExist, p)
 	}
-	return v.mkdirAllLocked(full)
+	missing, err := v.planMkdirLocked(full)
+	if err != nil {
+		return err
+	}
+	if v.entriesLocked()+len(missing) > v.cfg.MaxFiles {
+		return ErrMaxFiles
+	}
+	v.createDirsLocked(missing)
+	return nil
 }
 
 func (v *VFS) Delete(p string, recursive bool) (int, error) {
@@ -456,14 +487,23 @@ func (factory) Validate(raw json.RawMessage, limits capability.ServerLimits) (an
 			return nil, fmt.Errorf("fs config: %w", err)
 		}
 	}
-	if cfg.QuotaBytes <= 0 {
+	if cfg.QuotaBytes < 0 {
+		return nil, fmt.Errorf("fs config: quota_bytes must be non-negative")
+	}
+	if cfg.QuotaBytes == 0 {
 		cfg.QuotaBytes = defaultQuota
 	}
 	if limits.MaxFSQuotaBytes > 0 && cfg.QuotaBytes > limits.MaxFSQuotaBytes {
 		return nil, fmt.Errorf("fs config: quota_bytes %d exceeds server max %d", cfg.QuotaBytes, limits.MaxFSQuotaBytes)
 	}
-	if cfg.MaxFiles <= 0 {
+	if cfg.MaxFiles < 0 {
+		return nil, fmt.Errorf("fs config: max_files must be non-negative")
+	}
+	if cfg.MaxFiles == 0 {
 		cfg.MaxFiles = defaultMaxFiles
+	}
+	if limits.MaxFSFiles > 0 && cfg.MaxFiles > limits.MaxFSFiles {
+		return nil, fmt.Errorf("fs config: max_files %d exceeds server max %d", cfg.MaxFiles, limits.MaxFSFiles)
 	}
 	return cfg, nil
 }

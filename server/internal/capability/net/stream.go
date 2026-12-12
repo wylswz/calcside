@@ -37,6 +37,15 @@ func (c *client) openRequest(ctx context.Context, method, rawURL, body string, h
 	if _, _, err := c.authorize(method, expURL); err != nil {
 		return nil, err
 	}
+	for k := range expHeaders {
+		if forbiddenHeaders[strings.ToLower(k)] {
+			return nil, &capability.DeniedError{Hook: "net", Phase: types.PhaseBefore,
+				Reason: fmt.Sprintf("net: header %q is not allowed", k)}
+		}
+	}
+	if err := c.reserveBudget(int64(len(expBody))); err != nil {
+		return nil, err
+	}
 	if len(injected) > 0 {
 		ctx = context.WithValue(ctx, injectedKey, injected)
 	}
@@ -178,6 +187,7 @@ func (c *client) newBodyStream(scope *stream.Scope, ctx context.Context, cancel 
 		capBytes = defaultMaxResponse
 	}
 	r := &bodyReader{
+		client: c,
 		red:    c.secrets.NewStreamRedactor(capBytes),
 		rawCap: capBytes,
 		buf:    make([]byte, streamReadChunk),
@@ -215,6 +225,7 @@ func (c *client) newBodyStream(scope *stream.Scope, ctx context.Context, cancel 
 func (r *bodyReader) SetBody(resp *http.Response) { r.resp = resp }
 
 type bodyReader struct {
+	client *client
 	resp   *http.Response
 	red    *secrets.StreamRedactor
 	rawCap int64
@@ -238,6 +249,11 @@ func (r *bodyReader) next(ctx context.Context) (starlark.Value, bool, error) {
 			r.raw += int64(n)
 			if r.raw > r.rawCap {
 				return nil, false, fmt.Errorf("net: response body exceeds %d bytes", r.rawCap)
+			}
+			if r.client != nil {
+				if berr := r.client.chargeResponseBytes(int64(n)); berr != nil {
+					return nil, false, berr
+				}
 			}
 		}
 		if err != nil && err != io.EOF {
@@ -272,6 +288,32 @@ func sanitizeErr(c *client, err error) error {
 	return fmt.Errorf("%s", c.redact(err.Error()))
 }
 
+// netModule wraps the Starlark net binding while also exposing ScopeSecrets
+// so extension boundaries (such as individual LLM providers) can obtain a
+// net binding restricted to only their own referenced secrets.
+type netModule struct {
+	*starlarkstruct.Struct
+	c    *client
+	gate *capability.Gate
+}
+
+var _ capability.SecretScoper = (*netModule)(nil)
+
+func (m *netModule) ScopeSecrets(names []string) starlark.Value {
+	scoped := &client{
+		cfg:        m.c.cfg,
+		rules:      m.c.rules,
+		allowHTTP:  m.c.allowHTTP,
+		allowCIDRs: m.c.allowCIDRs,
+		secrets:    m.c.secrets.Subset(names),
+		gate:       m.c.gate,
+		budget:     m.c.execBudget(),
+		resolve:    m.c.resolve,
+	}
+	scoped.hc = scoped.newHTTPClient()
+	return scoped.module(m.gate)
+}
+
 // module assembles the net binding: the buffered ops via
 // capability.Bind plus the thread-aware stream builtin.
 func (c *client) module(gate *capability.Gate) starlark.Value {
@@ -282,5 +324,9 @@ func (c *client) module(gate *capability.Gate) starlark.Value {
 		members[name] = v
 	}
 	members["stream"] = c.streamMethod(gate)
-	return starlarkstruct.FromStringDict(starlarkstruct.Default, members)
+	return &netModule{
+		Struct: starlarkstruct.FromStringDict(starlarkstruct.Default, members),
+		c:      c,
+		gate:   gate,
+	}
 }

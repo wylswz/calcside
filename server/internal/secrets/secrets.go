@@ -80,7 +80,31 @@ func (s *Set) Names() []string {
 }
 
 // Lookup returns the secret for name or nil.
-func (s *Set) Lookup(name string) *Secret { return s.m[name] }
+func (s *Set) Lookup(name string) *Secret {
+	if s == nil {
+		return nil
+	}
+	return s.m[name]
+}
+
+// Subset returns a new Set containing only the named secrets from s (if
+// present). Unlisted secrets are completely absent from the returned set so
+// they cannot enter a narrowed execution boundary (such as a single LLM
+// provider call).
+func (s *Set) Subset(names []string) *Set {
+	out := NewSet()
+	if s == nil || len(names) == 0 {
+		return out
+	}
+	for _, n := range names {
+		if sec, ok := s.m[n]; ok && sec != nil {
+			rules := make([]hostmatch.Rule, len(sec.rules))
+			copy(rules, sec.rules)
+			out.Add(n, sec.value, rules)
+		}
+	}
+	return out
+}
 
 // WithRedactions returns a new Set sharing the receiver's entries plus
 // the extra values redacted by Redact/RedactBounded under a fixed
@@ -105,11 +129,12 @@ func (s *Set) WithRedactions(values ...[]byte) *Set {
 // Value is the plaintext (never exposed to Starlark).
 func (sec *Secret) Value() []byte { return sec.value }
 
-// Allows reports whether host at effPort matches this secret's rules.
-// An empty rule set is unrestricted.
+// Allows reports whether host at effPort matches this secret's explicit
+// domain rules. A secret without explicit allowed_domains is never
+// injectable into outbound requests.
 func (sec *Secret) Allows(host, effPort string) bool {
 	if len(sec.rules) == 0 {
-		return true
+		return false
 	}
 	for _, r := range sec.rules {
 		if r.Matches(host, effPort) {

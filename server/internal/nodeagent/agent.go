@@ -51,7 +51,7 @@ const (
 	maxReportSend   = 128
 	maxReportEvents = 512
 	maxSyncBody     = 4 << 20
-	maxInventory    = 128
+	maxInventory    = 4096
 	cleanupTimeout  = 5 * time.Second
 )
 
@@ -83,7 +83,7 @@ func New(o Options) (*Agent, error) {
 	if o.NodeID == "" || len(o.NodeID) > 128 || o.BootID == "" || len(o.BootID) > 128 {
 		return nil, errors.New("nodeagent: invalid node identity")
 	}
-	if o.Capacity < 1 || o.Capacity > 128 {
+	if o.Capacity < 1 || o.Capacity > maxInventory {
 		return nil, errors.New("nodeagent: capacity out of range")
 	}
 	if o.AdvertiseAddr != "" {

@@ -222,3 +222,67 @@ func TestRemoteExecutionRequired(t *testing.T) {
 		})
 	}
 }
+
+func TestDBPoolValidationAndMigrationDSNSeparation(t *testing.T) {
+	t.Setenv("CALCSIDE_WORKER_SHARED_KEY", "k")
+	t.Setenv("CALCSIDE_DSN", "postgres://runtime-user@pgbouncer:6432/calcside")
+	t.Setenv("CALCSIDE_MIGRATION_DSN", "postgres://migrator@unreachable-direct:5432/calcside")
+
+	cfg, err := Parse([]string{"--store=postgres"})
+	if err != nil {
+		t.Fatalf("valid defaults: %v", err)
+	}
+	if cfg.DSN != "postgres://runtime-user@pgbouncer:6432/calcside" {
+		t.Fatalf("runtime DSN unexpectedly altered: %q", cfg.DSN)
+	}
+	if !cfg.DBSimpleProtocol || cfg.DBMaxOpenConns <= 0 || cfg.DBMaxIdleConns < 0 {
+		t.Fatalf("unexpected pool defaults: %+v", cfg.DBPool())
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"zero max open strict", []string{"--db-max-open-conns=0"}},
+		{"negative max open", []string{"--db-max-open-conns=-5"}},
+		{"idle exceeds open", []string{"--db-max-open-conns=4", "--db-max-idle-conns=5"}},
+		{"idle time exceeds lifetime", []string{"--db-conn-max-lifetime=1m", "--db-conn-max-idle-time=2m"}},
+		{"negative retention ttl", []string{"--retention-execution-ttl=-1h"}},
+		{"invalid trusted proxy cidr", []string{"--trusted-proxy-cidrs=not-a-cidr"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse(tc.args); err == nil {
+				t.Fatalf("expected validation error for %v", tc.args)
+			}
+		})
+	}
+}
+
+func TestCookieSecureDefaultsFromHTTPSOrigin(t *testing.T) {
+	t.Setenv("CALCSIDE_WORKER_SHARED_KEY", "k")
+	t.Setenv("CALCSIDE_COOKIE_SECURE", "")
+
+	cfgHTTPS, err := Parse([]string{"--console-origin=https://calcside.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfgHTTPS.CookieSecure {
+		t.Fatal("CookieSecure must default true for https:// console origin")
+	}
+
+	cfgHTTP, err := Parse([]string{"--console-origin=http://localhost:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgHTTP.CookieSecure {
+		t.Fatal("CookieSecure should remain false for http:// console origin")
+	}
+
+	cfgOverride, err := Parse([]string{"--console-origin=https://calcside.example.com", "--cookie-secure=false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgOverride.CookieSecure {
+		t.Fatal("explicit --cookie-secure=false must override default")
+	}
+}

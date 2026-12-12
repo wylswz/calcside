@@ -11,6 +11,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"calcside/internal/runtime"
@@ -26,10 +27,28 @@ const (
 // Recorder buffers audit events and writes them to the store in
 // batches.
 type Recorder struct {
-	st   store.Store
-	ch   chan store.AuditEvent
-	done chan struct{}
-	wg   sync.WaitGroup
+	st      store.Store
+	ch      chan store.AuditEvent
+	done    chan struct{}
+	wg      sync.WaitGroup
+	dropped atomic.Int64
+}
+
+// QueueDepth returns the current number of buffered audit events awaiting flush.
+func (r *Recorder) QueueDepth() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.ch)
+}
+
+// Dropped returns the cumulative count of audit events dropped due to queue
+// saturation, missing workspace metadata, or execution-node overflow.
+func (r *Recorder) Dropped() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.dropped.Load()
 }
 
 func NewRecorder(st store.Store) *Recorder {
@@ -46,22 +65,20 @@ func NewRecorder(st store.Store) *Recorder {
 // failed — a denied or erroring capability call is exactly the kind of
 // thing the audit log exists for.
 func (r *Recorder) Record(b runtime.AuditBatch) {
-	logDropped(b)
+	r.recordDropped(b)
 	ws := map[string]string{}
 	for _, ev := range b.Events {
 		w := ws[ev.InstanceID]
 		if w == "" && ev.InstanceID != "" {
 			if _, ok := ws[ev.InstanceID]; !ok {
-				if in, err := r.st.GetInstance(context.Background(), ev.InstanceID); err == nil {
-					ws[ev.InstanceID] = in.WorkspaceID
+				if loc, err := r.st.LocateTenantResource(context.Background(), store.ResourceInstance, ev.InstanceID); err == nil {
+					ws[ev.InstanceID] = loc.WorkspaceID
 				}
 				w = ws[ev.InstanceID]
 			}
 		}
 		if w == "" {
-			// An unresolvable event must never poison the whole insert
-			// batch — replicas without an instance row belong to
-			// RecordWorkspace callers.
+			r.dropped.Add(1)
 			slog.Warn("audit event without workspace dropped", "instance_id", ev.InstanceID, "op", string(ev.Capability)+"."+string(ev.Op))
 			continue
 		}
@@ -69,19 +86,16 @@ func (r *Recorder) Record(b runtime.AuditBatch) {
 	}
 }
 
-// RecordWorkspace enqueues a batch for a caller-known workspace. Use it
-// for replicas whose ids are not instance rows — application replicas
-// (apv_…) have no GetInstance answer, so the workspace arrives with the
-// call instead of a lookup.
 func (r *Recorder) RecordWorkspace(workspaceID string, b runtime.AuditBatch) {
-	logDropped(b)
+	r.recordDropped(b)
 	for _, ev := range b.Events {
 		r.enqueue(toStoreEvent(ev, workspaceID))
 	}
 }
 
-func logDropped(b runtime.AuditBatch) {
+func (r *Recorder) recordDropped(b runtime.AuditBatch) {
 	if b.Dropped > 0 {
+		r.dropped.Add(int64(b.Dropped))
 		slog.Warn("audit batch overflowed on the execution node", "dropped", b.Dropped)
 	}
 }
@@ -109,6 +123,7 @@ func (r *Recorder) enqueue(ev store.AuditEvent) {
 	select {
 	case r.ch <- ev:
 	default:
+		r.dropped.Add(1)
 		slog.Warn("audit queue full, dropping event", "op", string(ev.Capability)+"."+string(ev.Op))
 	}
 }

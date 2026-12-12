@@ -157,6 +157,16 @@ func (g *Gate) Armed() bool {
 	return g.armed && !g.revoked
 }
 
+// ExecID returns the armed execution identifier, or "" when disarmed.
+func (g *Gate) ExecID() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.exec.ExecID
+}
+
 // Invoke runs one capability operation through the gate: armed check,
 // Before hooks (first error denies), the op itself, After hooks, and
 // observer recording.
@@ -418,17 +428,28 @@ type InstanceEnv struct {
 	TestOnly bool
 }
 
+// SecretScoper is implemented by capability bindings (such as net) that can
+// derive a narrowed binding exposing only a subset of the instance's secrets
+// for a single provider/extension execution boundary.
+type SecretScoper interface {
+	ScopeSecrets(names []string) starlark.Value
+}
+
 // ServerLimits bounds what instance specs may request.
 type ServerLimits struct {
-	MaxFSQuotaBytes     int64
-	MaxTTL              time.Duration
-	DefaultTTL          time.Duration
-	MaxExecTimeout      time.Duration
-	MaxSteps            uint64
-	MaxOutputBytes      int64
-	NetAllowCIDRs       []*net.IPNet // CIDRs exempt from private/reserved blocking
-	MaxNetResponseBytes int64        // clamp for net.max_response_bytes
-	SecretsAllowHTTP    bool         // allow secret injection into plain http:// URLs
+	MaxFSQuotaBytes          int64
+	MaxFSFiles               int
+	MaxTTL                   time.Duration
+	DefaultTTL               time.Duration
+	MaxExecTimeout           time.Duration
+	MaxSteps                 uint64
+	MaxOutputBytes           int64
+	NetAllowCIDRs            []*net.IPNet // CIDRs exempt from private/reserved blocking
+	MaxNetResponseBytes      int64        // clamp for net.max_response_bytes
+	MaxNetRequestsPerExec    int          // clamp for per-exec net request count
+	MaxNetUploadBytesPerExec int64        // clamp for per-exec net upload bytes
+	MaxNetTotalResponseBytes int64        // clamp for per-exec cumulative response bytes
+	SecretsAllowHTTP         bool         // allow secret injection into plain http:// URLs
 }
 
 // Registry holds capability factories by name.

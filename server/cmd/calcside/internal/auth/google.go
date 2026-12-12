@@ -180,6 +180,10 @@ func (g *GoogleFlow) CallbackHandler() http.Handler {
 			fail(http.StatusInternalServerError, "user upsert failed")
 			return
 		}
+		if u.SuspendedAt != nil {
+			writeErr(w, http.StatusForbidden, types.ErrCodeTenantSuspended, "account suspended")
+			return
+		}
 		raw, err := g.svc.CreateSession(r.Context(), u.ID)
 		if err != nil {
 			fail(http.StatusInternalServerError, "session failed")

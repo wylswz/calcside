@@ -10,6 +10,7 @@ import (
 	"calcside/cmd/calcside/internal/api/intgen"
 	capext "calcside/internal/capability/ext"
 	"calcside/internal/extartifact"
+	"calcside/internal/placement"
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote"
 	"calcside/internal/store"
@@ -22,12 +23,35 @@ func ExtTreeHandler(st store.ExtensionArtifactStore, key []byte) http.Handler {
 	return WithControl(st, key, nil)
 }
 
+// ControlOptions configures the internal api-callback handler.
+type ControlOptions struct {
+	Store        store.ExtensionArtifactStore
+	Key          []byte
+	Control      runtime.NodeControl
+	AddrBoundary placement.AddrBoundary
+	ReplayCache  *remote.ReplayCache
+}
+
 // WithControl serves the api-callback surface: immutable ext artifacts
 // plus the node-control ops when ctl is configured.
 func WithControl(st store.ExtensionArtifactStore, key []byte, ctl runtime.NodeControl) http.Handler {
+	return WithControlOptions(ControlOptions{Store: st, Key: key, Control: ctl})
+}
+
+// WithControlOptions serves the api-callback surface with explicit replay
+// protection and worker advertised-address boundary enforcement.
+func WithControlOptions(opts ControlOptions) http.Handler {
 	r := gin.New()
-	r.Use(gin.Recovery(), remote.AuthMiddleware(key))
-	intgen.RegisterHandlers(r, intgen.NewStrictHandlerWithOptions(extTrees{store: st, control: ctl},
+	cache := opts.ReplayCache
+	if cache == nil {
+		cache = remote.NewReplayCache(0)
+	}
+	r.Use(gin.Recovery(), remote.AuthMiddlewareWithReplay(opts.Key, cache, nil))
+	intgen.RegisterHandlers(r, intgen.NewStrictHandlerWithOptions(extTrees{
+		store:    opts.Store,
+		control:  opts.Control,
+		boundary: opts.AddrBoundary,
+	},
 		nil,
 		intgen.StrictGinServerOptions{
 			RequestErrorHandlerFunc: func(ctx *gin.Context, err error) {
@@ -42,8 +66,9 @@ func WithControl(st store.ExtensionArtifactStore, key []byte, ctl runtime.NodeCo
 
 // extTrees implements the generated strict interface.
 type extTrees struct {
-	store   store.ExtensionArtifactStore
-	control runtime.NodeControl
+	store    store.ExtensionArtifactStore
+	control  runtime.NodeControl
+	boundary placement.AddrBoundary
 }
 
 var _ intgen.StrictServerInterface = extTrees{}
@@ -167,6 +192,14 @@ func (s extTrees) NodeRegister(ctx context.Context, req intgen.NodeRegisterReque
 	var rctx context.Context
 	if err == nil {
 		rctx, err = nodeID(ctx, req.Body.NodeID)
+	}
+	if err == nil {
+		canonical, berr := s.boundary.Validate(req.Body.Addr)
+		if berr != nil {
+			err = runtime.ErrBadSpec
+		} else {
+			req.Body.Addr = canonical
+		}
 	}
 	var resp *runtime.NodeRegisterResponse
 	if err == nil {

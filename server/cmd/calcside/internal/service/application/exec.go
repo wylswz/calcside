@@ -171,7 +171,7 @@ func (s *Service) Publish(ctx context.Context, a service.Actor, id string, versi
 	if err != nil {
 		return nil, fail(err)
 	}
-	cur, err := s.o.Store.GetApplication(ctx, id)
+	cur, err := s.o.Store.GetApplication(ctx, app.WorkspaceID, id)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -199,6 +199,11 @@ func (s *Service) Test(ctx context.Context, a service.Actor, id string, version 
 	if app.Version != version {
 		return nil, service.Errf(types.ErrCodeConflict, "application changed")
 	}
+	releaseTenantTest, ok := s.testLimiter.Acquire(app.WorkspaceID)
+	if !ok {
+		return nil, service.Errf(types.ErrCodeTooMany, "workspace concurrent test limit reached")
+	}
+	defer releaseTenantTest()
 	select {
 	case s.testSlots <- struct{}{}:
 		defer func() { <-s.testSlots }()
@@ -291,6 +296,11 @@ func (s *Service) Invoke(ctx context.Context, a service.Actor, id string, input 
 	if err != nil {
 		return nil, err
 	}
+	releaseInvoke, ok := s.invokeLimiter.Acquire(app.WorkspaceID)
+	if !ok {
+		return nil, service.Errf(types.ErrCodeTooMany, "workspace concurrent invoke limit reached")
+	}
+	defer releaseInvoke()
 	rep, pin, err := s.readyReplica(ctx, app)
 	if err != nil {
 		return nil, err

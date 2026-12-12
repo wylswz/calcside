@@ -200,7 +200,7 @@ func TestEarlyTokenResumeCommit(t *testing.T) {
 	if oc.Status != store.RunWaiting || oc.Waiting == nil || oc.Waiting.InterruptID != slot.ID {
 		t.Fatalf("outcome: %+v", oc)
 	}
-	intr, _ := e.st.GetInterrupt(ctx, slot.ID)
+	intr, _ := e.st.GetInterrupt(ctx, e.app.WorkspaceID, slot.ID)
 	if intr.Status != store.InterruptResolved || intr.DispatchState != store.DispatchQueued ||
 		intr.ResolvedBy != store.ResolvedByToken {
 		t.Fatalf("early commit: %+v", intr)
@@ -210,7 +210,7 @@ func TestEarlyTokenResumeCommit(t *testing.T) {
 	// Dispatch runs the handler; the program echoes its input, so the
 	// run output proves the entry, the run fence and the handler input.
 	e.svc.RunOnce(ctx)
-	run, _ := e.st.GetRun(ctx, st.Run.ID)
+	run, _ := e.st.GetRun(ctx, e.app.WorkspaceID, st.Run.ID)
 	if run.Status != store.RunSucceeded || run.Steps != 2 {
 		t.Fatalf("dispatched run: %+v", run)
 	}
@@ -273,7 +273,7 @@ func TestResumeAuthorization(t *testing.T) {
 	if err := e.svc.Resume(ctx, user, slot.ID, json.RawMessage(`{"approved":true}`)); err != nil {
 		t.Fatalf("user resume: %v", err)
 	}
-	intr, _ := e.st.GetInterrupt(ctx, slot.ID)
+	intr, _ := e.st.GetInterrupt(ctx, e.app.WorkspaceID, slot.ID)
 	if intr.ResolvedBy != e.usr.ID || intr.DispatchState != store.DispatchQueued {
 		t.Fatalf("resumed: %+v", intr)
 	}
@@ -333,7 +333,7 @@ def on_ok(i):
 		t.Fatal(err)
 	}
 	e.svc.RunOnce(ctx)
-	run, _ := e.st.GetRun(ctx, st.Run.ID)
+	run, _ := e.st.GetRun(ctx, e.app.WorkspaceID, st.Run.ID)
 	if run.Status != store.RunFailed || run.ErrorCode != "chain_limit" {
 		t.Fatalf("chain limit: %+v", run)
 	}
@@ -357,7 +357,7 @@ func TestInterruptsUnavailable(t *testing.T) {
 	if oc.Status != store.RunFailed {
 		t.Fatalf("outcome: %+v", oc)
 	}
-	run, _ := e.st.GetRun(ctx, st.Run.ID)
+	run, _ := e.st.GetRun(ctx, e.app.WorkspaceID, st.Run.ID)
 	if run.ErrorCode != "interrupts_unavailable" {
 		t.Fatalf("run: %+v", run)
 	}
@@ -377,7 +377,7 @@ func TestRetrySeq(t *testing.T) {
 	// First dispatch: handler step goes unknown (transport error).
 	e.gate.fail.Store(true)
 	e.svc.RunOnce(ctx)
-	run, _ := e.st.GetRun(ctx, st.Run.ID)
+	run, _ := e.st.GetRun(ctx, e.app.WorkspaceID, st.Run.ID)
 	if run.Status != store.RunUnknown {
 		t.Fatalf("unknown run: %+v", run)
 	}
@@ -388,8 +388,8 @@ func TestRetrySeq(t *testing.T) {
 	}
 	e.gate.fail.Store(false)
 	e.svc.RunOnce(ctx)
-	run, _ = e.st.GetRun(ctx, st.Run.ID)
-	steps, _ := e.st.ListRunSteps(ctx, st.Run.ID)
+	run, _ = e.st.GetRun(ctx, e.app.WorkspaceID, st.Run.ID)
+	steps, _ := e.st.ListRunSteps(ctx, e.app.WorkspaceID, st.Run.ID)
 	if run.Status != store.RunSucceeded || run.Steps != 2 {
 		t.Fatalf("retried run: %+v", run)
 	}
@@ -397,7 +397,7 @@ func TestRetrySeq(t *testing.T) {
 		steps[2].Seq != 1 || steps[2].Attempt != 2 {
 		t.Fatalf("steps: %+v", steps)
 	}
-	intr, _ := e.st.GetInterrupt(ctx, st.Interrupts[0].ID)
+	intr, _ := e.st.GetInterrupt(ctx, e.app.WorkspaceID, st.Interrupts[0].ID)
 	if intr.Attempt != 2 || intr.DispatchState != store.DispatchDone {
 		t.Fatalf("interrupt: %+v", intr)
 	}
@@ -434,11 +434,11 @@ func TestCompleteStreamStats(t *testing.T) {
 	if oc.Status != store.RunSucceeded {
 		t.Fatalf("outcome: %+v", oc)
 	}
-	run, _ := e.st.GetRun(ctx, st.Run.ID)
+	run, _ := e.st.GetRun(ctx, e.app.WorkspaceID, st.Run.ID)
 	if !run.Streaming || run.StreamItems != 3 || run.StreamBytes != 42 || len(run.Output) != 0 {
 		t.Fatalf("run: %+v", run)
 	}
-	steps, _ := e.st.ListRunSteps(ctx, st.Run.ID)
+	steps, _ := e.st.ListRunSteps(ctx, e.app.WorkspaceID, st.Run.ID)
 	if len(steps) != 1 || !steps[0].Streaming || steps[0].StreamItems != 3 {
 		t.Fatalf("steps: %+v", steps)
 	}
@@ -455,7 +455,7 @@ func TestCompleteStreamStats(t *testing.T) {
 	if oc2.Status != store.RunFailed {
 		t.Fatalf("failed outcome: %+v", oc2)
 	}
-	run2, _ := e.st.GetRun(ctx, st2.Run.ID)
+	run2, _ := e.st.GetRun(ctx, e.app.WorkspaceID, st2.Run.ID)
 	if !run2.Streaming || len(run2.Output) != 0 {
 		t.Fatalf("run2: %+v", run2)
 	}

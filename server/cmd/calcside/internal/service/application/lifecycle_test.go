@@ -123,7 +123,7 @@ func TestRealDraftLifecycle(t *testing.T) {
 	if !reflect.DeepEqual(rt.events, []string{"prepare", "invoke", "delete"}) {
 		t.Fatalf("test lifecycle: %v", rt.events)
 	}
-	app, err := st.GetApplication(ctx, id)
+	app, err := st.GetApplication(ctx, actor.WorkspaceID, id)
 	if err != nil || app.PersistentInstanceID != "" || app.PublishedVersion != 0 {
 		t.Fatalf("test unexpectedly published: %+v, %v", app, err)
 	}
@@ -188,7 +188,7 @@ func TestInvalidProgramsCannotPublish(t *testing.T) {
 			if !reflect.DeepEqual(rt.events, []string{"prepare", "delete"}) {
 				t.Fatalf("failed prepare lifecycle: %v", rt.events)
 			}
-			app, err := st.GetApplication(ctx, v.Application.ID)
+			app, err := st.GetApplication(ctx, actor.WorkspaceID, v.Application.ID)
 			if err != nil || app.PersistentInstanceID != "" {
 				t.Fatalf("failed publication persisted pointer: %+v, %v", app, err)
 			}

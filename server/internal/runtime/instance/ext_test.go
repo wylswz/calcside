@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	gonet "net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,6 +47,8 @@ func extNode(t *testing.T, localRoots []string) *node {
 	}))
 	limits := defaultLimits()
 	limits.SecretsAllowHTTP = true
+	_, lo, _ := gonet.ParseCIDR("127.0.0.1/32")
+	limits.NetAllowCIDRs = []*gonet.IPNet{lo}
 	return newNode(t, Options{Registry: reg, Limits: limits}, nil)
 }
 

@@ -4,6 +4,15 @@ capability: llm
 description: LLM capability — consumes workspace provider extensions through the provider protocol.
 icon: icon.png
 dependencies: [net]
+config:
+  - name: providers
+    type: string_list
+    doc: optional subset of workspace provider names to expose (empty = all workspace providers; each provider still receives only its own referenced secrets at call time)
+    default: []
+  - name: provider
+    type: string
+    doc: optional single workspace provider name to expose
+    default: ""
 ops:
   - name: providers
     doc: List configured provider names for this instance.

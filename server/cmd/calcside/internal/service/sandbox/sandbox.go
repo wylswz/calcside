@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"calcside/cmd/calcside/internal/guardrails"
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/internal/capability"
@@ -99,27 +100,30 @@ type Options struct {
 	// MaxInstancesPerUser is a cluster-wide quota, counted from the
 	// store because no single node can see the whole picture.
 	MaxInstancesPerUser int
-	Now                 func() time.Time
+	// MaxConcurrentExecsPerWorkspace caps concurrent exec/notebook runs per workspace.
+	MaxConcurrentExecsPerWorkspace int
+	Now                            func() time.Time
 	// Rebind builds transaction-scoped boundary dependencies for
 	// WithStore. Nil only in static fixtures; production sets it.
 	Rebind func(store.Store) (BoundaryBindings, error)
 }
 
 type Service struct {
-	st         store.Store
-	rt         runtime.Runtime
-	secrets    SecretResolver
-	audit      AuditSink
-	reg        *capability.Registry
-	ext        *capext.Inspector
-	limits     capability.ServerLimits
-	access     *access.Checker
-	globalPols map[string]string
-	maxPerUser int
-	now        func() time.Time
-	pinner     SpecPinner
-	manifests  ManifestReader
-	rebind     func(store.Store) (BoundaryBindings, error)
+	st          store.Store
+	rt          runtime.Runtime
+	secrets     SecretResolver
+	audit       AuditSink
+	reg         *capability.Registry
+	ext         *capext.Inspector
+	limits      capability.ServerLimits
+	access      *access.Checker
+	globalPols  map[string]string
+	maxPerUser  int
+	execLimiter *guardrails.ConcurrencyLimiter
+	now         func() time.Time
+	pinner      SpecPinner
+	manifests   ManifestReader
+	rebind      func(store.Store) (BoundaryBindings, error)
 }
 
 // Activity aggregates run stats per instance for the list view; the
@@ -136,13 +140,23 @@ func New(o Options) *Service {
 	if o.Audit == nil {
 		o.Audit = nopAudit{}
 	}
+	execLimit := o.MaxConcurrentExecsPerWorkspace
+	if execLimit == 0 {
+		execLimit = 8
+	}
 	return &Service{
 		st: o.Store, rt: o.Runtime, secrets: o.Secrets, audit: o.Audit,
 		reg: o.Registry, ext: capext.NewInspector(o.Ext), limits: o.Limits, rebind: o.Rebind,
 		access: o.Access, globalPols: o.GlobalPolicies,
-		maxPerUser: o.MaxInstancesPerUser, now: o.Now, pinner: o.SpecPinner,
+		maxPerUser: o.MaxInstancesPerUser, execLimiter: guardrails.NewConcurrencyLimiter(execLimit),
+		now: o.Now, pinner: o.SpecPinner,
 		manifests: o.Manifests,
 	}
+}
+
+// SetExecConcurrencyLimit overrides the per-workspace concurrent exec cap.
+func (s *Service) SetExecConcurrencyLimit(n int) {
+	s.execLimiter = guardrails.NewConcurrencyLimiter(n)
 }
 
 // fail maps an execution-tier error onto the wire error code. It routes
@@ -220,11 +234,17 @@ func renewal(in *store.Instance, now time.Time) time.Time {
 }
 
 func (s *Service) List(ctx context.Context, a service.Actor, status types.InstanceStatus) ([]*store.Instance, error) {
+	return s.ListPage(ctx, a, status, 0, 0)
+}
+
+func (s *Service) ListPage(ctx context.Context, a service.Actor, status types.InstanceStatus, limit, offset int) ([]*store.Instance, error) {
 	f, err := s.access.Instances(ctx, a)
 	if err != nil {
 		return nil, err
 	}
 	f.Status = status
+	f.Limit = limit
+	f.Offset = offset
 	lst, err := s.st.ListInstances(ctx, f)
 	if err != nil {
 		return nil, service.Internal(err)
@@ -324,30 +344,77 @@ func (s *Service) resolveLLMProviders(ctx context.Context, wsID string, raw []by
 	if err != nil {
 		return nil, service.Internal(err)
 	}
-	snapshots := make([]map[string]any, 0, len(provs))
+	byName := make(map[string]*store.LLMProvider, len(provs))
 	for _, p := range provs {
-		cfg := p.Config
-		if len(cfg) == 0 {
-			cfg = json.RawMessage(`{}`)
-		}
-		snapshots = append(snapshots, map[string]any{
-			"name": p.Name, "source": p.Source, "sum": p.Sum,
-			"models": p.Models, "config": json.RawMessage(cfg),
-		})
+		byName[p.Name] = p
 	}
-	blob, err := json.Marshal(snapshots)
-	if err != nil {
-		return nil, service.Internal(err)
-	}
-	// Provider configs reference workspace vault secrets. Carry those
-	// references into the instance so adding the llm ext also installs
-	// the credentials it needs, just like an ext's secret config field.
+	// Resolve each llm alias's selected provider subset (config.providers or
+	// config.provider) so unused workspace providers and their referenced
+	// vault secrets are never snapshotted or decrypted for the instance.
 	secretNames := map[string]bool{}
-	for _, p := range provs {
-		for _, name := range llm.SecretRefs(string(p.Config)) {
-			secretNames[name] = true
+	for _, a := range targets {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(aliases[a], &obj); err != nil {
+			continue
+		}
+		var cfg struct {
+			Providers []string `json:"providers"`
+			Provider  string   `json:"provider"`
+		}
+		if rawCfg, ok := obj["config"]; ok && len(rawCfg) > 0 && string(rawCfg) != "null" {
+			_ = json.Unmarshal(rawCfg, &cfg)
+		}
+		var selected []*store.LLMProvider
+		if len(cfg.Providers) > 0 || cfg.Provider != "" {
+			want := make([]string, 0, len(cfg.Providers)+1)
+			seen := map[string]bool{}
+			for _, name := range cfg.Providers {
+				if name != "" && !seen[name] {
+					seen[name] = true
+					want = append(want, name)
+				}
+			}
+			if cfg.Provider != "" && !seen[cfg.Provider] {
+				seen[cfg.Provider] = true
+				want = append(want, cfg.Provider)
+			}
+			for _, name := range want {
+				p, ok := byName[name]
+				if !ok {
+					return nil, service.Errf(types.ErrCodeBadSpec, "ext %s: unknown llm provider %q", a, name)
+				}
+				selected = append(selected, p)
+			}
+		} else {
+			selected = provs
+		}
+
+		snapshots := make([]map[string]any, 0, len(selected))
+		for _, p := range selected {
+			pCfg := p.Config
+			if len(pCfg) == 0 {
+				pCfg = json.RawMessage(`{}`)
+			}
+			snapshots = append(snapshots, map[string]any{
+				"name": p.Name, "source": p.Source, "sum": p.Sum,
+				"models": p.Models, "config": json.RawMessage(pCfg),
+			})
+			for _, name := range llm.SecretRefs(string(p.Config)) {
+				secretNames[name] = true
+			}
+		}
+		blob, err := json.Marshal(snapshots)
+		if err != nil {
+			return nil, service.Internal(err)
+		}
+		obj["llm"] = blob
+		if b, err := json.Marshal(obj); err == nil {
+			aliases[a] = b
 		}
 	}
+	// Carry only the selected providers' referenced workspace vault secrets
+	// into the instance spec so unused providers' secrets stay outside the
+	// execution boundary.
 	if len(secretNames) > 0 {
 		secs := map[string]json.RawMessage{}
 		if rawSecs, ok := spec["secrets"]; ok {
@@ -364,16 +431,6 @@ func (s *Service) resolveLLMProviders(ctx context.Context, wsID string, raw []by
 				secs[name] = ref
 			}
 			spec["secrets"], _ = json.Marshal(secs)
-		}
-	}
-	for _, a := range targets {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(aliases[a], &obj); err != nil {
-			continue
-		}
-		obj["llm"] = blob
-		if b, err := json.Marshal(obj); err == nil {
-			aliases[a] = b
 		}
 	}
 	if b, err := json.Marshal(aliases); err == nil {
@@ -503,8 +560,14 @@ func (s *Service) place(ctx context.Context, a service.Actor, spec *runtime.Spec
 		meta.NodeID = cresp.NodeID
 		meta.LeaseEpoch = cresp.Epoch
 	}
-	if err := s.st.CreateInstance(ctx, meta); err != nil {
+	if err := s.st.CreateInstanceWithQuota(ctx, meta, s.maxPerUser, a.KeyMaxInstances); err != nil {
 		_, _ = s.rt.Delete(ctx, &runtime.DeleteRequest{InstanceID: meta.ID, Owner: runtime.Owner{UserID: meta.UserID}, Epoch: meta.LeaseEpoch})
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			return nil, service.Errf(types.ErrCodeTooMany, "per-user instance limit reached")
+		}
+		if errors.Is(err, store.ErrKeyQuotaExceeded) {
+			return nil, service.Errf(types.ErrCodeTooMany, "restricted key instance limit reached")
+		}
 		return nil, service.Internal(err)
 	}
 	return meta, nil
@@ -529,16 +592,16 @@ func (s *Service) Create(ctx context.Context, a service.Actor, rawSpec []byte) (
 	return s.place(ctx, a, spec, resolved, secs, mods, spec.Labels, spec.TTLSeconds, "", a.WorkspaceID)
 }
 
-// checkUserLimit enforces the cluster-wide live-instance quota.
+// checkUserLimit enforces the cluster-wide live-instance quota across ALL workspaces.
 func (s *Service) checkUserLimit(ctx context.Context, a service.Actor) error {
 	if s.maxPerUser <= 0 {
 		return nil
 	}
-	live, err := s.st.ListInstances(ctx, store.InstanceFilter{WorkspaceID: a.WorkspaceID, UserID: a.UserID, Status: types.InstanceRunning})
+	live, err := s.st.CountUserLiveInstances(ctx, a.UserID)
 	if err != nil {
 		return service.Internal(err)
 	}
-	if len(live) >= s.maxPerUser {
+	if live >= s.maxPerUser {
 		return service.Errf(types.ErrCodeTooMany, "per-user instance limit reached")
 	}
 	return nil
@@ -576,12 +639,14 @@ func (s *Service) createRestricted(ctx context.Context, a service.Actor, rawSpec
 	if err := s.checkUserLimit(ctx, a); err != nil {
 		return nil, err
 	}
-	live, err := s.st.ListInstances(ctx, store.InstanceFilter{WorkspaceID: a.WorkspaceID, Status: types.InstanceRunning, KeyID: a.KeyID})
-	if err != nil {
-		return nil, service.Internal(err)
-	}
-	if a.KeyMaxInstances > 0 && len(live) >= a.KeyMaxInstances {
-		return nil, service.Errf(types.ErrCodeTooMany, "restricted key instance limit reached")
+	if a.KeyMaxInstances > 0 {
+		live, err := s.st.CountKeyLiveInstances(ctx, a.KeyID)
+		if err != nil {
+			return nil, service.Internal(err)
+		}
+		if live >= a.KeyMaxInstances {
+			return nil, service.Errf(types.ErrCodeTooMany, "restricted key instance limit reached")
+		}
 	}
 	labels := map[string]string{}
 	for k, v := range req.Labels {
@@ -694,7 +759,7 @@ func (s *Service) ListExecutions(ctx context.Context, a service.Actor, instanceI
 	if err != nil {
 		return nil, err
 	}
-	lst, err := s.st.ListExecutions(ctx, in.ID, limit)
+	lst, err := s.st.ListExecutions(ctx, in.WorkspaceID, in.ID, limit)
 	if err != nil {
 		return nil, service.Internal(err)
 	}

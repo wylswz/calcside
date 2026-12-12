@@ -11,6 +11,7 @@ import (
 )
 
 type ArtifactSnapshot struct {
+	WorkspaceID string
 	PreviewHTML []byte
 	Files       []runtime.ArtifactFile
 	ExpiresAt   time.Time
@@ -52,7 +53,7 @@ func (s *Service) export(ctx context.Context, a service.Actor, id string, req ru
 	if err := s.ArtifactAlive(ctx, a.UserID, id, in.LeaseEpoch); err != nil {
 		return nil, err
 	}
-	return &ArtifactSnapshot{PreviewHTML: resp.PreviewHTML, Files: resp.Files, ExpiresAt: in.ExpiresAt, Epoch: in.LeaseEpoch}, nil
+	return &ArtifactSnapshot{WorkspaceID: in.WorkspaceID, PreviewHTML: resp.PreviewHTML, Files: resp.Files, ExpiresAt: in.ExpiresAt, Epoch: in.LeaseEpoch}, nil
 }
 
 func (s *Service) ArtifactAlive(ctx context.Context, userID, id string, epoch int64) error {

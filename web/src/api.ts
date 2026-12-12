@@ -47,6 +47,9 @@ export type DeleteNotebookSectionResponse = components['schemas']['DeleteNoteboo
 export type RunSectionsResponse = components['schemas']['RunSectionsResponse']
 export type RunSectionResult = components['schemas']['RunSectionResult']
 export type Display = components['schemas']['Display']
+export type WorkspaceInvitation = components['schemas']['WorkspaceInvitation']
+export type AdminUserInspection = components['schemas']['AdminUserInspection']
+export type AdminWorkspaceInspection = components['schemas']['AdminWorkspaceInspection']
 
 export interface ArtifactDownload { blob: Blob; filename: string; redacted: boolean; fileCount: number }
 

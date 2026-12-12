@@ -620,7 +620,7 @@ func (s *Service) RestoreRelease(ctx context.Context, a service.Actor, id string
 	if !ok {
 		return nil, service.Conflict("application draft changed")
 	}
-	cur, err := s.o.Store.GetApplication(ctx, app.ID)
+	cur, err := s.o.Store.GetApplication(ctx, app.WorkspaceID, app.ID)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -706,7 +706,7 @@ func (s *Service) RollbackRelease(ctx context.Context, a service.Actor, id strin
 	if err != nil {
 		return nil, nil, fail(err)
 	}
-	cur, err := s.o.Store.GetApplication(ctx, app.ID)
+	cur, err := s.o.Store.GetApplication(ctx, app.WorkspaceID, app.ID)
 	if err != nil {
 		return nil, nil, fail(err)
 	}

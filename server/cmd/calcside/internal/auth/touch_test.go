@@ -40,6 +40,10 @@ func (s *touchStore) GetUser(context.Context, string) (*store.User, error) {
 	return s.user, nil
 }
 
+func (s *touchStore) GetWorkspace(context.Context, string) (*store.Workspace, error) {
+	return &store.Workspace{}, nil
+}
+
 func (s *touchStore) written() []touchCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -95,7 +99,7 @@ func TestKeyToucherCloseFlushes(t *testing.T) {
 // only when the buffered flusher runs (or the service closes).
 func TestResolveBuffersAPIKeyTouch(t *testing.T) {
 	st := &touchStore{
-		key:  &store.APIKey{ID: "key_1", UserID: "usr_1", Hash: "h"},
+		key:  &store.APIKey{ID: "key_1", UserID: "usr_1", WorkspaceID: store.PersonalWorkspaceID("usr_1"), Hash: "h"},
 		user: &store.User{ID: "usr_1"},
 	}
 	svc := NewService(st, false)

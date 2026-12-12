@@ -37,7 +37,7 @@ func (s *Service) List(ctx context.Context, a service.Actor, f Filter) ([]*store
 			if f.ExecID == "" {
 				return nil, service.Forbidden("restricted keys must pass instance_id or exec_id")
 			}
-			ex, err := s.st.GetExecution(ctx, f.ExecID)
+			ex, err := s.access.Execution(ctx, a, f.ExecID)
 			if err != nil {
 				return nil, service.NotFound("execution not found")
 			}

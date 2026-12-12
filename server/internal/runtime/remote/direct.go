@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"calcside/internal/observability"
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote/gen"
 )
@@ -47,6 +48,10 @@ var _ runtime.ServingRuntime = (*Direct)(nil)
 func NewDirect(baseURL string, hc *http.Client, key []byte, callerNode string) (*Direct, error) {
 	cl, err := gen.NewClientWithResponses(baseURL,
 		gen.WithHTTPClient(hc),
+		gen.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
+			observability.InjectTrace(ctx, req)
+			return nil
+		}),
 		gen.WithRequestEditorFn(SignEditor(key, callerNode, time.Now)))
 	if err != nil {
 		return nil, err

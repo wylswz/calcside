@@ -17,6 +17,7 @@ from calcside.client import (
     RunReport,
     RunSectionResult,
     SaveSectionResult,
+    TenantSuspended,
 )
 
 __all__ = [
@@ -36,4 +37,5 @@ __all__ = [
     "RunReport",
     "RunSectionResult",
     "SaveSectionResult",
+    "TenantSuspended",
 ]

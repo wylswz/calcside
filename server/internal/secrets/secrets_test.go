@@ -76,21 +76,21 @@ func TestExpandAndRefs(t *testing.T) {
 	}
 }
 
-func TestUnrestrictedDomains(t *testing.T) {
+func TestEmptyDomainsRejectsInjection(t *testing.T) {
 	rs, err := ValidateDomains(nil)
 	if err != nil || rs != nil {
 		t.Fatalf("empty domains: %v %v", rs, err)
 	}
 	s := NewSet()
 	s.Add("U", []byte("v"), nil)
-	if !s.Lookup("U").Allows("anything.example", "443") {
-		t.Fatal("unrestricted secret should allow any host")
+	if s.Lookup("U").Allows("anything.example", "443") {
+		t.Fatal("secret without explicit allowed_domains must not allow arbitrary hosts")
 	}
-	if s.Lookup("U").Allows("127.0.0.1", "1") == false {
-		t.Fatal("unrestricted secret should allow IP hosts")
+	if s.Lookup("U").Allows("127.0.0.1", "1") {
+		t.Fatal("secret without explicit allowed_domains must not allow IP hosts")
 	}
 	if got := s.Domains("U"); len(got) != 0 {
-		t.Fatalf("Domains of unrestricted: %v", got)
+		t.Fatalf("Domains of empty-rule secret: %v", got)
 	}
 }
 

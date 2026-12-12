@@ -10,6 +10,8 @@ package gormstore
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +33,8 @@ import (
 
 func init() {
 	for _, d := range []types.StoreDriver{types.DriverSQLite, types.DriverPostgres} {
-		store.RegisterDriver(d, func(ctx context.Context, dsn string) (store.Store, error) {
-			return open(ctx, d, dsn)
+		store.RegisterDriverWithOptions(d, func(ctx context.Context, dsn string, opts store.PoolConfig) (store.Store, error) {
+			return openWithOptions(ctx, d, dsn, opts)
 		})
 	}
 }
@@ -43,7 +45,18 @@ type sqlDB struct {
 	g *gorm.DB
 }
 
-func open(_ context.Context, driver types.StoreDriver, dsn string) (store.Store, error) {
+func isSQLiteDB(db *gorm.DB) bool {
+	return db != nil && db.Dialector != nil && db.Dialector.Name() == "sqlite"
+}
+
+func open(ctx context.Context, driver types.StoreDriver, dsn string) (store.Store, error) {
+	return openWithOptions(ctx, driver, dsn, store.DefaultPoolConfig(driver))
+}
+
+func openWithOptions(_ context.Context, driver types.StoreDriver, dsn string, opts store.PoolConfig) (store.Store, error) {
+	if err := opts.Validate(false); err != nil {
+		return nil, fmt.Errorf("gormstore: %w", err)
+	}
 	var dialector gorm.Dialector
 	switch driver {
 	case types.DriverSQLite:
@@ -57,7 +70,10 @@ func open(_ context.Context, driver types.StoreDriver, dsn string) (store.Store,
 		conn += "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 		dialector = gormsqlite.Open(conn)
 	case types.DriverPostgres:
-		dialector = gormpostgres.Open(dsn)
+		dialector = gormpostgres.New(gormpostgres.Config{
+			DSN:                  dsn,
+			PreferSimpleProtocol: opts.SimpleProtocol,
+		})
 	default:
 		return nil, fmt.Errorf("gormstore: unsupported driver %q", driver)
 	}
@@ -70,6 +86,16 @@ func open(_ context.Context, driver types.StoreDriver, dsn string) (store.Store,
 	if err != nil {
 		return nil, fmt.Errorf("gormstore: %w", err)
 	}
+	rawDB, err := g.DB()
+	if err != nil {
+		return nil, fmt.Errorf("gormstore: db handle: %w", err)
+	}
+	if opts.MaxOpenConns > 0 {
+		rawDB.SetMaxOpenConns(opts.MaxOpenConns)
+	}
+	rawDB.SetMaxIdleConns(opts.MaxIdleConns)
+	rawDB.SetConnMaxLifetime(opts.ConnMaxLifetime)
+	rawDB.SetConnMaxIdleTime(opts.ConnMaxIdleTime)
 	return &sqlDB{g: g}, nil
 }
 
@@ -79,6 +105,24 @@ func (d *sqlDB) Close() error {
 		return err
 	}
 	return db.Close()
+}
+
+// Ping verifies database connectivity for /readyz probes.
+func (d *sqlDB) Ping(ctx context.Context) error {
+	db, err := d.g.DB()
+	if err != nil {
+		return err
+	}
+	return db.PingContext(ctx)
+}
+
+// PoolStats returns underlying database/sql pool telemetry for Prometheus metrics.
+func (d *sqlDB) PoolStats() (sql.DBStats, bool) {
+	db, err := d.g.DB()
+	if err != nil {
+		return sql.DBStats{}, false
+	}
+	return db.Stats(), true
 }
 
 func mapNotFound(err error) error {
@@ -109,15 +153,17 @@ func col(name string, v any) clause.Assignment {
 // --- row structs ---
 
 type userRow struct {
-	ID           string `gorm:"primaryKey"`
-	Email        string `gorm:"uniqueIndex"`
-	Name         string
-	GoogleSub    string
-	IsAdmin      bool
-	Username     *string
-	PasswordHash string
-	CreatedAt    time.Time
-	LastLoginAt  time.Time
+	ID              string `gorm:"primaryKey"`
+	Email           string `gorm:"uniqueIndex"`
+	Name            string
+	GoogleSub       string
+	IsAdmin         bool
+	Username        *string
+	PasswordHash    string
+	SuspendedAt     *time.Time `gorm:"->"`
+	SuspendedReason string     `gorm:"->"`
+	CreatedAt       time.Time
+	LastLoginAt     time.Time
 }
 
 func (userRow) TableName() string { return "users" }
@@ -125,22 +171,41 @@ func (userRow) TableName() string { return "users" }
 func (u userRow) toStore() *store.User {
 	user := &store.User{
 		ID: u.ID, Email: u.Email, Name: u.Name, GoogleSub: u.GoogleSub, IsAdmin: u.IsAdmin,
-		PasswordHash: u.PasswordHash, CreatedAt: u.CreatedAt.UTC(), LastLoginAt: u.LastLoginAt.UTC(),
+		PasswordHash: u.PasswordHash, SuspendedReason: u.SuspendedReason,
+		CreatedAt: u.CreatedAt.UTC(), LastLoginAt: u.LastLoginAt.UTC(),
 	}
 	if u.Username != nil {
 		user.Username = *u.Username
+	}
+	if u.SuspendedAt != nil {
+		t := u.SuspendedAt.UTC()
+		user.SuspendedAt = &t
 	}
 	return user
 }
 
 type workspaceRow struct {
-	ID        string `gorm:"primaryKey"`
-	Name      string
-	Personal  bool
-	CreatedAt time.Time
+	ID              string `gorm:"primaryKey"`
+	Name            string
+	Personal        bool
+	SuspendedAt     *time.Time `gorm:"->"`
+	SuspendedReason string     `gorm:"->"`
+	CreatedAt       time.Time
 }
 
 func (workspaceRow) TableName() string { return "workspaces" }
+
+func (w workspaceRow) toStore() *store.Workspace {
+	out := &store.Workspace{
+		ID: w.ID, Name: w.Name, Personal: w.Personal,
+		SuspendedReason: w.SuspendedReason, CreatedAt: w.CreatedAt.UTC(),
+	}
+	if w.SuspendedAt != nil {
+		t := w.SuspendedAt.UTC()
+		out.SuspendedAt = &t
+	}
+	return out
+}
 
 type memberRow struct {
 	WorkspaceID string `gorm:"primaryKey"`
@@ -151,11 +216,12 @@ type memberRow struct {
 func (memberRow) TableName() string { return "members" }
 
 type shareRow struct {
-	InstanceID string `gorm:"primaryKey"`
-	UserID     string `gorm:"primaryKey;index:idx_shares_user"`
-	Role       string
-	CreatedBy  string
-	CreatedAt  time.Time
+	WorkspaceID string `gorm:"index:idx_shares_ws_instance_user"`
+	InstanceID  string `gorm:"primaryKey"`
+	UserID      string `gorm:"primaryKey;index:idx_shares_user"`
+	Role        string
+	CreatedBy   string
+	CreatedAt   time.Time
 }
 
 func (shareRow) TableName() string { return "shares" }
@@ -183,27 +249,31 @@ type keyRow struct {
 	LastUsedAt   *time.Time
 	ExpiresAt    *time.Time
 	RevokedAt    *time.Time
-	Spec         []byte
+	Spec         *string
 	MaxInstances int
 	WorkspaceID  string
 	ViewOnly     bool
 	Develop      bool
-	ACL          []byte
+	ACL          *string
 	BoundID      string `gorm:"index"`
 }
 
 func (keyRow) TableName() string { return "api_keys" }
 
 func (k keyRow) toStore() *store.APIKey {
+	var spec []byte
+	if k.Spec != nil && *k.Spec != "" {
+		spec = []byte(*k.Spec)
+	}
 	out := &store.APIKey{
 		ID: k.ID, UserID: k.UserID, Name: k.Name, Prefix: k.Prefix, Hash: k.Hash,
 		CreatedAt: k.CreatedAt.UTC(), LastUsedAt: k.LastUsedAt,
 		ExpiresAt: k.ExpiresAt, RevokedAt: k.RevokedAt,
-		Spec: k.Spec, MaxInstances: k.MaxInstances, WorkspaceID: k.WorkspaceID,
+		Spec: spec, MaxInstances: k.MaxInstances, WorkspaceID: k.WorkspaceID,
 		ViewOnly: k.ViewOnly, Develop: k.Develop, BoundID: k.BoundID,
 	}
-	if len(k.ACL) > 0 {
-		_ = json.Unmarshal(k.ACL, &out.ACL)
+	if k.ACL != nil && *k.ACL != "" {
+		_ = json.Unmarshal([]byte(*k.ACL), &out.ACL)
 	}
 	utcPtr := func(t *time.Time) *time.Time {
 		if t == nil {
@@ -289,6 +359,7 @@ func (r instanceRow) toStore() *store.Instance {
 
 type execRow struct {
 	ID              string `gorm:"primaryKey"`
+	WorkspaceID     string `gorm:"index:idx_executions_ws_id"`
 	InstanceID      string `gorm:"index:idx_executions_instance_created"`
 	UserID          string
 	CodeSHA256      string
@@ -322,7 +393,7 @@ func displaysBytes(s string) []byte {
 
 func (r execRow) toStore() *store.Execution {
 	return &store.Execution{
-		ID: r.ID, InstanceID: r.InstanceID, UserID: r.UserID,
+		ID: r.ID, WorkspaceID: r.WorkspaceID, InstanceID: r.InstanceID, UserID: r.UserID,
 		CodeSHA256: r.CodeSHA256, CodeSnippet: r.CodeSnippet, Code: r.Code,
 		Status:          types.ExecStatus(r.Status),
 		ErrorType:       types.ExecErrorType(r.ErrorType),
@@ -560,16 +631,24 @@ func (d *sqlDB) CreateAPIKey(ctx context.Context, k *store.APIKey) error {
 	if k.CreatedAt.IsZero() {
 		k.CreatedAt = time.Now().UTC()
 	}
-	acl, _ := json.Marshal(k.ACL)
-	if k.ACL.Empty() {
-		acl = nil
+	var aclPtr *string
+	if !k.ACL.Empty() {
+		if acl, err := json.Marshal(k.ACL); err == nil && len(acl) > 0 {
+			s := string(acl)
+			aclPtr = &s
+		}
+	}
+	var specPtr *string
+	if len(k.Spec) > 0 {
+		s := string(k.Spec)
+		specPtr = &s
 	}
 	row := keyRow{
 		ID: k.ID, UserID: k.UserID, Name: k.Name, Prefix: k.Prefix, Hash: k.Hash,
-		ViewOnly: k.ViewOnly, Develop: k.Develop, ACL: acl,
+		ViewOnly: k.ViewOnly, Develop: k.Develop, ACL: aclPtr,
 		CreatedAt: k.CreatedAt.UTC(), LastUsedAt: k.LastUsedAt,
 		ExpiresAt: k.ExpiresAt, RevokedAt: k.RevokedAt,
-		Spec: k.Spec, MaxInstances: k.MaxInstances, WorkspaceID: k.WorkspaceID,
+		Spec: specPtr, MaxInstances: k.MaxInstances, WorkspaceID: k.WorkspaceID,
 		BoundID: k.BoundID,
 	}
 	return mapWriteErr(gorm.G[keyRow](d.g).Create(ctx, &row))
@@ -596,17 +675,23 @@ func (d *sqlDB) GetAPIKeyByHash(ctx context.Context, hash string) (*store.APIKey
 	return row.toStore(), nil
 }
 
-func (d *sqlDB) GetAPIKey(ctx context.Context, id string) (*store.APIKey, error) {
-	row, err := gorm.G[keyRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetAPIKey(ctx context.Context, workspaceID, id string) (*store.APIKey, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[keyRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
 	return row.toStore(), nil
 }
 
-func (d *sqlDB) RevokeAPIKey(ctx context.Context, userID, id string) error {
+func (d *sqlDB) RevokeAPIKey(ctx context.Context, workspaceID, userID, id string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
+	}
 	n, err := gorm.G[keyRow](d.g).
-		Where("id = ? AND user_id = ? AND revoked_at IS NULL", id, userID).
+		Where("workspace_id = ? AND id = ? AND user_id = ? AND revoked_at IS NULL", workspaceID, id, userID).
 		Update(ctx, "revoked_at", time.Now().UTC())
 	if err != nil {
 		return err
@@ -710,8 +795,11 @@ func (d *sqlDB) CreateInstance(ctx context.Context, in *store.Instance) error {
 	})
 }
 
-func (d *sqlDB) GetInstance(ctx context.Context, id string) (*store.Instance, error) {
-	row, err := gorm.G[instanceRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetInstance(ctx context.Context, workspaceID, id string) (*store.Instance, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[instanceRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -731,6 +819,17 @@ func (d *sqlDB) ListInstances(ctx context.Context, f store.InstanceFilter) ([]*s
 	}
 	if f.KeyInstanceID != "" {
 		q = q.Where("id = ?", f.KeyInstanceID)
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = store.DefaultInstanceListLimit
+	}
+	if limit > store.MaxInstanceListLimit {
+		limit = store.MaxInstanceListLimit
+	}
+	q = q.Limit(limit)
+	if f.Offset > 0 {
+		q = q.Offset(f.Offset)
 	}
 	rows, err := q.Find(ctx)
 	if err != nil {
@@ -775,14 +874,23 @@ func (d *sqlDB) UpdateInstance(ctx context.Context, in *store.Instance) error {
 	if err != nil {
 		return err
 	}
-	_, err = gorm.G[instanceRow](d.g).Where("id = ?", in.ID).Set(
+	if in.WorkspaceID == "" {
+		return store.ErrNotFound
+	}
+	n, err := gorm.G[instanceRow](d.g).Where("workspace_id = ? AND id = ?", in.WorkspaceID, in.ID).Set(
 		col("labels", string(lj)),
 		col("status", string(in.Status)),
 		col("last_active_at", in.LastActiveAt.UTC()),
 		col("expires_at", in.ExpiresAt.UTC()),
 		col("ended_at", in.EndedAt),
 	).Update(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 func (d *sqlDB) SettleInstance(ctx context.Context, id string, status types.InstanceStatus, endedAt time.Time) error {
@@ -878,7 +986,11 @@ func (d *sqlDB) ClaimInstanceOp(ctx context.Context, id, token string, ttl time.
 		}
 		return nil, store.ErrConflict
 	}
-	return d.GetInstance(ctx, id)
+	row, err := gorm.G[instanceRow](d.g).Where("id = ? AND op_token = ?", id, token).Take(ctx)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	return row.toStore(), nil
 }
 
 func (d *sqlDB) RefreshInstanceOp(ctx context.Context, id, token string, ttl time.Duration) (bool, error) {
@@ -1355,8 +1467,15 @@ func (d *sqlDB) CreateExecution(ctx context.Context, e *store.Execution) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
+	wsID := e.WorkspaceID
+	if wsID == "" && e.InstanceID != "" {
+		if loc, err := d.LocateTenantResource(ctx, store.ResourceInstance, e.InstanceID); err == nil {
+			wsID = loc.WorkspaceID
+			e.WorkspaceID = wsID
+		}
+	}
 	return gorm.G[execRow](d.g).Create(ctx, &execRow{
-		ID: e.ID, InstanceID: e.InstanceID, UserID: e.UserID,
+		ID: e.ID, WorkspaceID: wsID, InstanceID: e.InstanceID, UserID: e.UserID,
 		CodeSHA256: e.CodeSHA256, CodeSnippet: e.CodeSnippet, Code: e.Code,
 		Status: string(e.Status), ErrorType: string(e.ErrorType),
 		DurationMs: e.DurationMs, Steps: int64(e.Steps),
@@ -1369,19 +1488,25 @@ func (d *sqlDB) CreateExecution(ctx context.Context, e *store.Execution) error {
 	})
 }
 
-func (d *sqlDB) GetExecution(ctx context.Context, id string) (*store.Execution, error) {
-	row, err := gorm.G[execRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetExecution(ctx context.Context, workspaceID, id string) (*store.Execution, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[execRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
 	return row.toStore(), nil
 }
 
-func (d *sqlDB) ListExecutions(ctx context.Context, instanceID string, limit int) ([]*store.Execution, error) {
+func (d *sqlDB) ListExecutions(ctx context.Context, workspaceID, instanceID string, limit int) ([]*store.Execution, error) {
+	if workspaceID == "" {
+		return []*store.Execution{}, nil
+	}
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := gorm.G[execRow](d.g).Where("instance_id = ?", instanceID).
+	rows, err := gorm.G[execRow](d.g).Where("workspace_id = ? AND instance_id = ?", workspaceID, instanceID).
 		Order("created_at DESC").Limit(limit).Find(ctx)
 	if err != nil {
 		return nil, err
@@ -1395,35 +1520,88 @@ func (d *sqlDB) ListExecutions(ctx context.Context, instanceID string, limit int
 
 // --- audit ---
 
+const auditInsertBatchSize = 100
+
 func (d *sqlDB) InsertAuditEvents(ctx context.Context, evs []store.AuditEvent) error {
 	if len(evs) == 0 {
 		return nil
 	}
-	return d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, e := range evs {
-			if !e.Decision.Valid() || !e.Phase.Valid() || !e.Capability.Valid() {
-				return fmt.Errorf("gormstore: invalid audit decision/phase/capability %q/%q/%q",
-					e.Decision, e.Phase, e.Capability)
-			}
-			if e.ID == "" {
-				e.ID = store.NewID(store.PrefixAudit)
-			}
-			if e.WorkspaceID == "" {
-				return fmt.Errorf("gormstore: audit event %s workspace_id required", e.ID)
-			}
-			row := auditRow{
-				ID: e.ID, Ts: e.Ts.UTC(), UserID: e.UserID,
-				InstanceID: e.InstanceID, WorkspaceID: e.WorkspaceID, ExecID: e.ExecID,
-				Capability: string(e.Capability), Op: string(e.Op),
-				Args: e.Args, Phase: string(e.Phase), Decision: string(e.Decision),
-				Reason: e.Reason, Error: e.Error, DurationMs: e.DurationMs,
-			}
-			if err := gorm.G[auditRow](tx).Create(ctx, &row); err != nil {
-				return err
-			}
+	rows := make([]auditRow, 0, len(evs))
+	for _, e := range evs {
+		if !e.Decision.Valid() || !e.Phase.Valid() || !e.Capability.Valid() {
+			return fmt.Errorf("gormstore: invalid audit decision/phase/capability %q/%q/%q",
+				e.Decision, e.Phase, e.Capability)
 		}
-		return nil
+		if e.ID == "" {
+			e.ID = store.NewID(store.PrefixAudit)
+		}
+		if e.WorkspaceID == "" {
+			return fmt.Errorf("gormstore: audit event %s workspace_id required", e.ID)
+		}
+		rows = append(rows, auditRow{
+			ID: e.ID, Ts: e.Ts.UTC(), UserID: e.UserID,
+			InstanceID: e.InstanceID, WorkspaceID: e.WorkspaceID, ExecID: e.ExecID,
+			Capability: string(e.Capability), Op: string(e.Op),
+			Args: e.Args, Phase: string(e.Phase), Decision: string(e.Decision),
+			Reason: e.Reason, Error: e.Error, DurationMs: e.DurationMs,
+		})
+	}
+	return d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return tx.CreateInBatches(rows, auditInsertBatchSize).Error
 	})
+}
+
+// scanTime scans SQLite string/byte timestamps and PostgreSQL time.Time values
+// reliably even from subqueries where SQLite omits declared column affinity.
+type scanTime struct {
+	time.Time
+}
+
+func (st scanTime) Value() (driver.Value, error) {
+	return st.Time.UTC(), nil
+}
+
+func (st *scanTime) Scan(src any) error {
+	if src == nil {
+		st.Time = time.Time{}
+		return nil
+	}
+	switch v := src.(type) {
+	case time.Time:
+		st.Time = v.UTC()
+		return nil
+	case []byte:
+		return st.parseString(string(v))
+	case string:
+		return st.parseString(v)
+	default:
+		return fmt.Errorf("gormstore: cannot scan %T into time", src)
+	}
+}
+
+func (st *scanTime) parseString(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		st.Time = time.Time{}
+		return nil
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999+00:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			st.Time = t.UTC()
+			return nil
+		}
+	}
+	return fmt.Errorf("gormstore: unrecognized timestamp %q", s)
 }
 
 func (d *sqlDB) ExecutionActivity(ctx context.Context, ids []string) (map[string]*store.ExecActivity, error) {
@@ -1431,37 +1609,64 @@ func (d *sqlDB) ExecutionActivity(ctx context.Context, ids []string) (map[string
 	if len(ids) == 0 {
 		return out, nil
 	}
-	var rows []struct {
+	// Compute counts in SQL so the API never loads full execution history into memory.
+	var aggRows []struct {
 		InstanceID string
-		Status     string
-		ErrorType  string
-		CreatedAt  time.Time
+		Runs       int
+		DeniedRuns int
+		FailedRuns int
 	}
-	err := d.g.WithContext(ctx).Table("executions").
-		Select("instance_id, status, error_type, created_at").
-		Where("instance_id IN ?", ids).
-		Order("created_at DESC").Scan(&rows).Error
+	err := d.g.WithContext(ctx).Raw(
+		`SELECT instance_id,
+		        COUNT(*) AS runs,
+		        COALESCE(SUM(CASE WHEN status = ? AND error_type = ? THEN 1 ELSE 0 END), 0) AS denied_runs,
+		        COALESCE(SUM(CASE WHEN status = ? AND error_type <> ? THEN 1 ELSE 0 END), 0) AS failed_runs
+		 FROM executions
+		 WHERE instance_id IN ?
+		 GROUP BY instance_id`,
+		string(types.ExecError), string(types.ErrPolicyDenied),
+		string(types.ExecError), string(types.ErrPolicyDenied),
+		ids,
+	).Scan(&aggRows).Error
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
-		a := out[r.InstanceID]
-		if a == nil {
-			a = &store.ExecActivity{InstanceID: r.InstanceID}
-			out[r.InstanceID] = a
+	for _, r := range aggRows {
+		out[r.InstanceID] = &store.ExecActivity{
+			InstanceID: r.InstanceID,
+			Runs:       r.Runs,
+			DeniedRuns: r.DeniedRuns,
+			FailedRuns: r.FailedRuns,
 		}
-		a.Runs++
-		if a.LastRunAt == nil {
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	// Fetch only the single most recent execution per instance via window function.
+	var latestRows []struct {
+		InstanceID string
+		Status     string
+		CreatedAt  scanTime
+	}
+	err = d.g.WithContext(ctx).Raw(
+		`SELECT instance_id, status, created_at
+		 FROM (
+		     SELECT instance_id, status, created_at,
+		            ROW_NUMBER() OVER (PARTITION BY instance_id ORDER BY created_at DESC, id DESC) AS rn
+		     FROM executions
+		     WHERE instance_id IN ?
+		 ) ranked
+		 WHERE rn = 1`,
+		ids,
+	).Scan(&latestRows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range latestRows {
+		if a := out[r.InstanceID]; a != nil {
 			t := r.CreatedAt.UTC()
 			a.LastRunAt = &t
 			a.LastStatus = r.Status
-		}
-		if r.Status == string(types.ExecError) {
-			if r.ErrorType == string(types.ErrPolicyDenied) {
-				a.DeniedRuns++
-			} else {
-				a.FailedRuns++
-			}
 		}
 	}
 	return out, nil
@@ -1482,9 +1687,14 @@ func (d *sqlDB) ListAuditEvents(ctx context.Context, f store.AuditFilter) ([]*st
 	if f.Before != nil {
 		q = q.Where("ts < ?", f.Before.UTC())
 	}
-	if f.Limit > 0 {
-		q = q.Limit(f.Limit)
+	limit := f.Limit
+	if limit <= 0 {
+		limit = store.DefaultAuditListLimit
 	}
+	if limit > store.MaxAuditListLimit {
+		limit = store.MaxAuditListLimit
+	}
+	q = q.Limit(limit)
 	rows, err := q.Find(ctx)
 	if err != nil {
 		return nil, err
@@ -1517,8 +1727,11 @@ func (d *sqlDB) createPolicy(ctx context.Context, p *store.Policy) error {
 	return mapWriteErr(err)
 }
 
-func (d *sqlDB) GetPolicy(ctx context.Context, id string) (*store.Policy, error) {
-	row, err := gorm.G[policyRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetPolicy(ctx context.Context, workspaceID, id string) (*store.Policy, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[policyRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -1539,8 +1752,11 @@ func (d *sqlDB) ListPolicies(ctx context.Context, workspaceID string) ([]*store.
 }
 
 func (d *sqlDB) updatePolicy(ctx context.Context, p *store.Policy) error {
+	if p.WorkspaceID == "" {
+		return store.ErrNotFound
+	}
 	p.UpdatedAt = time.Now().UTC()
-	n, err := gorm.G[policyRow](d.g).Where("id = ?", p.ID).Set(
+	n, err := gorm.G[policyRow](d.g).Where("workspace_id = ? AND id = ?", p.WorkspaceID, p.ID).Set(
 		col("name", p.Name),
 		col("rego", p.Rego),
 		col("updated_at", p.UpdatedAt),
@@ -1554,9 +1770,18 @@ func (d *sqlDB) updatePolicy(ctx context.Context, p *store.Policy) error {
 	return nil
 }
 
-func (d *sqlDB) deletePolicy(ctx context.Context, id string) error {
-	_, err := gorm.G[policyRow](d.g).Where("id = ?", id).Delete(ctx)
-	return err
+func (d *sqlDB) deletePolicy(ctx context.Context, workspaceID, id string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
+	}
+	n, err := gorm.G[policyRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Delete(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // --- llm providers ---
@@ -1581,8 +1806,11 @@ func (d *sqlDB) createLLMProvider(ctx context.Context, p *store.LLMProvider) err
 	return mapWriteErr(err)
 }
 
-func (d *sqlDB) GetLLMProvider(ctx context.Context, id string) (*store.LLMProvider, error) {
-	row, err := gorm.G[llmProviderRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetLLMProvider(ctx context.Context, workspaceID, id string) (*store.LLMProvider, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[llmProviderRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -1603,12 +1831,15 @@ func (d *sqlDB) ListLLMProviders(ctx context.Context, workspaceID string) ([]*st
 }
 
 func (d *sqlDB) updateLLMProvider(ctx context.Context, p *store.LLMProvider) error {
+	if p.WorkspaceID == "" {
+		return store.ErrNotFound
+	}
 	p.UpdatedAt = time.Now().UTC()
 	mj, err := json.Marshal(p.Models)
 	if err != nil {
 		return err
 	}
-	n, err := gorm.G[llmProviderRow](d.g).Where("id = ?", p.ID).Set(
+	n, err := gorm.G[llmProviderRow](d.g).Where("workspace_id = ? AND id = ?", p.WorkspaceID, p.ID).Set(
 		col("name", p.Name),
 		col("source", p.Source),
 		col("sum", p.Sum),
@@ -1625,9 +1856,18 @@ func (d *sqlDB) updateLLMProvider(ctx context.Context, p *store.LLMProvider) err
 	return nil
 }
 
-func (d *sqlDB) deleteLLMProvider(ctx context.Context, id string) error {
-	_, err := gorm.G[llmProviderRow](d.g).Where("id = ?", id).Delete(ctx)
-	return err
+func (d *sqlDB) deleteLLMProvider(ctx context.Context, workspaceID, id string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
+	}
+	n, err := gorm.G[llmProviderRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Delete(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // --- secrets ---
@@ -1655,8 +1895,11 @@ func (d *sqlDB) createSecret(ctx context.Context, s *store.Secret) error {
 	return mapWriteErr(err)
 }
 
-func (d *sqlDB) GetSecret(ctx context.Context, id string) (*store.Secret, error) {
-	row, err := gorm.G[secretRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetSecret(ctx context.Context, workspaceID, id string) (*store.Secret, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[secretRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -1686,6 +1929,9 @@ func (d *sqlDB) ListSecrets(ctx context.Context, workspaceID string) ([]*store.S
 }
 
 func (d *sqlDB) updateSecret(ctx context.Context, s *store.Secret) error {
+	if s.WorkspaceID == "" {
+		return store.ErrNotFound
+	}
 	s.UpdatedAt = time.Now().UTC()
 	domains := s.AllowedDomains
 	if domains == nil {
@@ -1695,7 +1941,7 @@ func (d *sqlDB) updateSecret(ctx context.Context, s *store.Secret) error {
 	if err != nil {
 		return err
 	}
-	n, err := gorm.G[secretRow](d.g).Where("id = ?", s.ID).Set(
+	n, err := gorm.G[secretRow](d.g).Where("workspace_id = ? AND id = ?", s.WorkspaceID, s.ID).Set(
 		col("ciphertext", s.Ciphertext),
 		col("allowed_domains", string(dj)),
 		col("updated_at", s.UpdatedAt),
@@ -1709,9 +1955,18 @@ func (d *sqlDB) updateSecret(ctx context.Context, s *store.Secret) error {
 	return nil
 }
 
-func (d *sqlDB) deleteSecret(ctx context.Context, id string) error {
-	_, err := gorm.G[secretRow](d.g).Where("id = ?", id).Delete(ctx)
-	return err
+func (d *sqlDB) deleteSecret(ctx context.Context, workspaceID, id string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
+	}
+	n, err := gorm.G[secretRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Delete(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // --- workspaces ---
@@ -1733,7 +1988,7 @@ func (d *sqlDB) GetWorkspace(ctx context.Context, id string) (*store.Workspace, 
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
-	return &store.Workspace{ID: w.ID, Name: w.Name, Personal: w.Personal, CreatedAt: w.CreatedAt.UTC()}, nil
+	return w.toStore(), nil
 }
 
 func (d *sqlDB) AddMember(ctx context.Context, m *store.Member) error {
@@ -1763,7 +2018,7 @@ func (d *sqlDB) ListMemberships(ctx context.Context, userID string) ([]*store.Me
 			return nil, mapNotFound(err)
 		}
 		out = append(out, &store.Membership{
-			Workspace: &store.Workspace{ID: w.ID, Name: w.Name, Personal: w.Personal, CreatedAt: w.CreatedAt.UTC()},
+			Workspace: w.toStore(),
 			Role:      types.Role(r.Role),
 		})
 	}
@@ -1792,20 +2047,30 @@ func (d *sqlDB) CreateShare(ctx context.Context, sh *store.Share) error {
 	if sh.CreatedAt.IsZero() {
 		sh.CreatedAt = time.Now().UTC()
 	}
+	wsID := sh.WorkspaceID
+	if wsID == "" && sh.InstanceID != "" {
+		if loc, err := d.LocateTenantResource(ctx, store.ResourceInstance, sh.InstanceID); err == nil {
+			wsID = loc.WorkspaceID
+			sh.WorkspaceID = wsID
+		}
+	}
 	// Upsert: the share role can be updated by re-adding.
 	err := gorm.G[shareRow](d.g, clause.OnConflict{
 		Columns:   []clause.Column{{Name: "instance_id"}, {Name: "user_id"}},
-		DoUpdates: clause.Set{col("role", sh.Role)},
+		DoUpdates: clause.Set{col("role", sh.Role), col("workspace_id", wsID)},
 	}).Create(ctx, &shareRow{
-		InstanceID: sh.InstanceID, UserID: sh.UserID, Role: string(sh.Role),
+		WorkspaceID: wsID, InstanceID: sh.InstanceID, UserID: sh.UserID, Role: string(sh.Role),
 		CreatedBy: sh.CreatedBy, CreatedAt: sh.CreatedAt.UTC(),
 	})
 	return mapWriteErr(err)
 }
 
-func (d *sqlDB) DeleteShare(ctx context.Context, instanceID, userID string) error {
+func (d *sqlDB) DeleteShare(ctx context.Context, workspaceID, instanceID, userID string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
+	}
 	n, err := gorm.G[shareRow](d.g).
-		Where("instance_id = ? AND user_id = ?", instanceID, userID).Delete(ctx)
+		Where("workspace_id = ? AND instance_id = ? AND user_id = ?", workspaceID, instanceID, userID).Delete(ctx)
 	if err != nil {
 		return err
 	}
@@ -1815,30 +2080,37 @@ func (d *sqlDB) DeleteShare(ctx context.Context, instanceID, userID string) erro
 	return nil
 }
 
-func (d *sqlDB) GetShare(ctx context.Context, instanceID, userID string) (*store.Share, error) {
+func (d *sqlDB) GetShare(ctx context.Context, workspaceID, instanceID, userID string) (*store.Share, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
 	row, err := gorm.G[shareRow](d.g).
-		Where("instance_id = ? AND user_id = ?", instanceID, userID).Take(ctx)
+		Where("workspace_id = ? AND instance_id = ? AND user_id = ?", workspaceID, instanceID, userID).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
-	return &store.Share{InstanceID: row.InstanceID, UserID: row.UserID,
+	return &store.Share{WorkspaceID: row.WorkspaceID, InstanceID: row.InstanceID, UserID: row.UserID,
 		Role: types.Role(row.Role), CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt.UTC()}, nil
 }
 
-func (d *sqlDB) ListShares(ctx context.Context, instanceID string) ([]*store.ShareInfo, error) {
+func (d *sqlDB) ListShares(ctx context.Context, workspaceID, instanceID string) ([]*store.ShareInfo, error) {
+	if workspaceID == "" {
+		return []*store.ShareInfo{}, nil
+	}
 	var rows []struct {
-		InstanceID string
-		UserID     string
-		Role       string
-		CreatedBy  string
-		CreatedAt  time.Time
-		Email      string
-		Name       string
+		WorkspaceID string
+		InstanceID  string
+		UserID      string
+		Role        string
+		CreatedBy   string
+		CreatedAt   time.Time
+		Email       string
+		Name        string
 	}
 	err := d.g.WithContext(ctx).Table("shares").
 		Select("shares.*, users.email AS email, users.name AS name").
 		Joins("LEFT JOIN users ON users.id = shares.user_id").
-		Where("shares.instance_id = ?", instanceID).
+		Where("shares.workspace_id = ? AND shares.instance_id = ?", workspaceID, instanceID).
 		Order("shares.created_at").Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -1846,7 +2118,7 @@ func (d *sqlDB) ListShares(ctx context.Context, instanceID string) ([]*store.Sha
 	out := make([]*store.ShareInfo, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, &store.ShareInfo{
-			Share: store.Share{InstanceID: r.InstanceID, UserID: r.UserID,
+			Share: store.Share{WorkspaceID: r.WorkspaceID, InstanceID: r.InstanceID, UserID: r.UserID,
 				Role: types.Role(r.Role), CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt.UTC()},
 			Email: r.Email, Name: r.Name,
 		})
@@ -1861,7 +2133,7 @@ func (d *sqlDB) ListSharedInstances(ctx context.Context, userID string) ([]*stor
 	}
 	out := make([]*store.Share, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, &store.Share{InstanceID: r.InstanceID, UserID: r.UserID,
+		out = append(out, &store.Share{WorkspaceID: r.WorkspaceID, InstanceID: r.InstanceID, UserID: r.UserID,
 			Role: types.Role(r.Role), CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt.UTC()})
 	}
 	return out, nil
@@ -2047,32 +2319,19 @@ func (d *sqlDB) CreatePolicy(ctx context.Context, p *store.Policy) error {
 }
 
 func (d *sqlDB) UpdatePolicy(ctx context.Context, p *store.Policy) error {
-	// Resolve the ACTUAL owning workspace — a caller-supplied
-	// workspace_id can't steer the lock onto the wrong workspace.
-	row, err := gorm.G[policyRow](d.g).Where("id = ?", p.ID).Take(ctx)
-	if err != nil {
-		return mapNotFound(err)
-	}
-	ws := row.WorkspaceID
-	if p.WorkspaceID != "" && p.WorkspaceID != ws {
+	if p.WorkspaceID == "" {
 		return store.ErrNotFound
 	}
-	return d.workspaceWrite(ctx, ws, func(tx *sqlDB) error {
-		p2 := *p
-		p2.WorkspaceID = ws
-		return tx.updatePolicy(ctx, &p2)
+	return d.workspaceWrite(ctx, p.WorkspaceID, func(tx *sqlDB) error {
+		return tx.updatePolicy(ctx, p)
 	})
 }
 
-func (d *sqlDB) DeletePolicy(ctx context.Context, id string) error {
-	row, err := gorm.G[policyRow](d.g).Where("id = ?", id).Take(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
+func (d *sqlDB) DeletePolicy(ctx context.Context, workspaceID, id string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
 	}
-	if err != nil {
-		return err
-	}
-	return d.workspaceWrite(ctx, row.WorkspaceID, func(tx *sqlDB) error { return tx.deletePolicy(ctx, id) })
+	return d.workspaceWrite(ctx, workspaceID, func(tx *sqlDB) error { return tx.deletePolicy(ctx, workspaceID, id) })
 }
 
 func (d *sqlDB) CreateLLMProvider(ctx context.Context, p *store.LLMProvider) error {
@@ -2080,30 +2339,19 @@ func (d *sqlDB) CreateLLMProvider(ctx context.Context, p *store.LLMProvider) err
 }
 
 func (d *sqlDB) UpdateLLMProvider(ctx context.Context, p *store.LLMProvider) error {
-	row, err := gorm.G[llmProviderRow](d.g).Where("id = ?", p.ID).Take(ctx)
-	if err != nil {
-		return mapNotFound(err)
-	}
-	ws := row.WorkspaceID
-	if p.WorkspaceID != "" && p.WorkspaceID != ws {
+	if p.WorkspaceID == "" {
 		return store.ErrNotFound
 	}
-	return d.workspaceWrite(ctx, ws, func(tx *sqlDB) error {
-		p2 := *p
-		p2.WorkspaceID = ws
-		return tx.updateLLMProvider(ctx, &p2)
+	return d.workspaceWrite(ctx, p.WorkspaceID, func(tx *sqlDB) error {
+		return tx.updateLLMProvider(ctx, p)
 	})
 }
 
-func (d *sqlDB) DeleteLLMProvider(ctx context.Context, id string) error {
-	row, err := gorm.G[llmProviderRow](d.g).Where("id = ?", id).Take(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
+func (d *sqlDB) DeleteLLMProvider(ctx context.Context, workspaceID, id string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
 	}
-	if err != nil {
-		return err
-	}
-	return d.workspaceWrite(ctx, row.WorkspaceID, func(tx *sqlDB) error { return tx.deleteLLMProvider(ctx, id) })
+	return d.workspaceWrite(ctx, workspaceID, func(tx *sqlDB) error { return tx.deleteLLMProvider(ctx, workspaceID, id) })
 }
 
 func (d *sqlDB) CreateSecret(ctx context.Context, s *store.Secret) error {
@@ -2111,28 +2359,17 @@ func (d *sqlDB) CreateSecret(ctx context.Context, s *store.Secret) error {
 }
 
 func (d *sqlDB) UpdateSecret(ctx context.Context, s *store.Secret) error {
-	row, err := gorm.G[secretRow](d.g).Where("id = ?", s.ID).Take(ctx)
-	if err != nil {
-		return mapNotFound(err)
-	}
-	ws := row.WorkspaceID
-	if s.WorkspaceID != "" && s.WorkspaceID != ws {
+	if s.WorkspaceID == "" {
 		return store.ErrNotFound
 	}
-	return d.workspaceWrite(ctx, ws, func(tx *sqlDB) error {
-		s2 := *s
-		s2.WorkspaceID = ws
-		return tx.updateSecret(ctx, &s2)
+	return d.workspaceWrite(ctx, s.WorkspaceID, func(tx *sqlDB) error {
+		return tx.updateSecret(ctx, s)
 	})
 }
 
-func (d *sqlDB) DeleteSecret(ctx context.Context, id string) error {
-	row, err := gorm.G[secretRow](d.g).Where("id = ?", id).Take(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
+func (d *sqlDB) DeleteSecret(ctx context.Context, workspaceID, id string) error {
+	if workspaceID == "" {
+		return store.ErrNotFound
 	}
-	if err != nil {
-		return err
-	}
-	return d.workspaceWrite(ctx, row.WorkspaceID, func(tx *sqlDB) error { return tx.deleteSecret(ctx, id) })
+	return d.workspaceWrite(ctx, workspaceID, func(tx *sqlDB) error { return tx.deleteSecret(ctx, workspaceID, id) })
 }

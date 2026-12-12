@@ -21,7 +21,7 @@ func (s *Service) Versions(ctx context.Context, a service.Actor, id string) ([]*
 	if err != nil {
 		return nil, err
 	}
-	vers, err := s.o.Store.ListModuleVersions(ctx, m.ID)
+	vers, err := s.o.Store.ListModuleVersions(ctx, m.WorkspaceID, m.ID)
 	if err != nil {
 		return nil, service.Internal(err)
 	}
@@ -38,7 +38,7 @@ func (s *Service) Version(ctx context.Context, a service.Actor, id string, versi
 	if err != nil {
 		return nil, err
 	}
-	v, err := s.o.Store.GetModuleVersion(ctx, m.ID, version)
+	v, err := s.o.Store.GetModuleVersion(ctx, m.WorkspaceID, m.ID, version)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -57,7 +57,7 @@ func (s *Service) Compare(ctx context.Context, a service.Actor, id string, base 
 	}
 	var baseArt *review.Artifact
 	if base > 0 {
-		bv, err := s.o.Store.GetModuleVersion(ctx, m.ID, base)
+		bv, err := s.o.Store.GetModuleVersion(ctx, m.WorkspaceID, m.ID, base)
 		if err != nil {
 			return nil, fail(err)
 		}
@@ -81,7 +81,7 @@ func (s *Service) Compare(ctx context.Context, a service.Actor, id string, base 
 		if perr != nil || hv < 1 {
 			return nil, service.BadRequest(`head must be a version number or "draft"`)
 		}
-		hv2, err := s.o.Store.GetModuleVersion(ctx, m.ID, hv)
+		hv2, err := s.o.Store.GetModuleVersion(ctx, m.WorkspaceID, m.ID, hv)
 		if err != nil {
 			return nil, fail(err)
 		}
@@ -104,7 +104,7 @@ func (s *Service) Restore(ctx context.Context, a service.Actor, id string, versi
 	if err != nil {
 		return nil, err
 	}
-	v, err := s.o.Store.GetModuleVersion(ctx, m.ID, version)
+	v, err := s.o.Store.GetModuleVersion(ctx, m.WorkspaceID, m.ID, version)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -119,7 +119,7 @@ func (s *Service) Restore(ctx context.Context, a service.Actor, id string, versi
 		return nil, fail(store.ErrModuleDraftConflict)
 	}
 	next.DraftVersion = m.DraftVersion + 1
-	latest, err := s.latest(ctx, id)
+	latest, err := s.latest(ctx, m.WorkspaceID, id)
 	if err != nil {
 		return nil, err
 	}

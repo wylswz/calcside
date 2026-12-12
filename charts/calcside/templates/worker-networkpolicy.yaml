@@ -1,0 +1,65 @@
+{{- if .Values.worker.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "calcside.fullname" . }}-worker
+  labels:
+    {{- include "calcside.worker.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "calcside.worker.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "calcside.api.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 8090
+          protocol: TCP
+  egress:
+    # DNS resolution inside the cluster.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Worker registration, sync, prepare and ext-tree callbacks to internal API listener.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "calcside.api.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 8081
+          protocol: TCP
+    {{- if .Values.worker.networkPolicy.allowPublicEgress }}
+    # Public internet egress only: denies cloud metadata (169.254.0.0/16),
+    # loopback, CGNAT, and RFC1918 cluster/private ranges by default.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - port: 80
+          protocol: TCP
+        - port: 443
+          protocol: TCP
+    {{- end }}
+    {{- range .Values.worker.networkPolicy.extraEgressCIDRs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+    {{- end }}
+    {{- with .Values.worker.networkPolicy.extraEgressRules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

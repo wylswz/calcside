@@ -44,37 +44,6 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: 30
-      {{- if .Values.migrations.enabled }}
-      initContainers:
-        - name: migrate
-          image: {{ include "calcside.migrationImage" . }}
-          imagePullPolicy: {{ .Values.migrations.image.pullPolicy }}
-          args:
-            - migrate
-            - apply
-            - --env
-            - {{ .Values.database.driver }}
-          workingDir: /
-          env:
-            - name: HOME
-              value: /tmp
-            - name: ATLAS_DB_URL
-              {{- if eq .Values.database.driver "sqlite" }}
-              value: {{ printf "sqlite://%s" .Values.database.sqlite.path | quote }}
-              {{- else }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "calcside.postgresSecretName" . }}
-                  key: {{ include "calcside.postgresSecretKey" . }}
-              {{- end }}
-          volumeMounts:
-            - name: data
-              mountPath: /data
-          securityContext:
-            {{- toYaml .Values.migrations.securityContext | nindent 12 }}
-          resources:
-            {{- toYaml .Values.migrations.resources | nindent 12 }}
-      {{- end }}
       containers:
         - name: calcside
           image: {{ include "calcside.image" . }}
@@ -85,11 +54,36 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            - name: internal
+              containerPort: 8081
+              protocol: TCP
           env:
             - name: CALCSIDE_ADDR
               value: ":8080"
+            - name: CALCSIDE_INTERNAL_ADDR
+              value: ":8081"
+            - name: CALCSIDE_DUAL_MOUNT_INTERNAL
+              value: {{ .Values.config.dualMountInternal | quote }}
+            {{- with .Values.config.workerAllowCIDRs }}
+            - name: CALCSIDE_WORKER_ALLOW_CIDRS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.config.workerAllowDNSSuffixes }}
+            - name: CALCSIDE_WORKER_ALLOW_DNS_SUFFIXES
+              value: {{ join "," . | quote }}
+            {{- end }}
             - name: CALCSIDE_STORE
               value: {{ .Values.database.driver | quote }}
+            - name: CALCSIDE_DB_MAX_OPEN_CONNS
+              value: {{ .Values.database.pool.maxOpenConns | int64 | quote }}
+            - name: CALCSIDE_DB_MAX_IDLE_CONNS
+              value: {{ .Values.database.pool.maxIdleConns | int64 | quote }}
+            - name: CALCSIDE_DB_CONN_MAX_LIFETIME
+              value: {{ .Values.database.pool.connMaxLifetime | quote }}
+            - name: CALCSIDE_DB_CONN_MAX_IDLE_TIME
+              value: {{ .Values.database.pool.connMaxIdleTime | quote }}
+            - name: CALCSIDE_DB_SIMPLE_PROTOCOL
+              value: {{ .Values.database.pool.simpleProtocol | quote }}
             - name: CALCSIDE_DSN
               {{- if eq .Values.database.driver "sqlite" }}
               value: {{ .Values.database.sqlite.path | quote }}
@@ -140,6 +134,38 @@ spec:
                 secretKeyRef:
                   name: {{ include "calcside.secretName" . }}
                   key: worker-shared-key
+            - name: CALCSIDE_OBJECT_STORE_PROVIDER
+              value: {{ .Values.cloud.objectStore.provider | quote }}
+            {{- with .Values.cloud.objectStore.localDir }}
+            - name: CALCSIDE_OBJECT_STORE_LOCAL_DIR
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CALCSIDE_OBJECT_STORE_MAX_BYTES
+              value: {{ .Values.cloud.objectStore.maxBytes | int64 | quote }}
+            - name: CALCSIDE_OBJECT_STORE_MAX_COUNT
+              value: {{ .Values.cloud.objectStore.maxCount | int64 | quote }}
+            {{- with .Values.cloud.objectStore.gcpBucket }}
+            - name: CALCSIDE_GCP_BUCKET
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CALCSIDE_KEY_PROVIDER
+              value: {{ .Values.cloud.keyProvider.provider | quote }}
+            {{- with .Values.cloud.keyProvider.gcpKMSKey }}
+            - name: CALCSIDE_GCP_KMS_KEY
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CALCSIDE_SECRET_SOURCE
+              value: {{ .Values.cloud.secretSource.provider | quote }}
+            {{- with .Values.cloud.secretSource.localOperatorDir }}
+            - name: CALCSIDE_SECRET_SOURCE_LOCAL_DIR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.cloud.secretSource.gcpProject }}
+            - name: CALCSIDE_GCP_PROJECT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CALCSIDE_GCP_SECRET_PREFIX
+              value: {{ .Values.cloud.secretSource.gcpSecretPrefix | quote }}
             {{- if .Values.render.enabled }}
             - name: CALCSIDE_RENDER_URL
               value: {{ printf "http://%s-render:8091" (include "calcside.fullname" .) | quote }}
@@ -157,6 +183,22 @@ spec:
               value: {{ .Values.limits.defaultTTL | quote }}
             - name: CALCSIDE_MAX_TTL
               value: {{ .Values.limits.maxTTL | quote }}
+            {{- if not (kindIs "invalid" .Values.limits.rateLimitCreatePerMin) }}
+            - name: CALCSIDE_RATE_LIMIT_CREATE_PER_MIN
+              value: {{ .Values.limits.rateLimitCreatePerMin | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.limits.rateLimitExecPerMin) }}
+            - name: CALCSIDE_RATE_LIMIT_EXEC_PER_MIN
+              value: {{ .Values.limits.rateLimitExecPerMin | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.limits.rateLimitPolicyPerMin) }}
+            - name: CALCSIDE_RATE_LIMIT_POLICY_PER_MIN
+              value: {{ .Values.limits.rateLimitPolicyPerMin | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.limits.rateLimitMCPPerMin) }}
+            - name: CALCSIDE_RATE_LIMIT_MCP_PER_MIN
+              value: {{ .Values.limits.rateLimitMCPPerMin | int64 | quote }}
+            {{- end }}
             - name: CALCSIDE_MAX_EXEC_TIMEOUT
               value: {{ .Values.limits.maxExecTimeout | quote }}
             - name: CALCSIDE_MAX_CONCURRENT_EXECS

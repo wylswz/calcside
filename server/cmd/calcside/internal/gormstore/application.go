@@ -81,9 +81,12 @@ func (d *sqlDB) CreateApplication(ctx context.Context, a *store.Application) err
 	return mapWriteErr(gorm.G[applicationRow](d.g).Create(ctx, appToRow(a)))
 }
 
-func (d *sqlDB) GetApplication(ctx context.Context, id string) (*store.Application, error) {
+func (d *sqlDB) GetApplication(ctx context.Context, workspaceID, id string) (*store.Application, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
 	row, err := gorm.G[applicationRow](d.g).
-		Where("id = ? AND deleted_at IS NULL", id).Take(ctx)
+		Where("workspace_id = ? AND id = ? AND deleted_at IS NULL", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -150,8 +153,10 @@ func (d *sqlDB) updateApplicationDraftLocked(ctx context.Context, a *store.Appli
 	var ok bool
 	err := d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ok = false
-		if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", a.ID).Error; err != nil {
-			return err
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", a.ID).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[applicationRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND workspace_id = ? AND deleted_at IS NULL", a.ID, a.WorkspaceID).Take(ctx)
@@ -200,9 +205,11 @@ func (d *sqlDB) publishApplicationLocked(ctx context.Context, workspaceID, id st
 	var pin *store.PersistentInstance
 	err := d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		pin = nil
-		// Lock the app row.
-		if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", id).Error; err != nil {
-			return err
+		// Lock the app row (SQLite needs a write before read; PostgreSQL uses FOR UPDATE).
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", id).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[applicationRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND workspace_id = ? AND deleted_at IS NULL", id, workspaceID).Take(ctx)
@@ -270,8 +277,10 @@ func (d *sqlDB) deleteApplicationLocked(ctx context.Context, workspaceID, id str
 	var ok bool
 	err := d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ok = false
-		if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", id).Error; err != nil {
-			return err
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", id).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[applicationRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND workspace_id = ? AND deleted_at IS NULL", id, workspaceID).Take(ctx)
@@ -321,9 +330,9 @@ func mustLabels(m map[string]string) string {
 
 // applicationReleaseRow is the immutable reviewed-publish history.
 type applicationReleaseRow struct {
-	ApplicationID string    `gorm:"column:application_id"`
+	ApplicationID string    `gorm:"primaryKey;column:application_id"`
 	WorkspaceID   string    `gorm:"column:workspace_id"`
-	Seq           int64     `gorm:"column:seq"`
+	Seq           int64     `gorm:"primaryKey;column:seq"`
 	ReleaseID     string    `gorm:"column:release_id"`
 	DraftVersion  int64     `gorm:"column:draft_version"`
 	PublishedBy   string    `gorm:"column:published_by"`
@@ -479,9 +488,11 @@ func (d *sqlDB) publishReviewedLocked(ctx context.Context, workspaceID, id strin
 		if err := (&sqlDB{g: tx}).LockWorkspace(ctx, workspaceID); err != nil {
 			return err
 		}
-		// App row write lock before any read.
-		if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", id).Error; err != nil {
-			return err
+		// App row write lock before any read on SQLite; PostgreSQL uses FOR UPDATE.
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE applications SET version = version WHERE id = ?", id).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[applicationRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND workspace_id = ? AND deleted_at IS NULL", id, workspaceID).Take(ctx)
@@ -600,8 +611,10 @@ func (d *sqlDB) RollbackApplicationRelease(ctx context.Context, workspaceID, app
 			if err := (&sqlDB{g: gtx}).LockWorkspace(ctx, workspaceID); err != nil {
 				return err
 			}
-			if err := gtx.Exec("UPDATE applications SET version = version WHERE id = ?", appID).Error; err != nil {
-				return err
+			if isSQLiteDB(gtx) {
+				if err := gtx.Exec("UPDATE applications SET version = version WHERE id = ?", appID).Error; err != nil {
+					return err
+				}
 			}
 			row, err := gorm.G[applicationRow](gtx, clause.Locking{Strength: "UPDATE"}).
 				Where("id = ? AND workspace_id = ? AND deleted_at IS NULL", appID, workspaceID).Take(ctx)

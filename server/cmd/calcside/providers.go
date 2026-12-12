@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"calcside/cmd/calcside/internal/api"
@@ -16,6 +20,7 @@ import (
 	"calcside/cmd/calcside/internal/config"
 	"calcside/cmd/calcside/internal/extensions"
 	_ "calcside/cmd/calcside/internal/gormstore"
+	"calcside/cmd/calcside/internal/guardrails"
 	mcpapi "calcside/cmd/calcside/internal/mcp"
 	"calcside/cmd/calcside/internal/render"
 	"calcside/cmd/calcside/internal/scheduler"
@@ -23,6 +28,7 @@ import (
 	appsvc "calcside/cmd/calcside/internal/service/application"
 	modsvc "calcside/cmd/calcside/internal/service/module"
 	policysvc "calcside/cmd/calcside/internal/service/policy"
+	"calcside/cmd/calcside/internal/service/retention"
 	runsvc "calcside/cmd/calcside/internal/service/run"
 	"calcside/cmd/calcside/internal/service/sandbox"
 	"calcside/cmd/calcside/internal/service/serving"
@@ -33,6 +39,9 @@ import (
 	capfs "calcside/internal/capability/fs"
 	capio "calcside/internal/capability/io"
 	capnet "calcside/internal/capability/net"
+	"calcside/internal/cloud"
+	cloudgcp "calcside/internal/cloud/gcp"
+	"calcside/internal/observability"
 	"calcside/internal/placement"
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/worker"
@@ -40,17 +49,179 @@ import (
 	webpkg "calcside/webdist"
 )
 
+// InternalServer is the cluster-internal HTTP listener serving /internal/v1/*
+// (worker registration, sync, prepare, ext tree callbacks) and /healthz.
+type InternalServer struct {
+	*http.Server
+}
+
+// ReadyState tracks API dependency readiness and graceful shutdown draining.
+type ReadyState struct {
+	draining atomic.Bool
+	st       store.Store
+	objStore cloud.ObjectStore
+}
+
+// SetDraining immediately marks the API unready so load balancers stop sending
+// new traffic during SIGTERM shutdown.
+func (r *ReadyState) SetDraining() {
+	if r != nil {
+		r.draining.Store(true)
+	}
+}
+
+// Check verifies the process is not draining and required DB + object-store
+// dependencies are reachable.
+func (r *ReadyState) Check(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	if r.draining.Load() {
+		return errors.New("draining")
+	}
+	if pinger, ok := r.st.(interface{ Ping(context.Context) error }); ok {
+		if err := pinger.Ping(ctx); err != nil {
+			return fmt.Errorf("database unready: %w", err)
+		}
+	}
+	if r.objStore != nil {
+		if err := r.objStore.Check(ctx); err != nil {
+			observability.DefaultMetrics.IncObjectStoreError()
+			return fmt.Errorf("object store unready: %w", err)
+		}
+	}
+	return nil
+}
+
 type application struct {
-	Server  *http.Server
-	Sandbox *sandbox.Service
+	Server   *http.Server
+	Internal *InternalServer
+	Ready    *ReadyState
+	Sandbox  *sandbox.Service
 	// Serving is the persistent-instance scheduler.
 	Serving *serving.Service
 	// Runs is the EP-0016 durable-run dispatcher.
-	Runs *runsvc.Service
+	Runs         *runsvc.Service
+	Retention    *retention.Worker
+	ObjectStore  cloud.ObjectStore
+	KeyProvider  cloud.KeyProvider
+	SecretSource cloud.SecretSource
+}
+
+type workerKey string
+
+func provideSecretSource(ctx context.Context, cfg config.Config) (cloud.SecretSource, error) {
+	c := cfg.Cloud
+	if err := c.NormalizeAndValidate(); err != nil {
+		return nil, err
+	}
+	switch c.SecretSource {
+	case cloud.ProviderGCP:
+		return cloudgcp.NewSecretSource(ctx, cloudgcp.SecretSourceOptions{
+			Project: c.GCPProject,
+			Prefix:  c.GCPSecretPrefix,
+		})
+	default:
+		envPrefix := c.LocalSecretEnvPrefix
+		if envPrefix == "" && c.LocalOperatorDir == "" {
+			envPrefix = "CALCSIDE_"
+		}
+		return cloud.NewLocalSecretSource(cloud.LocalSecretSourceOptions{
+			OperatorDir: c.LocalOperatorDir,
+			TenantDir:   c.LocalTenantSecretDir,
+			EnvPrefix:   envPrefix,
+		})
+	}
+}
+
+func provideWorkerKey(ctx context.Context, cfg config.Config, secretSrc cloud.SecretSource) (workerKey, error) {
+	if cfg.WorkerKey != "" {
+		return workerKey(cfg.WorkerKey), nil
+	}
+	if cfg.Cloud.SecretSource == cloud.ProviderGCP || cfg.Cloud.LocalOperatorDir != "" {
+		vals, err := cloud.RequireOperatorSecrets(ctx, secretSrc, "worker_shared_key")
+		if err != nil {
+			return "", fmt.Errorf("worker shared key: %w", err)
+		}
+		return workerKey(vals["worker_shared_key"]), nil
+	}
+	return "", fmt.Errorf("--worker-key is required")
+}
+
+func provideObjectStore(ctx context.Context, cfg config.Config) (cloud.ObjectStore, func(), error) {
+	c := cfg.Cloud
+	if err := c.NormalizeAndValidate(); err != nil {
+		return nil, nil, err
+	}
+	switch c.ObjectStoreProvider {
+	case cloud.ProviderGCP:
+		st, err := cloudgcp.NewObjectStore(ctx, cloudgcp.ObjectStoreOptions{
+			Bucket:   c.GCPBucket,
+			MaxBytes: c.ObjectMaxBytes,
+			MaxCount: c.ObjectMaxCount,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return st, func() {}, nil
+	default:
+		dir := c.LocalObjectDir
+		cleanup := func() {}
+		if dir == "" {
+			tmp, err := os.MkdirTemp("", "calcside-objects-*")
+			if err != nil {
+				return nil, nil, fmt.Errorf("local object store temp dir: %w", err)
+			}
+			dir = tmp
+			cleanup = func() { _ = os.RemoveAll(tmp) }
+		}
+		st, err := cloud.NewLocalObjectStore(cloud.LocalObjectStoreOptions{
+			Dir:      dir,
+			MaxBytes: c.ObjectMaxBytes,
+			MaxCount: c.ObjectMaxCount,
+		})
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		return st, cleanup, nil
+	}
+}
+
+func provideKeyProvider(ctx context.Context, cfg config.Config, secretSrc cloud.SecretSource) (cloud.KeyProvider, error) {
+	c := cfg.Cloud
+	if err := c.NormalizeAndValidate(); err != nil {
+		return nil, err
+	}
+	switch c.KeyProvider {
+	case cloud.ProviderGCP:
+		return cloudgcp.NewKMSKeyProvider(ctx, cloudgcp.KMSKeyProviderOptions{
+			KeyName: c.GCPKMSKeyName,
+		})
+	default:
+		keyB64 := cfg.SecretKey
+		if keyB64 == "" && (c.SecretSource == cloud.ProviderGCP || c.LocalOperatorDir != "") && secretSrc != nil {
+			if ref, err := cloud.NewOperatorSecretRef("secret_key"); err == nil {
+				if v, err := secretSrc.ResolveOperator(ctx, ref); err == nil && len(v) > 0 {
+					keyB64 = string(v)
+				}
+			}
+		}
+		if keyB64 == "" {
+			return nil, nil
+		}
+		kp, err := cloud.NewLocalKeyProviderFromBase64(cloud.DefaultLocalKeyID, map[string]string{
+			cloud.DefaultLocalKeyID: keyB64,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("--secret-key: %w", err)
+		}
+		return kp, nil
+	}
 }
 
 func provideStore(ctx context.Context, cfg config.Config) (store.Store, func(), error) {
-	st, err := store.Open(ctx, cfg.Store, cfg.DSN)
+	st, err := store.OpenWithOptions(ctx, cfg.Store, cfg.DSN, cfg.DBPool())
 	if err != nil {
 		return nil, nil, fmt.Errorf("open store: %w", err)
 	}
@@ -62,12 +233,24 @@ func provideRecorder(st store.Store) (*audit.Recorder, func()) {
 	return rec, rec.Close
 }
 
-func provideCipher(cfg config.Config) (*vaultcipher.Cipher, error) {
-	if cfg.SecretKey == "" {
-		slog.Warn("secrets vault disabled (no --secret-key)")
+func provideRetention(cfg config.Config, st store.Store) *retention.Worker {
+	return retention.New(st, cfg.RetentionPolicy())
+}
+
+func provideCipher(ctx context.Context, cfg config.Config, kp cloud.KeyProvider, secretSrc cloud.SecretSource) (*vaultcipher.Cipher, error) {
+	if kp == nil {
+		slog.Warn("secrets vault disabled (no --secret-key or key provider)")
 		return nil, nil
 	}
-	cipher, err := vaultcipher.NewCipher(cfg.SecretKey)
+	legacyB64 := cfg.SecretKey
+	if legacyB64 == "" && (cfg.Cloud.SecretSource == cloud.ProviderGCP || cfg.Cloud.LocalOperatorDir != "") && secretSrc != nil {
+		if ref, err := cloud.NewOperatorSecretRef("secret_key"); err == nil {
+			if v, err := secretSrc.ResolveOperator(ctx, ref); err == nil && len(v) > 0 {
+				legacyB64 = string(v)
+			}
+		}
+	}
+	cipher, err := vaultcipher.NewCipherWithProvider(kp, legacyB64)
 	if err != nil {
 		return nil, fmt.Errorf("--secret-key: %w", err)
 	}
@@ -115,17 +298,17 @@ func provideScheduler(cfg config.Config, st store.Store) (*scheduler.Scheduler, 
 	})
 }
 
-func provideRuntime(cfg config.Config, st store.Store, sch *scheduler.Scheduler) (runtime.Runtime, func(), error) {
+func provideRuntime(wk workerKey, st store.Store, sch *scheduler.Scheduler) (runtime.Runtime, func(), error) {
 	// The API tier never executes code — every call forwards to a
 	// remote worker node; --worker-key is required and workers
 	// self-register their endpoints. Node membership always comes from
 	// the scheduler so a new worker is eligible without any API
 	// config reload.
-	if cfg.WorkerKey == "" {
+	if wk == "" {
 		return nil, nil, fmt.Errorf("--worker-key is required")
 	}
 	client := worker.NewClient(
-		[]byte(cfg.WorkerKey),
+		[]byte(wk),
 		"api",
 		sch,
 		sch.Nodes,
@@ -163,7 +346,11 @@ func provideRuntime(cfg config.Config, st store.Store, sch *scheduler.Scheduler)
 				}
 				return nil, placement.ErrNotBound
 			}
-			in, err := st.GetInstance(ctx, id)
+			loc, err := st.LocateTenantResource(ctx, store.ResourceInstance, id)
+			if err != nil {
+				return nil, err
+			}
+			in, err := st.GetInstance(ctx, loc.WorkspaceID, id)
 			if err != nil {
 				return nil, err
 			}
@@ -235,6 +422,19 @@ func serverAddr(cfg config.Config) string {
 	return cfg.Addr
 }
 
+func internalServerAddr(cfg config.Config) string {
+	if cfg.InternalAddr == "" {
+		if cfg.Dev {
+			return "127.0.0.1:8081"
+		}
+		return ":8081"
+	}
+	if cfg.Dev && !cfg.InternalAddrExplicit {
+		return "127.0.0.1:8081"
+	}
+	return cfg.InternalAddr
+}
+
 func provideAnonymous(ctx context.Context, cfg config.Config, st store.Store) (*store.User, error) {
 	if !cfg.Dev {
 		return nil, nil
@@ -280,16 +480,125 @@ func provideServingService(st store.Store, secrets sandbox.SecretResolver,
 	})
 }
 
-func provideServer(cfg config.Config, st store.Store, deps api.Deps, flow *auth.GoogleFlow, sctl *serving.Service) *http.Server {
+func provideControlHandler(cfg config.Config, wk workerKey, st store.Store, sctl *serving.Service) http.Handler {
+	return extensions.WithControlOptions(extensions.ControlOptions{
+		Store:   st,
+		Key:     []byte(wk),
+		Control: sctl,
+		AddrBoundary: placement.AddrBoundary{
+			AllowedCIDRs:       cfg.WorkerAllowCIDRs,
+			AllowedDNSSuffixes: cfg.WorkerAllowDNSSuffixes,
+		},
+	})
+}
+
+func provideReadyState(st store.Store, objStore cloud.ObjectStore, rec *audit.Recorder) *ReadyState {
+	m := observability.DefaultMetrics
+	if ps, ok := st.(interface{ PoolStats() (sql.DBStats, bool) }); ok {
+		m.RegisterGauge("calcside_db_pool_open_connections", "Open SQL database connections.", func() float64 {
+			if s, ok := ps.PoolStats(); ok {
+				return float64(s.OpenConnections)
+			}
+			return 0
+		})
+		m.RegisterGauge("calcside_db_pool_in_use_connections", "In-use SQL database connections.", func() float64 {
+			if s, ok := ps.PoolStats(); ok {
+				return float64(s.InUse)
+			}
+			return 0
+		})
+		m.RegisterGauge("calcside_db_pool_idle_connections", "Idle SQL database connections.", func() float64 {
+			if s, ok := ps.PoolStats(); ok {
+				return float64(s.Idle)
+			}
+			return 0
+		})
+		m.RegisterGauge("calcside_db_pool_wait_count_total", "Total SQL pool waits.", func() float64 {
+			if s, ok := ps.PoolStats(); ok {
+				return float64(s.WaitCount)
+			}
+			return 0
+		})
+	}
+	if rec != nil {
+		m.RegisterGauge("calcside_audit_queue_depth", "Audit events queued for persistence.", func() float64 {
+			return float64(rec.QueueDepth())
+		})
+		m.RegisterGauge("calcside_audit_dropped_total", "Audit events dropped due to overflow or invalid metadata.", func() float64 {
+			return float64(rec.Dropped())
+		})
+	}
+	if st != nil {
+		m.RegisterGauge("calcside_worker_nodes_live", "Currently live registered worker nodes.", func() float64 {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			nodes, err := st.ListServingNodes(ctx, time.Now().UTC())
+			if err != nil {
+				return 0
+			}
+			return float64(len(nodes))
+		})
+	}
+	return &ReadyState{st: st, objStore: objStore}
+}
+
+func serverWriteTimeout(cfg config.Config) time.Duration {
+	wt := cfg.MaxExecTimeout + 30*time.Second
+	if wt < 2*time.Minute {
+		wt = 2 * time.Minute
+	}
+	return wt
+}
+
+func provideInternalServer(cfg config.Config, controlHandler http.Handler, ready *ReadyState) *InternalServer {
+	mux := http.NewServeMux()
+	mux.Handle("/internal/v1/", controlHandler)
+	mux.Handle("/metrics", observability.DefaultMetrics.Handler())
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		rctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := ready.Check(rctx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	return &InternalServer{Server: &http.Server{
+		Addr:              internalServerAddr(cfg),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      serverWriteTimeout(cfg),
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}}
+}
+
+func provideServer(cfg config.Config, deps api.Deps, flow *auth.GoogleFlow, controlHandler http.Handler, ready *ReadyState) *http.Server {
 	deps.Dev = cfg.Dev
 	deps.GoogleEnabled = flow != nil
+	deps.TrustedProxies = cfg.TrustedProxyCIDRs
+	deps.ReadyCheck = ready.Check
+	deps.RateLimits = &api.RateLimitSet{
+		InstanceCreate: guardrails.NewRateLimiter(cfg.RateLimitCreatePerMin, time.Minute),
+		Execution:      guardrails.NewRateLimiter(cfg.RateLimitExecPerMin, time.Minute),
+		PolicyValidate: guardrails.NewRateLimiter(cfg.RateLimitPolicyPerMin, time.Minute),
+		MCP:            guardrails.NewRateLimiter(cfg.RateLimitMCPPerMin, time.Minute),
+	}
 	svc := deps.Auth
 	mux := api.Handler(deps)
-	// The api-callback surface (ext tree + node control) is signed
-	// with the same shared key as the runtime protocol — always
-	// mounted because workers self-register through it.
 	mux2 := http.NewServeMux()
-	mux2.Handle("/internal/v1/", extensions.WithControl(st, []byte(cfg.WorkerKey), sctl))
+	if cfg.DualMountInternal {
+		slog.Warn("DUAL-MOUNTING /internal/v1 on client-facing listener — disable after rolling worker upgrade")
+		mux2.Handle("/internal/v1/", controlHandler)
+	} else {
+		mux2.Handle("/internal/", http.NotFoundHandler())
+	}
+	// /metrics is internal-only on :8081 and must never be served on :8080.
+	mux2.Handle("/metrics", http.NotFoundHandler())
 	mux2.Handle("/", mux)
 	mux = mux2
 	if flow != nil {
@@ -306,11 +615,19 @@ func provideServer(cfg config.Config, st store.Store, deps api.Deps, flow *auth.
 	if deps.Previews != nil {
 		mux = deps.Previews.Wrap(mux)
 	}
-	return &http.Server{Addr: serverAddr(cfg), Handler: mux}
+	return &http.Server{
+		Addr:              serverAddr(cfg),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      serverWriteTimeout(cfg),
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 }
 
-func provideArtifacts(cfg config.Config, sbx *sandbox.Service) (*api.ArtifactPreviews, func(), error) {
-	previews, err := api.NewArtifactPreviews(artifact.Config{BaseURL: cfg.ArtifactPreviewBaseURL, ConsoleOrigin: cfg.ConsoleOrigin, AllowScripts: cfg.ArtifactAllowScripts, AllowLocalHTTP: cfg.Dev}, sbx)
+func provideArtifacts(cfg config.Config, sbx *sandbox.Service, objStore cloud.ObjectStore) (*api.ArtifactPreviews, func(), error) {
+	previews, err := api.NewArtifactPreviews(artifact.Config{BaseURL: cfg.ArtifactPreviewBaseURL, ConsoleOrigin: cfg.ConsoleOrigin, AllowScripts: cfg.ArtifactAllowScripts, AllowLocalHTTP: cfg.Dev}, sbx, objStore)
 	if err != nil {
 		return nil, nil, err
 	}

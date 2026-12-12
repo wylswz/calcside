@@ -3,7 +3,13 @@ package worker
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
+	"syscall"
+	"time"
 
 	"calcside/internal/placement"
 	"calcside/internal/runtime"
@@ -48,9 +54,22 @@ type Client struct {
 var _ runtime.Runtime = (*Client)(nil)
 
 func NewClient(key []byte, nodeID string, picker Picker, nodes func(context.Context) ([]placement.NodeRef, error), resolve func(context.Context, string) (*placement.Binding, error)) *Client {
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	c := &Client{
 		Key: key, NodeID: nodeID, Picker: picker, Nodes: nodes, Resolve: resolve,
-		HTTP: &http.Client{},
+		HTTP: &http.Client{
+			Transport: transport,
+			Timeout:   5*time.Minute + 30*time.Second,
+		},
 	}
 	c.router = &router{
 		picker:  picker,
@@ -76,7 +95,7 @@ func (c *Client) Create(ctx context.Context, req *runtime.CreateRequest) (*runti
 	}
 	out, err := d.Create(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeTransportErr(ctx, err)
 	}
 	out.NodeID, out.Epoch = node.NodeID, req.Epoch
 	c.router.bind(req.InstanceID, node.NodeID, node.Addr)
@@ -86,12 +105,12 @@ func (c *Client) Create(ctx context.Context, req *runtime.CreateRequest) (*runti
 func (c *Client) Exec(ctx context.Context, req *runtime.ExecRequest) (*runtime.ExecResponse, error) {
 	d, err := c.router.routed(ctx, req.InstanceID)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeTransportErr(ctx, err)
 	}
 	out, err := d.Exec(ctx, req)
 	if err != nil {
 		c.dropIfDead(req.InstanceID, err)
-		return nil, err
+		return nil, sanitizeTransportErr(ctx, err)
 	}
 	return out, nil
 }
@@ -109,15 +128,15 @@ func (c *Client) Keepalive(ctx context.Context, req *runtime.KeepaliveRequest) (
 func (c *Client) Delete(ctx context.Context, req *runtime.DeleteRequest) (*runtime.DeleteResponse, error) {
 	d, err := c.router.routed(ctx, req.InstanceID)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeTransportErr(ctx, err)
 	}
 	out, err := d.Delete(ctx, req)
 	// Owner/epoch rejections leave the instance alive; anything the
-	// node accepted (or no longer knows) drops the route.
-	if err == nil || errors.Is(err, runtime.ErrNotFound) {
+	// node accepted (or no longer knows, or a dead worker route) drops the route.
+	if err == nil || isDeadRouteError(err) {
 		c.router.drop(req.InstanceID)
 	}
-	return out, err
+	return out, sanitizeTransportErr(ctx, err)
 }
 
 func (c *Client) Browse(ctx context.Context, req *runtime.BrowseRequest) (*runtime.BrowseResponse, error) {
@@ -136,12 +155,12 @@ func (c *Client) Browse(ctx context.Context, req *runtime.BrowseRequest) (*runti
 func (c *Client) Write(ctx context.Context, req *runtime.WriteRequest) (*runtime.WriteResponse, error) {
 	d, err := c.router.routed(ctx, req.InstanceID)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeTransportErr(ctx, err)
 	}
 	out, err := d.Write(ctx, req)
 	if err != nil {
 		c.dropIfDead(req.InstanceID, err)
-		return nil, err
+		return nil, sanitizeTransportErr(ctx, err)
 	}
 	return out, nil
 }
@@ -176,24 +195,77 @@ func (c *Client) Export(ctx context.Context, req *runtime.ExportRequest) (*runti
 	})
 }
 
-// retryOnStaleRoute runs fn once; a stale binding or vanished instance
-// invalidates the cached route and earns one fresh resolution. Only
-// side-effect-free methods use it.
+// retryOnStaleRoute runs fn once; a stale binding, vanished instance, or
+// dead worker transport invalidates the cached route and earns one fresh
+// resolution. Only side-effect-free methods use it.
 func retryOnStaleRoute[Resp any](c *Client, ctx context.Context, instanceID string, fn func() (*Resp, error)) (*Resp, error) {
 	resp, err := fn()
-	if errors.Is(err, runtime.ErrStaleEpoch) || errors.Is(err, runtime.ErrNotFound) {
+	if err != nil && isDeadRouteError(err) {
 		c.router.drop(instanceID)
-		return fn()
+		resp, err = fn()
 	}
-	return resp, err
+	return resp, sanitizeTransportErr(ctx, err)
 }
 
-// dropIfDead invalidates the cached route when the binding provably
-// died — stale epoch, unknown instance — or the node stopped speaking
-// our protocol. Transport timeouts keep the route: the instance is
-// probably still alive on the node.
-func (c *Client) dropIfDead(instanceID string, err error) {
+// isDeadRouteError reports whether err proves the cached worker route is
+// dead or stale: stale epoch, vanished instance, refused/reset connection,
+// dial failure, or unexpected EOF from a crashed worker.
+func isDeadRouteError(err error) bool {
+	if err == nil {
+		return false
+	}
 	if errors.Is(err, runtime.ErrStaleEpoch) || errors.Is(err, runtime.ErrNotFound) {
+		return true
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Timeout() {
+			return false
+		}
+		if errors.Is(urlErr.Err, io.EOF) || errors.Is(urlErr.Err, io.ErrUnexpectedEOF) {
+			return true
+		}
+		msg := strings.ToLower(urlErr.Err.Error())
+		if strings.Contains(msg, "connection refused") || strings.Contains(msg, "connection reset") || strings.Contains(msg, "no such host") {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeTransportErr strips internal worker host:port and dial details from
+// raw transport failures and classifies dead routes as runtime.ErrNotFound so
+// notebook lost/restore recovery triggers cleanly.
+func sanitizeTransportErr(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	var rerr *runtime.Error
+	if errors.As(err, &rerr) {
+		return err
+	}
+	if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return err
+	}
+	if isDeadRouteError(err) {
+		return runtime.Errf(runtime.ErrNotFound, "execution node unavailable")
+	}
+	return runtime.Errf(runtime.ErrNotRunning, "execution node request failed")
+}
+
+// dropIfDead invalidates the cached route when the binding or worker route
+// died (stale epoch, unknown instance, or connection refusal/reset/EOF).
+func (c *Client) dropIfDead(instanceID string, err error) {
+	if isDeadRouteError(err) {
 		c.router.drop(instanceID)
 	}
 }

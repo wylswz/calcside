@@ -46,7 +46,12 @@ func TestRouteCoverage(t *testing.T) {
 		"RunApplicationTestCases": true,
 		"TestApplication":         true, "InvokeApplication": true,
 		"AddMember": true, "SetMemberRole": true, "RemoveMember": true,
-		"ListChanges": true, "ListShares": true, "PutShare": true,
+		"ListWorkspaceInvitations": true, "CreateWorkspaceInvitation": true, "RevokeWorkspaceInvitation": true,
+		"AcceptInvitation": true, "DeclineInvitation": true,
+		"AdminInspectUser": true, "AdminSuspendUser": true, "AdminRestoreUser": true, "AdminRevokeUserCredentials": true,
+		"AdminInspectWorkspace": true, "AdminSuspendWorkspace": true, "AdminRestoreWorkspace": true,
+		"AdminTerminateInstance": true,
+		"ListChanges":            true, "ListShares": true, "PutShare": true,
 		"DeleteShare": true,
 		"ListRuns":    true, "GetRun": true, "CancelRun": true, "RetryRun": true,
 		"ListInterrupts": true, "GetInterrupt": true,
@@ -63,7 +68,7 @@ func TestRouteCoverage(t *testing.T) {
 		"Capabilities": true, "EditorMetadata": true, "ListExtensions": true,
 		"ExtensionIcon": true, "ListKeys": true, "CreateKey": true,
 		"ListInstances": true, "CreateInstance": true, "ListAudit": true,
-		"ListWorkspaces": true, "CreateWorkspace": true, "ListPolicies": true,
+		"ListWorkspaces": true, "CreateWorkspace": true, "ListMyInvitations": true, "ListPolicies": true,
 		"CreatePolicy": true, "ValidatePolicy": true, "ListSecrets": true,
 		"ListLLMProviders": true, "CreateLLMProvider": true,
 		"CreateSecret": true, "ArtifactConfig": true, "PreviewArtifact": true,
@@ -95,7 +100,7 @@ func TestCrossUserIsolation(t *testing.T) {
 	keyID := m["key"].(map[string]any)["id"].(string)
 	_, m, _ = e.req("POST", "/api/v1/policies", `{"name":"p","rego":"package calcside.hooks"}`, csrf, cookiesA)
 	polID := m["policy"].(map[string]any)["id"].(string)
-	_, m, _ = e.req("POST", "/api/v1/secrets", `{"name":"S","value":"v"}`, csrf, cookiesA)
+	_, m, _ = e.req("POST", "/api/v1/secrets", `{"name":"S","value":"v","allowed_domains":["api.example.com"]}`, csrf, cookiesA)
 	secID := ""
 	if code := 200; m["secret"] != nil {
 		secID = m["secret"].(map[string]any)["id"].(string)
@@ -298,10 +303,11 @@ func TestWorkspaceRoutes(t *testing.T) {
 		t.Fatalf("stranger rename: %d", code)
 	}
 
-	// unknown email → 404; personal ws member ops → 403
-	code, _, _ = e.req("POST", "/api/v1/workspaces/"+ws+"/members", `{"email":"ghost@x.com","role":"viewer"}`, csrf, cookiesA)
-	if code != 404 {
-		t.Fatalf("unknown email: %d", code)
+	// Non-enumerating invitation flow: unknown email and registered email
+	// return indistinguishable 202 pending invitations; personal ws rejects.
+	code, mGhost, _ := e.req("POST", "/api/v1/workspaces/"+ws+"/members", `{"email":"ghost@x.com","role":"viewer"}`, csrf, cookiesA)
+	if code != 202 || mGhost["invitation"].(map[string]any)["status"] != "pending" {
+		t.Fatalf("unknown email invite: %d %v", code, mGhost)
 	}
 	personal := store.PersonalWorkspaceID("usr_x")
 	code, _, _ = e.req("POST", "/api/v1/workspaces/"+personal+"/members", `{"email":"b@x.com","role":"viewer"}`, csrf, cookiesB)
@@ -310,18 +316,35 @@ func TestWorkspaceRoutes(t *testing.T) {
 	}
 
 	code, m, _ = e.req("POST", "/api/v1/workspaces/"+ws+"/members", `{"email":"b@x.com","role":"viewer"}`, csrf, cookiesA)
-	if code != 201 {
-		t.Fatalf("add member: %d %v", code, m)
+	if code != 202 || m["invitation"].(map[string]any)["status"] != "pending" {
+		t.Fatalf("invite member: %d %v", code, m)
 	}
-	bID := m["member"].(map[string]any)["user_id"].(string)
-	code, _, _ = e.req("POST", "/api/v1/workspaces/"+ws+"/members", `{"email":"b@x.com","role":"viewer"}`, csrf, cookiesA)
-	if code != 409 {
-		t.Fatalf("duplicate member: %d", code)
+	invID := m["invitation"].(map[string]any)["id"].(string)
+	// Before acceptance, B is NOT a member and cannot view the workspace.
+	code, _, _ = e.req("GET", "/api/v1/workspaces/"+ws+"/members", "", nil, cookiesB)
+	if code != 404 {
+		t.Fatalf("unaccepted invitee saw workspace: %d", code)
+	}
+	// B sees pending invitation and accepts it.
+	code, m, _ = e.req("GET", "/api/v1/invitations", "", nil, cookiesB)
+	if code != 200 || len(m["invitations"].([]any)) != 1 {
+		t.Fatalf("list my invitations: %d %v", code, m)
+	}
+	code, m, _ = e.req("POST", "/api/v1/invitations/"+invID+"/accept", "", csrf, cookiesB)
+	if code != 200 || m["invitation"].(map[string]any)["status"] != "accepted" {
+		t.Fatalf("accept invitation: %d %v", code, m)
 	}
 	// B (viewer) now sees members but cannot add
 	code, m, _ = e.req("GET", "/api/v1/workspaces/"+ws+"/members", "", nil, cookiesB)
 	if code != 200 || len(m["members"].([]any)) != 2 {
 		t.Fatalf("viewer members: %d %v", code, m)
+	}
+	var bID string
+	for _, mm := range m["members"].([]any) {
+		row := mm.(map[string]any)
+		if row["email"] == "b@x.com" {
+			bID = row["user_id"].(string)
+		}
 	}
 	code, _, _ = e.req("PUT", "/api/v1/workspaces/"+ws+"/members/"+bID, `{"role":"editor"}`, csrf, cookiesB)
 	if code != 403 {
@@ -382,8 +405,18 @@ func TestShares(t *testing.T) {
 	inst := m["instance"].(map[string]any)["id"].(string)
 
 	code, m, _ = e.req("PUT", "/api/v1/instances/"+inst+"/shares", `{"email":"b@x.com","role":"viewer"}`, csrf, cookiesA)
+	if code != 202 {
+		t.Fatalf("share invite: %d %v", code, m)
+	}
+	shareInvID := m["invitation"].(map[string]any)["id"].(string)
+	// Before accepting, B cannot view the instance.
+	code, _, _ = e.req("GET", "/api/v1/instances/"+inst, "", nil, cookiesB)
+	if code != 404 {
+		t.Fatalf("unaccepted share visible: %d", code)
+	}
+	code, _, _ = e.req("POST", "/api/v1/invitations/"+shareInvID+"/accept", "", csrf, cookiesB)
 	if code != 200 {
-		t.Fatalf("share: %d %v", code, m)
+		t.Fatalf("accept share: %d", code)
 	}
 	// B can view but not exec
 	code, _, _ = e.req("GET", "/api/v1/instances/"+inst, "", nil, cookiesB)
@@ -394,10 +427,14 @@ func TestShares(t *testing.T) {
 	if code != 403 {
 		t.Fatalf("viewer exec: %d", code)
 	}
-	// upgrade to editor → run allowed
-	code, _, _ = e.req("PUT", "/api/v1/instances/"+inst+"/shares", `{"email":"b@x.com","role":"editor"}`, csrf, cookiesA)
+	// upgrade to editor via new accepted share invite → run allowed
+	code, m, _ = e.req("PUT", "/api/v1/instances/"+inst+"/shares", `{"email":"b@x.com","role":"editor"}`, csrf, cookiesA)
+	if code != 202 {
+		t.Fatalf("reshare editor invite: %d", code)
+	}
+	code, _, _ = e.req("POST", "/api/v1/invitations/"+m["invitation"].(map[string]any)["id"].(string)+"/accept", "", csrf, cookiesB)
 	if code != 200 {
-		t.Fatalf("reshare editor: %d", code)
+		t.Fatalf("accept editor share: %d", code)
 	}
 	code, m, _ = e.req("POST", "/api/v1/instances/"+inst+"/exec", `{"code":"print(1)"}`, csrf, cookiesB)
 	if code != 200 {

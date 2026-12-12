@@ -1,4 +1,4 @@
-h1:RQ6XrNV21O0DkWxh95D5LzYykHz1/DTMLs0leTsnt8w=
+h1:7VIPMwTTEnk7XwlebKqDpWKJAWNB8+ZA7V1AilJiE74=
 20261024133846_baseline.sql h1:WAcE961iBBEb2148LWqeBhV2SkveXnny/cb8jgtbAs8=
 20261027160000_serving_foundation.sql h1:DBffJjTRMQW6+P/bkN6ZlVWy71r8zbE3rTTJUrwJ8jc=
 20261028090000_applications.sql h1:0GJ3chB6Q1XIDXi8nLK/g43Kk34wS/T/ybVA6xS9Cts=
@@ -22,3 +22,7 @@ h1:RQ6XrNV21O0DkWxh95D5LzYykHz1/DTMLs0leTsnt8w=
 20261201124232_api_keys_develop.sql h1:Bf6Q692jIqDYX3zDpkQDo0NKACm+29IQhViA40uBTyg=
 20261201141113_api_keys_acl.sql h1:Un0doDE+SIyl7tf03aKcdEbR0Z9chD0zwkJSz3eiLew=
 20261205114650_code_test_cases.sql h1:YeVjhi4M1RDlmWwBwGviT96bEeqnu+pUTm5Y8LrJQYc=
+20261211145145_tenant_scoped_access.sql h1:VAqH+2QGG8GbK8mZxRO7K1uWCQYpeVl90oyvsJ24YAs=
+20261211161133_bounded_serving_replicas.sql h1:Ocll19wrjaJyrN5NHADjwrX8HFebYu5LnXuZSTQIZNI=
+20261211162402_datastore_hotpath_pk_indexes.sql h1:TIZtRZIHhVLAyBFE9/R628iXOBObn4OaKF8T43eA0zE=
+20261211163114_tenant_guardrails_suspension_and_invitations.sql h1:O7+c5OYxCCkvu0+2i4b+hxjHxm5t0SO5s1dXCgTmU+Y=

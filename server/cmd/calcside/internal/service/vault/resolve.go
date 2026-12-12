@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"calcside/internal/cloud"
 	"calcside/internal/hostmatch"
 	"calcside/internal/runtime"
 	"calcside/internal/secrets"
@@ -52,6 +53,9 @@ func (s *Service) describeRef(ctx context.Context, workspaceID, name string, ss 
 		return nil, nil, fmt.Errorf("secret %s: bad vault domains", name)
 	}
 	if len(ss.AllowedDomains) == 0 {
+		if len(rec.AllowedDomains) == 0 {
+			return nil, nil, fmt.Errorf("secret %s: vault secret %q requires explicit allowed_domains before use", name, ss.Ref)
+		}
 		return rec, rec.AllowedDomains, nil
 	}
 	narrowed, err := hostmatch.ParseAll(ss.AllowedDomains)
@@ -160,7 +164,19 @@ func (s *Service) resolveRef(ctx context.Context, workspaceID, name string, ss r
 	if err != nil {
 		return nil, nil, err
 	}
-	value, err := s.cipher.Open(rec.Ciphertext, rec.UserID+"/"+rec.Name)
+	scope, err := cloud.NewTenantScope(workspaceID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("secret %s: invalid workspace scope", name)
+	}
+	aad, err := cloud.TenantAAD(scope, "vault-secret", "sec:"+rec.Name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("secret %s: invalid secret aad", name)
+	}
+	value, err := s.cipher.OpenScoped(
+		ctx, scope, rec.Ciphertext,
+		aad,
+		[]byte(rec.UserID+"/"+rec.Name),
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("secret %s: vault decrypt failed", name)
 	}

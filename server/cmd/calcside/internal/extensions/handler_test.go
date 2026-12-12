@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"calcside/internal/extartifact"
+	"calcside/internal/placement"
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote"
 	"calcside/internal/store"
@@ -301,5 +303,69 @@ func TestExtTreeHandlerContextAndValidation(t *testing.T) {
 	}
 	if _, isGin := st.seen.(*gin.Context); isGin {
 		t.Fatal("pooled gin.Context leaked to the store")
+	}
+}
+
+func TestCallbackReplayAndAddressBoundary(t *testing.T) {
+	key := []byte("k12345678901234567890123456789012")
+	_, podCIDR, _ := net.ParseCIDR("10.244.0.0/16")
+	ctl := &fakeCtl{}
+	h := WithControlOptions(ControlOptions{
+		Store:   fakeArtifactStore{},
+		Key:     key,
+		Control: ctl,
+		AddrBoundary: placement.AddrBoundary{
+			AllowedCIDRs:       []*net.IPNet{podCIDR},
+			AllowedDNSSuffixes: []string{".calcside-worker.calcside.svc.cluster.local"},
+		},
+	})
+
+	// Valid in-boundary registration succeeds once.
+	regBody := `{"node_id":"w1","boot_id":"b1","capacity":4,"addr":"10.244.1.9:8090"}`
+	req1 := httptest.NewRequest(http.MethodPost, "/internal/v1/nodes/register", strings.NewReader(regBody))
+	req1.Header.Set("Content-Type", "application/json")
+	remote.SignRequest(key, "w1", req1, []byte(regBody), time.Now())
+	w1 := httptest.NewRecorder()
+	h.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusOK || ctl.regs != 1 {
+		t.Fatalf("first valid register: code=%d regs=%d body=%s", w1.Code, ctl.regs, w1.Body.String())
+	}
+
+	// Replaying the exact same signed headers/body is rejected with 401.
+	replay := httptest.NewRequest(http.MethodPost, "/internal/v1/nodes/register", strings.NewReader(regBody))
+	replay.Header = req1.Header.Clone()
+	wReplay := httptest.NewRecorder()
+	h.ServeHTTP(wReplay, replay)
+	if wReplay.Code != http.StatusUnauthorized || ctl.regs != 1 {
+		t.Fatalf("replayed register accepted: code=%d regs=%d", wReplay.Code, ctl.regs)
+	}
+
+	// Out-of-boundary advertised addresses are rejected with 400 before reaching ctl.
+	for _, badAddr := range []string{
+		"169.254.169.254:80",
+		"127.0.0.1:8090",
+		"8.8.8.8:8090",
+		"attacker.example.com:8090",
+	} {
+		body := `{"node_id":"w1","boot_id":"b2","capacity":4,"addr":"` + badAddr + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/internal/v1/nodes/register", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		remote.SignRequest(key, "w1", req, []byte(body), time.Now())
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || ctl.regs != 1 {
+			t.Fatalf("out-of-boundary addr %q accepted: code=%d regs=%d", badAddr, w.Code, ctl.regs)
+		}
+	}
+
+	// Allowed headless StatefulSet DNS name succeeds.
+	dnsBody := `{"node_id":"w2","boot_id":"b1","capacity":4,"addr":"calcside-worker-0.calcside-worker.calcside.svc.cluster.local:8090"}`
+	reqDNS := httptest.NewRequest(http.MethodPost, "/internal/v1/nodes/register", strings.NewReader(dnsBody))
+	reqDNS.Header.Set("Content-Type", "application/json")
+	remote.SignRequest(key, "w2", reqDNS, []byte(dnsBody), time.Now())
+	wDNS := httptest.NewRecorder()
+	h.ServeHTTP(wDNS, reqDNS)
+	if wDNS.Code != http.StatusOK || ctl.regs != 2 {
+		t.Fatalf("allowed DNS register failed: code=%d regs=%d body=%s", wDNS.Code, ctl.regs, wDNS.Body.String())
 	}
 }

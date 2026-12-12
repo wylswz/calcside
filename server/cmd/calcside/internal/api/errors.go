@@ -18,6 +18,7 @@ func errEnv(code types.APIErrorCode, msg string) any {
 var statusByCode = map[types.APIErrorCode]int{
 	types.ErrCodeUnauthorized:     http.StatusUnauthorized,
 	types.ErrCodeForbidden:        http.StatusForbidden,
+	types.ErrCodeTenantSuspended:  http.StatusForbidden,
 	types.ErrCodeCSRF:             http.StatusForbidden,
 	types.ErrCodeNotFound:         http.StatusNotFound,
 	types.ErrCodeConflict:         http.StatusConflict,
@@ -39,11 +40,16 @@ func httpStatus(code types.APIErrorCode) int {
 }
 
 // fail renders an error as a rawJSON response: *service.Error keeps its
-// code/message; anything else is a 500 internal exposing err.Error().
+// code/message for 4xx/503; any 500 internal error is sanitized behind the
+// request correlation ID in rawJSON.write while logging the underlying error.
 func fail(err error) rawJSON {
 	var se *service.Error
 	if errors.As(err, &se) {
-		return rawJSON{httpStatus(se.Code), errEnv(se.Code, se.Msg)}
+		status := httpStatus(se.Code)
+		if status == http.StatusInternalServerError {
+			return rawJSON{status, internalErrBody{err: err}}
+		}
+		return rawJSON{status, errEnv(se.Code, se.Msg)}
 	}
-	return rawJSON{http.StatusInternalServerError, errEnv(types.ErrCodeInternal, err.Error())}
+	return rawJSON{http.StatusInternalServerError, internalErrBody{err: err}}
 }

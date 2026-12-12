@@ -7,9 +7,13 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,75 +21,127 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"calcside/cmd/calcside/internal/artifact"
+	"calcside/cmd/calcside/internal/auth"
+	"calcside/cmd/calcside/internal/guardrails"
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/sandbox"
+	"calcside/internal/cloud"
+	"calcside/internal/runtime"
 	"calcside/internal/types"
 )
 
-const maxPreviewCacheBytes = 32 << 20
-const maxPreviewSnapshots = 128
+const maxPreviewBodyBytes = runtime.MaxArtifactTotalBytes
 
-type previewSnapshot struct {
-	id, userID, instanceID string
-	epoch                  int64
-	ticket                 [32]byte
-	body                   []byte
-	interactive            bool
-	expires                time.Time
-	timer                  *time.Timer
+type latestPreview struct {
+	scope   cloud.TenantScope
+	ref     cloud.ObjectRef
+	expires time.Time
 }
 
+// ArtifactPreviews creates and serves short-lived isolated HTML preview
+// snapshots backed by tenant-scoped shared cloud.ObjectStore storage so
+// previews created on one API replica are retrievable from any replica.
 type ArtifactPreviews struct {
 	base          *url.URL
 	consoleOrigin string
 	allowScripts  bool
 	sandbox       *sandbox.Service
+	objStore      cloud.ObjectStore
+	ownedTempDir  string
 	now           func() time.Time
 	slots         chan struct{}
-	mu            sync.Mutex
-	snapshots     map[string]*previewSnapshot
-	bytes         int
-	closed        bool
+	tenantSlots   *guardrails.ConcurrencyLimiter
+
+	mu     sync.Mutex
+	latest map[string]latestPreview // workspace/user/instance -> latest ref for proactive replacement cleanup
+	closed bool
 }
 
-func NewArtifactPreviews(cfg artifact.Config, sbx *sandbox.Service) (*ArtifactPreviews, error) {
+func NewArtifactPreviews(cfg artifact.Config, sbx *sandbox.Service, objStore cloud.ObjectStore) (*ArtifactPreviews, error) {
 	base, console, err := cfg.Origins()
 	if err != nil {
 		return nil, err
 	}
-	return &ArtifactPreviews{base: base, consoleOrigin: console, allowScripts: cfg.AllowScripts, sandbox: sbx, now: time.Now, slots: make(chan struct{}, 4), snapshots: map[string]*previewSnapshot{}}, nil
+	var ownedDir string
+	if objStore == nil {
+		dir, err := os.MkdirTemp("", "calcside-previews-*")
+		if err != nil {
+			return nil, err
+		}
+		store, err := cloud.NewLocalObjectStore(cloud.LocalObjectStoreOptions{
+			Dir:        dir,
+			MaxBytes:   maxPreviewBodyBytes,
+			DefaultTTL: artifact.PreviewTTLSeconds * time.Second,
+			MaxTTL:     artifact.PreviewTTLSeconds * time.Second,
+		})
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+		objStore = store
+		ownedDir = dir
+	}
+	return &ArtifactPreviews{
+		base:          base,
+		consoleOrigin: console,
+		allowScripts:  cfg.AllowScripts,
+		sandbox:       sbx,
+		objStore:      objStore,
+		ownedTempDir:  ownedDir,
+		now:           time.Now,
+		slots:         make(chan struct{}, 4),
+		tenantSlots:   guardrails.NewConcurrencyLimiter(2),
+		latest:        map[string]latestPreview{},
+	}, nil
 }
 
 func (p *ArtifactPreviews) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.closed = true
-	for id := range p.snapshots {
-		p.removeLocked(id)
+	p.latest = map[string]latestPreview{}
+	dir := p.ownedTempDir
+	p.ownedTempDir = ""
+	p.mu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
 	}
 }
 
-func (p *ArtifactPreviews) removeLocked(id string) {
-	if snapshot := p.snapshots[id]; snapshot != nil {
-		p.bytes -= len(snapshot.body)
-		if snapshot.timer != nil {
-			snapshot.timer.Stop()
-		}
-		delete(p.snapshots, id)
-	}
+func encodePreviewTicket(scope cloud.TenantScope, secret string) string {
+	wsB64 := base64.RawURLEncoding.EncodeToString([]byte(scope.WorkspaceID()))
+	return wsB64 + "." + secret
 }
 
-func (p *ArtifactPreviews) create(userID, instanceID string, epoch int64, body []byte, interactive bool, instanceExpiry time.Time) (string, time.Time, error) {
-	var idBytes [20]byte
+func decodePreviewTicket(raw string) (cloud.TenantScope, string, bool) {
+	wsB64, secret, ok := strings.Cut(raw, ".")
+	if !ok || wsB64 == "" || len(secret) != 43 {
+		return cloud.TenantScope{}, "", false
+	}
+	wsBytes, err := base64.RawURLEncoding.DecodeString(wsB64)
+	if err != nil || len(wsBytes) == 0 {
+		return cloud.TenantScope{}, "", false
+	}
+	scope, err := cloud.NewTenantScope(string(wsBytes))
+	if err != nil {
+		return cloud.TenantScope{}, "", false
+	}
+	return scope, secret, true
+}
+
+func (p *ArtifactPreviews) create(ctx context.Context, scope cloud.TenantScope, userID, instanceID string, epoch int64, body []byte, interactive bool, instanceExpiry time.Time) (string, time.Time, error) {
+	if err := scope.Validate(); err != nil {
+		return "", time.Time{}, service.Errf(types.ErrCodeBadSpec, "invalid workspace scope")
+	}
+	if len(body) > maxPreviewBodyBytes {
+		return "", time.Time{}, service.Errf(types.ErrCodeBadSpec, "preview exceeds maximum size")
+	}
 	var ticketBytes [32]byte
-	if _, err := rand.Read(idBytes[:]); err != nil {
-		return "", time.Time{}, err
-	}
 	if _, err := rand.Read(ticketBytes[:]); err != nil {
-		return "", time.Time{}, err
+		return "", time.Time{}, service.Errf(types.ErrCodeInternal, "preview storage unavailable")
 	}
-	id := hex.EncodeToString(idBytes[:])
-	ticket := base64.RawURLEncoding.EncodeToString(ticketBytes[:])
+	secretTicket := base64.RawURLEncoding.EncodeToString(ticketBytes[:])
+	ticketSum := sha256.Sum256([]byte(secretTicket))
+
 	now := p.now()
 	expiry := now.Add(artifact.PreviewTTLSeconds * time.Second)
 	if instanceExpiry.Before(expiry) {
@@ -94,39 +150,60 @@ func (p *ArtifactPreviews) create(userID, instanceID string, epoch int64, body [
 	if !expiry.After(now) {
 		return "", time.Time{}, service.Errf(types.ErrCodeNotRunning, "instance expired")
 	}
-	snapshot := &previewSnapshot{id: id, userID: userID, instanceID: instanceID, epoch: epoch, ticket: sha256.Sum256([]byte(ticket)), body: body, interactive: interactive, expires: expiry}
+	ttl := expiry.Sub(now)
+
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	own, bytes, count := 0, p.bytes, len(p.snapshots)
-	var replace string
-	for oldID, old := range p.snapshots {
-		if !old.expires.After(now) {
-			p.removeLocked(oldID)
-			bytes -= len(old.body)
-			count--
-			continue
-		}
-		if old.userID == userID {
-			own++
-			if old.instanceID == instanceID {
-				replace = oldID
-				bytes -= len(old.body)
-				count--
-				own--
-			}
-		}
-	}
-	if p.closed || count >= maxPreviewSnapshots || own >= 16 || len(body) > maxPreviewCacheBytes-bytes {
+	if p.closed {
+		p.mu.Unlock()
 		return "", time.Time{}, service.Errf(types.ErrCodeTooMany, "preview capacity reached; close stale instances or wait for previews to expire")
 	}
-	p.removeLocked(replace)
-	p.snapshots[id] = snapshot
-	p.bytes += len(body)
-	snapshot.timer = time.AfterFunc(expiry.Sub(now), func() { p.mu.Lock(); defer p.mu.Unlock(); p.removeLocked(id) })
+	p.mu.Unlock()
+
+	ref, err := p.objStore.Put(ctx, scope, cloud.ObjectKindPreview, body, cloud.PutOptions{
+		ContentType: "text/html; charset=utf-8",
+		TTL:         ttl,
+		MaxBytes:    maxPreviewBodyBytes,
+		Metadata: map[string]string{
+			"workspace_id":  scope.WorkspaceID(),
+			"user_id":       userID,
+			"instance_id":   instanceID,
+			"epoch":         strconv.FormatInt(epoch, 10),
+			"interactive":   strconv.FormatBool(interactive),
+			"ticket_sha256": hex.EncodeToString(ticketSum[:]),
+			"expires_unix":  strconv.FormatInt(expiry.UnixNano(), 10),
+		},
+	})
+	if err != nil {
+		if errors.Is(err, cloud.ErrTooLarge) {
+			return "", time.Time{}, service.Errf(types.ErrCodeBadSpec, "preview exceeds maximum size")
+		}
+		slog.Error("artifact preview store put failed", "workspace_id", scope.WorkspaceID(), "instance_id", instanceID, "err", err)
+		return "", time.Time{}, service.Errf(types.ErrCodeInternal, "preview storage unavailable")
+	}
+
+	// Proactively replace any previous preview created by this replica for the same instance.
+	replaceKey := scope.WorkspaceID() + "\x00" + userID + "\x00" + instanceID
+	var prev *latestPreview
+	p.mu.Lock()
+	for k, v := range p.latest {
+		if !v.expires.After(now) {
+			delete(p.latest, k)
+		}
+	}
+	if old, ok := p.latest[replaceKey]; ok {
+		cp := old
+		prev = &cp
+	}
+	p.latest[replaceKey] = latestPreview{scope: scope, ref: ref, expires: expiry}
+	p.mu.Unlock()
+	if prev != nil {
+		_ = p.objStore.Delete(ctx, prev.scope, prev.ref)
+	}
+
 	u := *p.base
-	u.Host = id + "." + p.base.Host
+	u.Host = ref.ObjectID() + "." + p.base.Host
 	u.Path = "/"
-	u.RawQuery = url.Values{"ticket": []string{ticket}}.Encode()
+	u.RawQuery = url.Values{"ticket": []string{encodePreviewTicket(scope, secretTicket)}}.Encode()
 	return u.String(), expiry, nil
 }
 
@@ -173,25 +250,22 @@ func (p *ArtifactPreviews) serve(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	id := strings.TrimSuffix(host, "."+p.base.Hostname())
-	if len(id) != 40 || strings.Contains(id, ".") {
+	objID := strings.TrimSuffix(host, "."+p.base.Hostname())
+	if objID == host || len(objID) < 8 || len(objID) > 128 || strings.Contains(objID, ".") {
 		unavailable()
 		return
 	}
-	ticket := r.URL.Query().Get("ticket")
-	if len(ticket) != 43 {
+	scope, secretTicket, ok := decodePreviewTicket(r.URL.Query().Get("ticket"))
+	if !ok {
 		unavailable()
 		return
 	}
-	digest := sha256.Sum256([]byte(ticket))
-	p.mu.Lock()
-	snapshot := p.snapshots[id]
-	valid := snapshot != nil && snapshot.expires.After(p.now()) && subtle.ConstantTimeCompare(digest[:], snapshot.ticket[:]) == 1
-	p.mu.Unlock()
-	if !valid {
+	ref, err := cloud.NewObjectRef(scope, cloud.ObjectKindPreview, objID)
+	if err != nil {
 		unavailable()
 		return
 	}
+
 	select {
 	case p.slots <- struct{}{}:
 		defer func() { <-p.slots }()
@@ -199,24 +273,65 @@ func (p *ArtifactPreviews) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "preview temporarily unavailable", http.StatusTooManyRequests)
 		return
 	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := p.sandbox.ArtifactAlive(ctx, snapshot.userID, snapshot.instanceID, snapshot.epoch); err != nil {
-		p.mu.Lock()
-		p.removeLocked(id)
-		p.mu.Unlock()
+
+	body, meta, err := p.objStore.Get(ctx, scope, ref)
+	if err != nil {
+		if !errors.Is(err, cloud.ErrNotFound) && !errors.Is(err, cloud.ErrExpired) && !errors.Is(err, cloud.ErrCrossTenant) {
+			slog.Error("artifact preview store get failed", "workspace_id", scope.WorkspaceID(), "err", err)
+		}
 		unavailable()
 		return
 	}
-	p.mu.Lock()
-	valid = p.snapshots[id] == snapshot && snapshot.expires.After(p.now())
-	p.mu.Unlock()
-	if !valid {
+
+	// Verify metadata workspace binding, ticket digest, and short TTL.
+	if meta.Metadata["workspace_id"] != scope.WorkspaceID() {
 		unavailable()
 		return
 	}
+	wantHex := meta.Metadata["ticket_sha256"]
+	wantDigest, err := hex.DecodeString(wantHex)
+	if err != nil || len(wantDigest) != 32 {
+		unavailable()
+		return
+	}
+	gotDigest := sha256.Sum256([]byte(secretTicket))
+	if subtle.ConstantTimeCompare(gotDigest[:], wantDigest) != 1 {
+		unavailable()
+		return
+	}
+	expNano, err := strconv.ParseInt(meta.Metadata["expires_unix"], 10, 64)
+	if err != nil {
+		unavailable()
+		return
+	}
+	expires := time.Unix(0, expNano)
+	if !expires.After(p.now()) {
+		_ = p.objStore.Delete(ctx, scope, ref)
+		unavailable()
+		return
+	}
+	epoch, err := strconv.ParseInt(meta.Metadata["epoch"], 10, 64)
+	if err != nil {
+		unavailable()
+		return
+	}
+	userID := meta.Metadata["user_id"]
+	instanceID := meta.Metadata["instance_id"]
+	interactive := meta.Metadata["interactive"] == "true"
+
+	if p.sandbox != nil {
+		if err := p.sandbox.ArtifactAlive(ctx, userID, instanceID, epoch); err != nil {
+			_ = p.objStore.Delete(ctx, scope, ref)
+			unavailable()
+			return
+		}
+	}
+
 	sandboxValue, script := "sandbox", "script-src 'none'"
-	if snapshot.interactive {
+	if interactive {
 		sandboxValue += " allow-scripts"
 		script = "script-src 'unsafe-inline' data:"
 	}
@@ -225,7 +340,7 @@ func (p *ArtifactPreviews) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), clipboard-read=(), clipboard-write=(), display-capture=(), fullscreen=(), storage-access=()")
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	if r.Method == http.MethodGet {
-		_, _ = w.Write(snapshot.body)
+		_, _ = w.Write(body)
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}
@@ -236,6 +351,18 @@ func (p *ArtifactPreviews) limit() gin.HandlerFunc {
 		if !strings.HasSuffix(c.Request.URL.Path, "/artifacts/preview") && !strings.HasSuffix(c.Request.URL.Path, "/artifacts/export") {
 			c.Next()
 			return
+		}
+		if p.tenantSlots != nil {
+			if pr := auth.FromContext(c.Request.Context()); pr != nil {
+				releaseTenant, ok := p.tenantSlots.Acquire(pr.Actor().WorkspaceID)
+				if !ok {
+					artifactHeaders(c.Writer.Header())
+					writeErr(c.Writer, http.StatusTooManyRequests, types.ErrCodeTooMany, "workspace concurrent artifact limit reached")
+					c.Abort()
+					return
+				}
+				defer releaseTenant()
+			}
 		}
 		select {
 		case p.slots <- struct{}{}:

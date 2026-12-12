@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	gonet "net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -220,12 +221,18 @@ func TestCompletionSchemasMatchGatedOperations(t *testing.T) {
 	}))
 	defer ts.Close()
 	reg := capability.NewRegistry()
-	limits := capability.ServerLimits{MaxFSQuotaBytes: 256 << 20}
+	_, lo, _ := gonet.ParseCIDR("127.0.0.1/32")
+	limits := capability.ServerLimits{MaxFSQuotaBytes: 256 << 20, NetAllowCIDRs: []*gonet.IPNet{lo}}
 	caps := map[string]any{}
 	hook := &completionSchemaHook{docs: map[string]capability.OpInfo{}, seen: map[string]bool{}}
+	authority := strings.TrimPrefix(ts.URL, "http://")
 	for _, f := range []capability.Factory{capfs.Factory(), capio.Factory(), capnet.Factory()} {
 		reg.Register(f)
-		cfg, err := f.Validate(nil, limits)
+		var raw json.RawMessage
+		if f.Name() == capnet.Factory().Name() {
+			raw = json.RawMessage(fmt.Sprintf(`{"allow_hosts":[%q]}`, authority))
+		}
+		cfg, err := f.Validate(raw, limits)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -36,7 +36,7 @@ func TestRegisteredWorkerMembership(t *testing.T) {
 	// Nothing registered yet: placement has no live members.
 	request(t, h, "POST", "/api/v1/instances", `{"capabilities":{}}`, http.StatusTooManyRequests)
 
-	registerWorker(t, h, cfg.WorkerKey, "w1", addr)
+	registerWorker(t, app.Internal.Handler, cfg.WorkerKey, "w1", addr)
 
 	created := request(t, h, "POST", "/api/v1/instances", `{"capabilities":{}}`, http.StatusCreated)
 	id := created["instance"].(map[string]any)["id"].(string)
@@ -84,7 +84,11 @@ func TestWorkerAdditionKeepsNotebookPinned(t *testing.T) {
 
 	binding := func(t *testing.T, id string) (string, int64) {
 		t.Helper()
-		in, err := st.GetInstance(context.Background(), id)
+		loc, err := st.LocateTenantResource(context.Background(), store.ResourceInstance, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := st.GetInstance(context.Background(), loc.WorkspaceID, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +96,7 @@ func TestWorkerAdditionKeepsNotebookPinned(t *testing.T) {
 	}
 
 	// Only w1 exists: the notebook must bind to it.
-	registerWorker(t, hA, cfg.WorkerKey, "w1", w1addr)
+	registerWorker(t, appA.Internal.Handler, cfg.WorkerKey, "w1", w1addr)
 	created := request(t, hA, "POST", "/api/v1/instances", `{"capabilities":{"fs":{}}}`, http.StatusCreated)
 	id := created["instance"].(map[string]any)["id"].(string)
 	request(t, hA, "POST", "/api/v1/instances/"+id+"/exec",
@@ -105,7 +109,7 @@ func TestWorkerAdditionKeepsNotebookPinned(t *testing.T) {
 	// w2 joins through the OTHER API replica — shared DB membership,
 	// no API config change anywhere.
 	w2addr := newWorker(t)
-	registerWorker(t, hB, cfg.WorkerKey, "w2", w2addr)
+	registerWorker(t, appB.Internal.Handler, cfg.WorkerKey, "w2", w2addr)
 
 	// New instances spread over the live set: both workers must appear
 	// regardless of round-robin order.

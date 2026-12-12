@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	gonet "net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"calcside/cmd/calcside/internal/extensions"
 	_ "calcside/cmd/calcside/internal/gormstore"
 	"calcside/cmd/calcside/internal/service/access"
+	adminsvc "calcside/cmd/calcside/internal/service/admin"
 	appsvc "calcside/cmd/calcside/internal/service/application"
 	auditsvc "calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
@@ -58,7 +60,11 @@ type env struct {
 func (e *env) expire(id string) {
 	e.t.Helper()
 	ctx := context.Background()
-	in, err := e.st.GetInstance(ctx, id)
+	loc, err := e.st.LocateTenantResource(ctx, store.ResourceInstance, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	in, err := e.st.GetInstance(ctx, loc.WorkspaceID, id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -94,6 +100,10 @@ func newEnvWithPolicies(t *testing.T, cipher *vaultcipher.Cipher, global map[str
 }
 
 func newArtifactEnv(t *testing.T, cipher *vaultcipher.Cipher, global map[string]string, cfg artifact.Config) *env {
+	return newArtifactEnvWithCIDRs(t, cipher, global, cfg, nil)
+}
+
+func newArtifactEnvWithCIDRs(t *testing.T, cipher *vaultcipher.Cipher, global map[string]string, cfg artifact.Config, allowCIDRs []*gonet.IPNet) *env {
 	t.Helper()
 	st, err := store.Open(context.Background(), "sqlite", storetest.SQLite(t))
 	if err != nil {
@@ -119,6 +129,7 @@ func newArtifactEnv(t *testing.T, cipher *vaultcipher.Cipher, global map[string]
 	if cipher != nil {
 		reg.Register(capnet.Factory())
 		limits.SecretsAllowHTTP = true
+		limits.NetAllowCIDRs = allowCIDRs
 	}
 	mgr := instance.New(instance.Options{
 		Engine: engine.New(8), Registry: reg, Limits: limits,
@@ -135,7 +146,7 @@ func newArtifactEnv(t *testing.T, cipher *vaultcipher.Cipher, global map[string]
 			return sandbox.BoundaryBindings{Secrets: vaultSvc.WithStore(tx)}, nil
 		},
 	})
-	previews, err := NewArtifactPreviews(cfg, e.sbx)
+	previews, err := NewArtifactPreviews(cfg, e.sbx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +176,8 @@ func newArtifactEnv(t *testing.T, cipher *vaultcipher.Cipher, global map[string]
 		Policy:      policysvc.New(st, ac), LLMProvider: llmprovidersvc.New(st, ac, mustExtRepo(t, st)),
 		Audit:   auditsvc.New(st, ac),
 		Catalog: catalog.New(reg, nil), Sandbox: e.sbx, Access: ac, Workspace: workspacesvc.New(st, ac),
-		Auth: svc, Previews: previews, Run: runSvc,
+		Admin: adminsvc.New(st, mgr),
+		Auth:  svc, Previews: previews, Run: runSvc,
 	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -728,14 +740,11 @@ func TestSecretsAPI(t *testing.T) {
 	if code != 400 {
 		t.Fatalf("bad name: expected 400, got %d", code)
 	}
-	// no domains = unrestricted (net allow_hosts still bounds requests)
+	// no domains = rejected (explicit allowed_domains required for newly created vault secrets)
 	code, m, _ = e.req("POST", "/api/v1/secrets",
 		`{"name":"V","value":"v"}`, csrf, cookies)
-	if code != 201 {
-		t.Fatalf("no domains: expected 201, got %d", code)
-	}
-	if ad, ok := m["secret"].(map[string]any)["allowed_domains"].([]any); !ok || len(ad) != 0 {
-		t.Fatalf("no domains: want allowed_domains [], got %v", m["secret"])
+	if code != 400 {
+		t.Fatalf("no domains: expected 400, got %d %v", code, m)
 	}
 	// list: never contains value
 	code, m, _ = e.req("GET", "/api/v1/secrets", "", nil, cookies)
@@ -773,7 +782,8 @@ func TestSecretsAPI(t *testing.T) {
 // TestEnvSecretsEndToEnd exercises env.get, secrets.names, placeholder
 // literal printing, and a net round-trip through an echo server.
 func TestEnvSecretsEndToEnd(t *testing.T) {
-	e := newEnvWith(t, apiCipher(t))
+	_, lo, _ := gonet.ParseCIDR("127.0.0.1/32")
+	e := newArtifactEnvWithCIDRs(t, apiCipher(t), nil, artifact.Config{}, []*gonet.IPNet{lo})
 	cookies := login(e, "a@x.com")
 	csrf := map[string]string{"X-Requested-With": "calcside"}
 	_, m, _ := e.req("POST", "/api/v1/keys", `{"name":"k"}`, csrf, cookies)
@@ -883,7 +893,7 @@ func TestBuiltinPolicyCatalog(t *testing.T) {
 		t.Fatalf("built-in catalog: %v", pols)
 	}
 	p := pols[0].(map[string]any)
-	if p["id"] != runtime.BlockPrivateNetworkPolicy || p["kind"] != "builtin" || p["default"] != false || p["rego"] != nil || p["description"] == "" {
+	if p["id"] != runtime.BlockPrivateNetworkPolicy || p["kind"] != "builtin" || p["default"] != true || p["rego"] != nil || p["description"] == "" {
 		t.Fatalf("built-in descriptor: %v", p)
 	}
 	path := "/api/v1/policies/" + runtime.BlockPrivateNetworkPolicy
@@ -925,42 +935,46 @@ func TestBuiltinNetworkPolicySelection(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ok") }))
 	defer target.Close()
 	localhost := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+	auth1 := strings.TrimPrefix(target.URL, "http://")
+	auth2 := strings.TrimPrefix(localhost, "http://")
 	code, m, _ := e.req("POST", "/api/v1/policies", `{"name":"custom","rego":"package calcside.hooks"}`, csrf, cookies)
 	if code != 201 {
 		t.Fatalf("policy: %d %v", code, m)
 	}
 	for _, tc := range []struct {
-		name, field string
-		blocked     bool
+		name, field  string
+		wantSelected []string
 	}{
-		{"default", "", false},
-		{"selected", `,"policies":["builtin.block_private_network"]`, true},
-		{"none", `,"policies":[]`, false},
-		{"custom-only", `,"policies":["custom"]`, false},
+		{"default", "", []string{runtime.BlockPrivateNetworkPolicy}},
+		{"selected", `,"policies":["builtin.block_private_network"]`, []string{runtime.BlockPrivateNetworkPolicy}},
+		{"none", `,"policies":[]`, []string{}},
+		{"custom-only", `,"policies":["custom"]`, []string{"custom"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, m, _ := e.req("POST", "/api/v1/instances", `{"capabilities":{"net":{}}`+tc.field+`}`, csrf, cookies)
+			code, m, _ := e.req("POST", "/api/v1/instances", fmt.Sprintf(`{"capabilities":{"net":{"allow_hosts":[%q,%q]}}%s}`, auth1, auth2, tc.field), csrf, cookies)
 			if code != 201 {
 				t.Fatalf("create: %d %v", code, m)
 			}
 			in := m["instance"].(map[string]any)
 			id := in["id"].(string)
 			selected, ok := in["spec"].(map[string]any)["policies"].([]any)
-			if !ok || (tc.blocked && (len(selected) != 1 || selected[0] != runtime.BlockPrivateNetworkPolicy)) || ((tc.name == "none" || tc.name == "default") && len(selected) != 0) {
-				t.Fatalf("stored selection: %v", in)
+			if !ok || len(selected) != len(tc.wantSelected) {
+				t.Fatalf("stored selection: %v want %v", in, tc.wantSelected)
 			}
+			for i, w := range tc.wantSelected {
+				if selected[i] != w {
+					t.Fatalf("stored selection[%d]=%v want %q", i, selected[i], w)
+				}
+			}
+			// Private/loopback blocking is mandatory regardless of policy selection.
 			for _, url := range []string{target.URL, localhost} {
 				code, m, _ = e.req("POST", "/api/v1/instances/"+id+"/exec", `{"code":`+jsonStr(fmt.Sprintf(`print(net.get(%q)["body"])`, url))+`}`, csrf, cookies)
 				if code != 200 {
 					t.Fatalf("exec: %d %v", code, m)
 				}
-				if tc.blocked {
-					err, ok := m["error"].(map[string]any)
-					if !ok || err["type"] != "policy_denied" || !strings.Contains(err["message"].(string), runtime.BlockPrivateNetworkPolicy) {
-						t.Fatalf("expected policy denial: %v", m)
-					}
-				} else if m["error"] != nil || m["output"] != "ok\n" {
-					t.Fatalf("unselected: %v", m)
+				err, ok := m["error"].(map[string]any)
+				if !ok || err["type"] != "policy_denied" || !strings.Contains(err["message"].(string), runtime.BlockPrivateNetworkPolicy) {
+					t.Fatalf("expected mandatory policy denial: %v", m)
 				}
 			}
 		})
@@ -981,8 +995,8 @@ func TestBuiltinNetworkPolicySelection(t *testing.T) {
 			}
 		}
 	}
-	if denied != 2 {
-		t.Fatalf("want 2 network policy audit denials, got %d", denied)
+	if denied != 8 {
+		t.Fatalf("want 8 mandatory network policy audit denials, got %d", denied)
 	}
 }
 

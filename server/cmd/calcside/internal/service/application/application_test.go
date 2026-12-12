@@ -121,7 +121,7 @@ func TestPublishAndInvoke(t *testing.T) {
 		t.Fatalf("publish: %+v", pv.Application)
 	}
 	// default object schema materialized at publish, not draft
-	got, _ := st.GetApplication(context.Background(), id)
+	got, _ := st.GetApplication(context.Background(), a.WorkspaceID, id)
 	if got.InputSchema != nil {
 		t.Fatal("schema persisted before publish")
 	}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"calcside/cmd/calcside/internal/guardrails"
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
 	runsvc "calcside/cmd/calcside/internal/service/run"
@@ -30,15 +31,21 @@ type Options struct {
 	Audit   AuditSink
 	// Runs, when set, records durable runs and dispatches handlers
 	// (EP-0016). Nil keeps tests ephemeral.
-	Runs       *runsvc.Service
-	MaxPerUser int
-	Now        func() time.Time
+	Runs                             *runsvc.Service
+	MaxPerUser                       int
+	MaxReleasesPerApp                int
+	MaxConcurrentInvokesPerWorkspace int
+	MaxConcurrentTestsPerWorkspace   int
+	Now                              func() time.Time
 }
 
 type Service struct {
 	o Options
-	// testSlots bounds concurrent ephemeral Test admissions.
+	// testSlots bounds global concurrent ephemeral Test admissions.
 	testSlots chan struct{}
+	// per-workspace concurrency caps prevent noisy-neighbor starvation.
+	invokeLimiter *guardrails.ConcurrencyLimiter
+	testLimiter   *guardrails.ConcurrencyLimiter
 	// rr round-robins invoke selection across each pin's ready replica
 	// pool — keyed by pin id so interleaved apps never alias workers.
 	// Process-local only; bindings/leases stay the shared authority.
@@ -55,7 +62,31 @@ func New(o Options) (*Service, error) {
 	if o.Audit == nil {
 		o.Audit = nopAudit{}
 	}
-	return &Service{o: o, testSlots: make(chan struct{}, 8)}, nil
+	if o.MaxReleasesPerApp == 0 {
+		o.MaxReleasesPerApp = store.DefaultMaxReleasesPerApplication
+	}
+	invLimit := o.MaxConcurrentInvokesPerWorkspace
+	if invLimit == 0 {
+		invLimit = 16
+	}
+	testLimit := o.MaxConcurrentTestsPerWorkspace
+	if testLimit == 0 {
+		testLimit = 4
+	}
+	return &Service{
+		o:             o,
+		testSlots:     make(chan struct{}, 8),
+		invokeLimiter: guardrails.NewConcurrencyLimiter(invLimit),
+		testLimiter:   guardrails.NewConcurrencyLimiter(testLimit),
+	}, nil
+}
+
+// SetMaxReleasesPerApp overrides the release-count limit per application.
+func (s *Service) SetMaxReleasesPerApp(n int) { s.o.MaxReleasesPerApp = n }
+
+// SetInvokeConcurrencyLimit overrides the per-workspace concurrent invoke cap.
+func (s *Service) SetInvokeConcurrencyLimit(n int) {
+	s.invokeLimiter = guardrails.NewConcurrencyLimiter(n)
 }
 
 // AuditSink persists replica audit batches. Replica ids (apv_…) are
@@ -157,25 +188,11 @@ func (s *Service) Create(ctx context.Context, a service.Actor, r CreateRequest) 
 	if err != nil {
 		return nil, fail(err)
 	}
-	// Quota + create must be atomic under the workspace lock.
-	var quotaErr error
-	err = s.o.Store.Tx(ctx, func(tx store.Store) error {
-		if err := tx.LockWorkspace(ctx, a.WorkspaceID); err != nil {
-			return err
-		}
-		n, err := tx.CountApplications(ctx, a.WorkspaceID, a.UserID)
-		if err != nil {
-			return err
-		}
-		if s.o.MaxPerUser > 0 && n >= int64(s.o.MaxPerUser) {
-			quotaErr = service.Errf(types.ErrCodeTooMany, "application limit reached")
-			return quotaErr
-		}
-		return tx.CreateApplication(ctx, app)
-	})
-	if err != nil {
-		if quotaErr != nil {
-			return nil, quotaErr
+	// Global per-user quota + create are atomic across all workspaces under the
+	// user row lock so concurrent creates cannot exceed the remaining quota.
+	if err := s.o.Store.CreateApplicationWithQuota(ctx, app, s.o.MaxPerUser); err != nil {
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			return nil, service.Errf(types.ErrCodeTooMany, "application limit reached")
 		}
 		return nil, fail(err)
 	}
@@ -219,7 +236,7 @@ func (s *Service) Update(ctx context.Context, a service.Actor, id string, r Upda
 	if !ok {
 		return nil, service.Errf(types.ErrCodeConflict, "application changed")
 	}
-	cur, err := s.o.Store.GetApplication(ctx, id)
+	cur, err := s.o.Store.GetApplication(ctx, next.WorkspaceID, id)
 	if err != nil {
 		return nil, fail(err)
 	}

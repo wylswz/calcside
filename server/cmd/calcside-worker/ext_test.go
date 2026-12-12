@@ -200,7 +200,7 @@ func TestAuthenticatedFetchAndOversize(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := provideExtCache(config.WorkerConfig{APIAddr: srv.URL, SharedKey: string(extTestKey), ExtCacheDir: t.TempDir()}, "w1")
+	c, err := provideExtCache(config.WorkerConfig{APIAddr: srv.URL, SharedKey: string(extTestKey), ExtCacheDir: t.TempDir()}, workerSharedKey(extTestKey), "w1")
 	if err != nil {
 		t.Fatal(err)
 	}

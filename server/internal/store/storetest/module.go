@@ -50,7 +50,7 @@ func RunModules(t *testing.T, s store.Store) {
 		if err := s.CreateModule(ctx, m); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetModule(ctx, m.ID)
+		got, err := s.GetModule(ctx, "ws_1", m.ID)
 		if err != nil || got.Name != "strkit" || got.DraftVersion != 1 {
 			t.Fatalf("get: %v %+v", err, got)
 		}
@@ -62,7 +62,7 @@ func RunModules(t *testing.T, s store.Store) {
 		if err != nil || len(lst) != 1 || lst[0].ID != m.ID {
 			t.Fatalf("list: %v %+v", err, lst)
 		}
-		if _, err := s.GetModule(ctx, "mod_missing"); !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.GetModule(ctx, "ws_1", "mod_missing"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -112,7 +112,7 @@ func RunModules(t *testing.T, s store.Store) {
 		if !errors.Is(err, store.ErrConflict) || ok {
 			t.Fatalf("rename collision: %v %v", err, ok)
 		}
-		got, err := s.GetModule(ctx, b.ID)
+		got, err := s.GetModule(ctx, "ws_1", b.ID)
 		if err != nil || got.Name != "ren-b" || got.DraftVersion != 1 || got.Description != "" {
 			t.Fatalf("collision overwrote draft: %v %+v", err, got)
 		}
@@ -134,7 +134,7 @@ func RunModules(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("update: %v %v", err, ok)
 		}
-		got, _ := s.GetModule(ctx, m.ID)
+		got, _ := s.GetModule(ctx, "ws_1", m.ID)
 		if got.DraftVersion != 2 || got.Description != "v2" {
 			t.Fatalf("after update: %+v", got)
 		}
@@ -144,7 +144,7 @@ func RunModules(t *testing.T, s store.Store) {
 		if err != nil || ok {
 			t.Fatalf("stale write applied: %v %v", err, ok)
 		}
-		got, _ = s.GetModule(ctx, m.ID)
+		got, _ = s.GetModule(ctx, "ws_1", m.ID)
 		if got.Description != "v2" {
 			t.Fatalf("stale write landed: %+v", got)
 		}
@@ -165,7 +165,7 @@ func RunModules(t *testing.T, s store.Store) {
 		if err != nil || again.Version != 1 {
 			t.Fatalf("identical publish: %v %+v", err, again)
 		}
-		vers, _ := s.ListModuleVersions(ctx, m.ID)
+		vers, _ := s.ListModuleVersions(ctx, "ws_1", m.ID)
 		if len(vers) != 1 {
 			t.Fatalf("no-op inserted a row: %+v", vers)
 		}
@@ -187,11 +187,11 @@ func RunModules(t *testing.T, s store.Store) {
 		if err != nil || v2.Version != 2 || v2.BaseVersion == nil || *v2.BaseVersion != 1 {
 			t.Fatalf("second publish: %v %+v", err, v2)
 		}
-		got, err := s.GetModuleVersion(ctx, m.ID, 2)
+		got, err := s.GetModuleVersion(ctx, "ws_1", m.ID, 2)
 		if err != nil || got.Sum != sum2 || got.PublishedBy != u.ID {
 			t.Fatalf("get version: %v %+v", err, got)
 		}
-		vers, _ = s.ListModuleVersions(ctx, m.ID)
+		vers, _ = s.ListModuleVersions(ctx, "ws_1", m.ID)
 		if len(vers) != 2 || vers[0].Version != 1 || vers[1].Version != 2 {
 			t.Fatalf("versions: %+v", vers)
 		}
@@ -218,10 +218,10 @@ func RunModules(t *testing.T, s store.Store) {
 		if err := s.CreateModule(ctx, m); err != nil {
 			t.Fatal(err)
 		}
-		got, _ := s.GetModule(ctx, m.ID)
+		got, _ := s.GetModule(ctx, "ws_1", m.ID)
 		got.Files["u.star"][0] = 'z'
 		got.Files["injected.star"] = []byte("evil")
-		back, _ := s.GetModule(ctx, m.ID)
+		back, _ := s.GetModule(ctx, "ws_1", m.ID)
 		if string(back.Files["u.star"]) != "x = 1" || len(back.Files) != 1 {
 			t.Fatalf("mutated read reached the store: %+v", back.Files)
 		}
@@ -230,7 +230,7 @@ func RunModules(t *testing.T, s store.Store) {
 			t.Fatal(err)
 		}
 		v.Files["u.star"][0] = 'z'
-		vv, _ := s.GetModuleVersion(ctx, m.ID, 1)
+		vv, _ := s.GetModuleVersion(ctx, "ws_1", m.ID, 1)
 		if string(vv.Files["u.star"]) != "x = 1" {
 			t.Fatalf("version not defensive: %+v", vv.Files)
 		}
@@ -269,7 +269,7 @@ func RunModules(t *testing.T, s store.Store) {
 		if b.err != nil && !errors.Is(b.err, store.ErrModuleBaseConflict) {
 			t.Fatalf("unexpected publish error: %v", b.err)
 		}
-		vers, err := s.ListModuleVersions(ctx, m.ID)
+		vers, err := s.ListModuleVersions(ctx, "ws_1", m.ID)
 		if err != nil || len(vers) != 1 || vers[0].Version != 1 {
 			t.Fatalf("racing publishes produced %+v (err %v)", vers, err)
 		}
@@ -278,7 +278,7 @@ func RunModules(t *testing.T, s store.Store) {
 		// the draft CAS decides deterministically; no BUSY/DB errors.
 		ch2 := make(chan error, 2)
 		go func() {
-			d, _ := s.GetModule(ctx, m.ID)
+			d, _ := s.GetModule(ctx, "ws_1", m.ID)
 			d.Description = "raced"
 			ok, err := s.UpdateModuleDraft(ctx, d, d.DraftVersion)
 			if err != nil {
@@ -292,7 +292,7 @@ func RunModules(t *testing.T, s store.Store) {
 		go func() {
 			f3 := map[string][]byte{"u.star": []byte("x = 3")}
 			sum3, _ := extartifact.TreeHash(f3)
-			latest, _ := s.GetModuleVersion(ctx, m.ID, 1)
+			latest, _ := s.GetModuleVersion(ctx, "ws_1", m.ID, 1)
 			_, err := s.PublishModule(ctx, "ws_1", m.ID, 1, latest.Sum, version(sum3, f3))
 			if err != nil && !errors.Is(err, store.ErrModuleDraftConflict) && !errors.Is(err, store.ErrModuleBaseConflict) {
 				ch2 <- err
@@ -322,10 +322,10 @@ func RunModules(t *testing.T, s store.Store) {
 		if err := s.DeleteModule(ctx, "ws_1", m.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.GetModule(ctx, m.ID); !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.GetModule(ctx, "ws_1", m.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
-		vers, err := s.ListModuleVersions(ctx, m.ID)
+		vers, err := s.ListModuleVersions(ctx, "ws_1", m.ID)
 		if err != nil || len(vers) != 0 {
 			t.Fatalf("history survived delete: %v %+v", err, vers)
 		}
@@ -401,7 +401,7 @@ func moduleDebugSuite(t *testing.T, s store.Store) {
 	}
 
 	// Settings never touch draft_version.
-	m3, _ := s.GetModule(ctx, m.ID)
+	m3, _ := s.GetModule(ctx, "ws_dbg", m.ID)
 	if m3.DraftVersion != 1 {
 		t.Fatalf("settings changed draft_version to %d", m3.DraftVersion)
 	}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"calcside/cmd/calcside-worker/internal/config"
+	"calcside/internal/observability"
 	"calcside/internal/runtime/subproc"
 )
 
@@ -37,6 +38,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "config:", err)
 		os.Exit(2)
 	}
+	observability.ConfigureDefaultLogger("calcside-worker")
 	if err := serve(cfg); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -78,7 +80,7 @@ func serve(cfg config.WorkerConfig) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	app, cleanup, err := initializeWorker(cfg)
+	app, cleanup, err := initializeWorker(ctx, cfg)
 	if err != nil {
 		return err
 	}

@@ -11,20 +11,25 @@ import (
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/cmd/calcside/internal/vaultcipher"
+	"calcside/internal/cloud"
 	"calcside/internal/secrets"
 	"calcside/internal/store"
 	"calcside/internal/types"
 )
 
 type Service struct {
-	st     store.Store
-	cipher *vaultcipher.Cipher
-	access *access.Checker
+	st                     store.Store
+	cipher                 *vaultcipher.Cipher
+	access                 *access.Checker
+	maxSecretsPerWorkspace int
 }
 
 func New(st store.Store, cipher *vaultcipher.Cipher, ac *access.Checker) *Service {
-	return &Service{st: st, cipher: cipher, access: ac}
+	return &Service{st: st, cipher: cipher, access: ac, maxSecretsPerWorkspace: store.DefaultMaxSecretsPerWorkspace}
 }
+
+// SetMaxSecretsPerWorkspace overrides the workspace secret count limit.
+func (s *Service) SetMaxSecretsPerWorkspace(n int) { s.maxSecretsPerWorkspace = n }
 
 // Enabled reports whether the vault has a cipher (reported by
 // /api/v1/auth/config as "secrets").
@@ -70,6 +75,9 @@ func validateSecretInput(name, value string, domains []string) error {
 	if len(value) > secrets.MaxValueBytes {
 		return fmt.Errorf("value exceeds %d bytes", secrets.MaxValueBytes)
 	}
+	if len(domains) == 0 {
+		return fmt.Errorf("allowed_domains required (specify at least one host or domain)")
+	}
 	if _, err := secrets.ValidateDomains(domains); err != nil {
 		return err
 	}
@@ -83,12 +91,26 @@ func (s *Service) Create(ctx context.Context, a service.Actor, name, value strin
 	if err := validateSecretInput(name, value, domains); err != nil {
 		return nil, service.Errf(types.ErrCodeBadSecret, "%s", err.Error())
 	}
-	ct, err := s.cipher.Seal([]byte(value), a.UserID+"/"+name) // AAD: creator id + name
+	if s.maxSecretsPerWorkspace > 0 {
+		n, err := s.st.CountWorkspaceSecrets(ctx, a.WorkspaceID)
+		if err != nil {
+			return nil, service.Internal(err)
+		}
+		if n >= s.maxSecretsPerWorkspace {
+			return nil, service.Errf(types.ErrCodeTooMany, "workspace secret limit reached")
+		}
+	}
+	scope, err := cloud.NewTenantScope(a.WorkspaceID)
 	if err != nil {
 		return nil, service.Internal(err)
 	}
-	if domains == nil {
-		domains = []string{} // unrestricted; responses always carry an array
+	aad, err := cloud.TenantAAD(scope, "vault-secret", "sec:"+name)
+	if err != nil {
+		return nil, service.Internal(err)
+	}
+	ct, err := s.cipher.SealScoped(ctx, scope, []byte(value), aad)
+	if err != nil {
+		return nil, service.Internal(err)
 	}
 	sec := &store.Secret{UserID: a.UserID, WorkspaceID: a.WorkspaceID, Name: name, Ciphertext: ct, AllowedDomains: domains}
 	if err := s.st.CreateSecret(ctx, sec); err != nil {
@@ -112,13 +134,24 @@ func (s *Service) Update(ctx context.Context, a service.Actor, id string, value 
 		if len(*value) == 0 || len(*value) > secrets.MaxValueBytes {
 			return nil, service.Errf(types.ErrCodeBadSecret, "value must be 1..16KiB")
 		}
-		ct, err := s.cipher.Seal([]byte(*value), sec.UserID+"/"+sec.Name)
+		scope, err := cloud.NewTenantScope(sec.WorkspaceID)
+		if err != nil {
+			return nil, service.Internal(err)
+		}
+		aad, err := cloud.TenantAAD(scope, "vault-secret", "sec:"+sec.Name)
+		if err != nil {
+			return nil, service.Internal(err)
+		}
+		ct, err := s.cipher.SealScoped(ctx, scope, []byte(*value), aad)
 		if err != nil {
 			return nil, service.Internal(err)
 		}
 		sec.Ciphertext = ct
 	}
 	if domains != nil {
+		if len(*domains) == 0 {
+			return nil, service.Errf(types.ErrCodeBadSecret, "allowed_domains required (specify at least one host or domain)")
+		}
 		if _, err := secrets.ValidateDomains(*domains); err != nil {
 			return nil, service.Errf(types.ErrCodeBadSecret, "%s", err.Error())
 		}
@@ -138,7 +171,7 @@ func (s *Service) Delete(ctx context.Context, a service.Actor, id string) error 
 	if err != nil {
 		return err
 	}
-	if err := s.st.DeleteSecret(ctx, sec.ID); err != nil {
+	if err := s.st.DeleteSecret(ctx, sec.WorkspaceID, sec.ID); err != nil {
 		return service.Internal(err)
 	}
 	return nil

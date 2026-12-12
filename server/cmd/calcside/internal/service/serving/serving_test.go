@@ -354,3 +354,83 @@ func TestBackoffAndHandover(t *testing.T) {
 		t.Fatalf("fresh claim: %v %+v", err, cur3)
 	}
 }
+
+type batchSpyStore struct {
+	store.Store
+	singleRenews atomic.Int64
+	batchRenews  atomic.Int64
+}
+
+func (s *batchSpyStore) RenewServingReplica(ctx context.Context, f store.ServingReplicaFence, now, until time.Time) (bool, error) {
+	s.singleRenews.Add(1)
+	return s.Store.RenewServingReplica(ctx, f, now, until)
+}
+
+func (s *batchSpyStore) RenewServingReplicasBatch(ctx context.Context, nf store.ServingNodeFence, fences []store.ServingReplicaFence, now, until time.Time) (map[string]bool, error) {
+	s.batchRenews.Add(1)
+	return s.Store.RenewServingReplicasBatch(ctx, nf, fences, now, until)
+}
+
+func TestSyncBatchLeaseRenewalAndDraining(t *testing.T) {
+	clk := &fakeNow{}
+	clk.t.Store(t0.UnixNano())
+	dsn := storetest.SQLite(t)
+	raw, err := store.Open(context.Background(), types.DriverSQLite, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	spy := &batchSpyStore{Store: raw}
+	sch, err := scheduler.New(scheduler.Options{
+		Store: spy, Now: clk.Now, LeaseDuration: 10 * time.Second, NodeTTL: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(Options{Store: spy, Secrets: &fakeSecrets{}, Scheduler: sch, Now: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := seedUser(t, spy)
+	rel := svcRelease(t, spy, false)
+	// Create 12 distinct persistent instances, all placed on n1 (capacity 32).
+	for i := 0; i < 12; i++ {
+		seedInst(t, spy, rel, u)
+	}
+	id := reg(t, svc, "n1", "b1", 32)
+	resp, err := svc.SyncNode(context.Background(), &runtime.NodeSyncRequest{Node: *id, Capacity: 32})
+	if err != nil || len(resp.Assignments) != 12 {
+		t.Fatalf("initial sync: err=%v assignments=%d", err, len(resp.Assignments))
+	}
+
+	// Renew all 12 replicas in ONE batched call — zero per-replica RenewServingReplica calls!
+	clk.Advance(3 * time.Second)
+	resp2, err := svc.SyncNode(context.Background(), &runtime.NodeSyncRequest{
+		Node: *id, Capacity: 32, Inventory: resp.Assignments,
+	})
+	if err != nil || len(resp2.Assignments) != 12 {
+		t.Fatalf("batch renew sync: err=%v assignments=%d", err, len(resp2.Assignments))
+	}
+	if spy.singleRenews.Load() != 0 {
+		t.Fatalf("expected 0 single renewals, got %d", spy.singleRenews.Load())
+	}
+	if spy.batchRenews.Load() != 1 {
+		t.Fatalf("expected 1 batched renewal, got %d", spy.batchRenews.Load())
+	}
+
+	// Draining sync marks node draining immediately, returns empty assignments,
+	// and prevents subsequent non-draining heartbeats from re-enabling the boot.
+	drainResp, err := svc.SyncNode(context.Background(), &runtime.NodeSyncRequest{
+		Node: *id, Capacity: 32, Draining: true,
+	})
+	if err != nil || len(drainResp.Assignments) != 0 {
+		t.Fatalf("drain sync: err=%v assignments=%d", err, len(drainResp.Assignments))
+	}
+	liveNodes, err := spy.ListServingNodes(context.Background(), clk.Now())
+	if err != nil || len(liveNodes) != 0 {
+		t.Fatalf("draining node still listed as live: %+v %v", liveNodes, err)
+	}
+	if _, err := svc.SyncNode(context.Background(), &runtime.NodeSyncRequest{Node: *id, Capacity: 32}); !errors.Is(err, runtime.ErrStaleEpoch) {
+		t.Fatalf("expected stale rejection after drain, got %v", err)
+	}
+}

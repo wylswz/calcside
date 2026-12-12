@@ -13,6 +13,7 @@ import (
 	"calcside/cmd/calcside/internal/artifact"
 	"calcside/cmd/calcside/internal/service"
 	sharedartifact "calcside/internal/artifact"
+	"calcside/internal/cloud"
 	"calcside/internal/runtime"
 	"calcside/internal/types"
 )
@@ -119,7 +120,11 @@ func (s *strictImpl) PreviewArtifact(ctx context.Context, req gen.PreviewArtifac
 		}
 		out.Sanitized = mode == "static"
 
-		previewURL, expires, err := s.d.Previews.create(actor.UserID, req.Id, snapshot.Epoch, body, mode == "interactive", snapshot.ExpiresAt)
+		scope, err := cloud.NewTenantScope(snapshot.WorkspaceID)
+		if err != nil {
+			return bad(service.Internal(err))
+		}
+		previewURL, expires, err := s.d.Previews.create(ctx, scope, actor.UserID, req.Id, snapshot.Epoch, body, mode == "interactive", snapshot.ExpiresAt)
 		if err != nil {
 			return bad(err)
 		}

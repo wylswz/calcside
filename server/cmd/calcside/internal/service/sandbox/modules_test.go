@@ -134,7 +134,7 @@ func TestSelectedModulesSnapshotRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Publish v2 through the real CAS path.
-	draft, err := st.GetModule(ctx, mid)
+	draft, err := st.GetModule(ctx, ws, mid)
 	if err != nil {
 		t.Fatal(err)
 	}

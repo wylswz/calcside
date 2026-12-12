@@ -20,13 +20,27 @@ import (
 	"go.starlark.net/starlark"
 )
 
-func newClient(t *testing.T, cfg Config) *client {
-	f := factory{}
-	v, err := f.Validate(mustJSON(t, cfg), capability.ServerLimits{})
+func loopbackCIDRs(t *testing.T) []*gonet.IPNet {
+	t.Helper()
+	_, v4, err := gonet.ParseCIDR("127.0.0.1/32")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &client{cfg: v.(validated).Config, rules: mustRules(t, v.(validated).Config), allowPrivate: true}
+	_, v6, err := gonet.ParseCIDR("::1/128")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []*gonet.IPNet{v4, v6}
+}
+
+func newClient(t *testing.T, cfg Config) *client {
+	f := factory{}
+	v, err := f.Validate(mustJSON(t, cfg), capability.ServerLimits{NetAllowCIDRs: loopbackCIDRs(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vv := v.(validated)
+	c := &client{cfg: vv.Config, rules: mustRules(t, vv.Config), allowCIDRs: vv.allowCIDRs}
 	c.hc = c.newHTTPClient()
 	return c
 }
@@ -87,7 +101,8 @@ func TestLocalhostResolvingToLoopbackBlocked(t *testing.T) {
 	// "localhost" is a domain name resolving to 127.0.0.1 — must be refused
 	// by the pinning dialer even though allowlisted.
 	c := newClient(t, Config{AllowHosts: []string{"localhost:80"}})
-	c.allowPrivate = false
+	c.allowCIDRs = nil
+	c.hc = c.newHTTPClient()
 	_, err := c.do(context.Background(), "GET", "http://localhost/", "", nil, "")
 	if err == nil {
 		t.Fatal("expected SSRF block for localhost")
@@ -192,27 +207,25 @@ func TestMethodNotAllowed(t *testing.T) {
 	}
 }
 
-func TestEmptyAllowlistAllowsAny(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "hello")
-	}))
-	defer ts.Close()
-	c := newClient(t, Config{}) // empty allow_hosts = any host
-	r, err := c.do(context.Background(), "GET", ts.URL+"/x", "", nil, "")
-	if err != nil {
-		t.Fatal(err)
+func TestEmptyAllowlistAllowsAnyStandardPort(t *testing.T) {
+	c := newClient(t, Config{}) // empty allow_hosts = any host on 80/443
+	if _, _, err := c.authorize("GET", "http://example.com/x"); err != nil {
+		t.Fatalf("port 80 should be allowed: %v", err)
 	}
-	if r.Status != 200 || r.Body != "hello" {
-		t.Fatalf("bad response %+v", r)
+	if _, _, err := c.authorize("GET", "https://api.example.org/y"); err != nil {
+		t.Fatalf("port 443 should be allowed: %v", err)
+	}
+	if _, _, err := c.authorize("GET", "http://example.com:8080/x"); err == nil || !strings.Contains(err.Error(), "80 and 443") {
+		t.Fatalf("expected port 8080 denial on unrestricted grant, got %v", err)
 	}
 }
 
 func TestEmptyAllowlistStillBlocksPrivateIPs(t *testing.T) {
-	// Empty allow_hosts opens the host check but the SSRF dialer still
-	// refuses private/reserved addresses when the built-in policy is selected.
-	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodGet}}, allowPrivate: false}
+	// Empty allow_hosts opens the host check on 80/443, and the SSRF dialer
+	// always refuses private/reserved addresses.
+	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodGet}}}
 	c.hc = c.newHTTPClient()
-	for _, u := range []string{"http://127.0.0.1:8080/", "http://localhost/"} {
+	for _, u := range []string{"http://127.0.0.1/", "http://localhost/"} {
 		_, err := c.do(context.Background(), "GET", u, "", nil, "")
 		if err == nil || !strings.Contains(err.Error(), "disallowed") {
 			t.Fatalf("expected SSRF block for %s, got %v", u, err)
@@ -220,7 +233,7 @@ func TestEmptyAllowlistStillBlocksPrivateIPs(t *testing.T) {
 	}
 }
 
-func TestEmptyAllowlistRedirectFollowed(t *testing.T) {
+func TestRedirectBetweenAllowlistedHostsFollowed(t *testing.T) {
 	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "B")
 	}))
@@ -229,7 +242,9 @@ func TestEmptyAllowlistRedirectFollowed(t *testing.T) {
 		http.Redirect(w, r, b.URL, http.StatusFound)
 	}))
 	defer a.Close()
-	c := newClient(t, Config{})
+	ah, ap := hostPort(a)
+	bh, bp := hostPort(b)
+	c := newClient(t, Config{AllowHosts: []string{ah + ":" + ap, bh + ":" + bp}})
 	r, err := c.do(context.Background(), "GET", a.URL, "", nil, "")
 	if err != nil {
 		t.Fatal(err)
@@ -255,11 +270,14 @@ func TestAllowCIDRs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cidrs := []*gonet.IPNet{v4cidr, v6cidr}
-	cfg := Config{Methods: []types.HTTPMethod{types.MethodGet}}
 	_, port := hostPort(ts)
+	cfg := Config{
+		Methods:    []types.HTTPMethod{types.MethodGet},
+		AllowHosts: []string{"127.0.0.1:" + port, "localhost:" + port},
+	}
 
 	mk := func(cidrs []*gonet.IPNet) *client {
-		c := &client{cfg: cfg, allowPrivate: false, allowCIDRs: cidrs}
+		c := &client{cfg: cfg, rules: mustRules(t, cfg), allowCIDRs: cidrs}
 		c.hc = c.newHTTPClient()
 		return c
 	}
@@ -300,7 +318,8 @@ func TestIPLiteralPolicyRunsAtDialTime(t *testing.T) {
 		if err != nil {
 			t.Fatalf("validate %q: %v", host, err)
 		}
-		c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodGet}}}
+		cfg := Config{Methods: []types.HTTPMethod{types.MethodGet}, AllowHosts: []string{host}}
+		c := &client{cfg: cfg, rules: mustRules(t, cfg)}
 		c.hc = c.newHTTPClient()
 		_, err = c.do(context.Background(), "GET", "http://"+host, "", nil, "")
 		var denied *capability.DeniedError
@@ -308,7 +327,7 @@ func TestIPLiteralPolicyRunsAtDialTime(t *testing.T) {
 			t.Fatalf("expected policy denial for %q, got %v", host, err)
 		}
 	}
-	// and accepted when allowed
+	// and accepted at validate time; dialer enforces block
 	_, err := f.Validate(mustJSON(t, Config{AllowHosts: []string{"127.0.0.1:8080"}}), capability.ServerLimits{})
 	if err != nil {
 		t.Fatalf("127.0.0.1 should validate regardless of selected policies: %v", err)
@@ -351,18 +370,18 @@ func TestPrompt(t *testing.T) {
 	}
 }
 
-func TestUnselectedNetworkPolicyAllowsDNSLoopback(t *testing.T) {
+func TestMandatoryNetworkPolicyBlocksDNSLoopback(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ok") }))
 	defer ts.Close()
 	_, port := hostPort(ts)
-	c := newClient(t, Config{})
+	cfg := Config{Methods: []types.HTTPMethod{types.MethodGet}, AllowHosts: []string{"localhost:" + port}}
+	c := &client{cfg: cfg, rules: mustRules(t, cfg)}
+	c.hc = c.newHTTPClient()
 	defer c.hc.CloseIdleConnections()
-	r, err := c.do(context.Background(), "GET", "http://localhost:"+port, "", nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Body != "ok" {
-		t.Fatalf("body: %q", r.Body)
+	_, err := c.do(context.Background(), "GET", "http://localhost:"+port, "", nil, "")
+	var denied *capability.DeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected mandatory SSRF block for localhost, got %v", err)
 	}
 }
 
@@ -376,10 +395,6 @@ func TestNetworkPolicyChecksAllDNSResults(t *testing.T) {
 		var denied *capability.DeniedError
 		if err := c.checkAddresses("test.example", ips); !errors.As(err, &denied) || !strings.Contains(denied.Reason, runtime.BlockPrivateNetworkPolicy) {
 			t.Fatalf("DNS results %v: %v", ips, err)
-		}
-		c.allowPrivate = true
-		if err := c.checkAddresses("test.example", ips); err != nil {
-			t.Fatal(err)
 		}
 	}
 	if err := (&client{}).checkAddresses("public.example", []gonet.IPAddr{{IP: gonet.ParseIP("8.8.8.8")}}); err != nil {
@@ -395,8 +410,9 @@ func TestNetworkPolicyChecksRedirectAddresses(t *testing.T) {
 	_, exempt, _ := gonet.ParseCIDR("127.0.0.1/32")
 	for _, destination := range []string{"http://127.0.0.2:" + port, "http://redirect.invalid:" + port} {
 		start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, destination, http.StatusFound) }))
-		c := newClient(t, Config{})
-		c.allowPrivate, c.allowCIDRs = false, []*gonet.IPNet{exempt}
+		sh, sp := hostPort(start)
+		c := newClient(t, Config{AllowHosts: []string{sh + ":" + sp, "127.0.0.2:" + port, "redirect.invalid:" + port}})
+		c.allowCIDRs = []*gonet.IPNet{exempt}
 		c.resolve = func(context.Context, string) ([]gonet.IPAddr, error) {
 			return []gonet.IPAddr{{IP: gonet.ParseIP("127.0.0.2")}}, nil
 		}
@@ -424,7 +440,8 @@ func TestNetworkPolicyRechecksDNSAndPinsConnections(t *testing.T) {
 	defer target.Close()
 	_, port := hostPort(target)
 	_, exempt, _ := gonet.ParseCIDR("127.0.0.1/32")
-	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodGet}}, allowCIDRs: []*gonet.IPNet{exempt}}
+	cfg := Config{Methods: []types.HTTPMethod{types.MethodGet}, AllowHosts: []string{"rebind.invalid:" + port}}
+	c := &client{cfg: cfg, rules: mustRules(t, cfg), allowCIDRs: []*gonet.IPNet{exempt}}
 	c.resolve = func(context.Context, string) ([]gonet.IPAddr, error) {
 		ip := "127.0.0.1"
 		if lookups.Add(1) > 1 {

@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"calcside/internal/chart"
+	"calcside/internal/observability"
 )
 
 const (
@@ -38,10 +40,17 @@ type Client struct {
 // New builds a client for baseURL (e.g. http://render:8091) using the
 // shared bearer key.
 func New(baseURL, key string) *Client {
+	tr := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
+		ResponseHeaderTimeout: clientTimeout,
+	}
 	return &Client{
 		base: strings.TrimRight(baseURL, "/"),
 		key:  key,
-		hc:   &http.Client{Timeout: clientTimeout},
+		hc:   &http.Client{Transport: tr, Timeout: clientTimeout},
 	}
 }
 
@@ -72,6 +81,7 @@ func (c *Client) Render(ctx context.Context, spec []byte) ([]byte, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.key)
+	observability.InjectTrace(ctx, req)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("render: %w", err)

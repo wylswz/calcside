@@ -10,6 +10,7 @@ import (
 	"calcside/cmd/calcside/internal/api"
 	"calcside/cmd/calcside/internal/config"
 	"calcside/cmd/calcside/internal/service/access"
+	"calcside/cmd/calcside/internal/service/admin"
 	"calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
 	"calcside/cmd/calcside/internal/service/iam"
@@ -34,17 +35,33 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		return nil, nil, err
 	}
 	checker := access.New(store)
+	secretSource, err := provideSecretSource(ctx, cfg)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	mainWorkerKey, err := provideWorkerKey(ctx, cfg, secretSource)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
 	scheduler, err := provideScheduler(cfg, store)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	runtime, cleanup2, err := provideRuntime(cfg, store, scheduler)
+	runtime, cleanup2, err := provideRuntime(mainWorkerKey, store, scheduler)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	cipher, err := provideCipher(cfg)
+	keyProvider, err := provideKeyProvider(ctx, cfg, secretSource)
+	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	cipher, err := provideCipher(ctx, cfg, keyProvider, secretSource)
 	if err != nil {
 		cleanup2()
 		cleanup()
@@ -84,6 +101,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	catalogProvider := provideExtCatalog(repository)
 	catalogService := catalog.New(registry, catalogProvider)
 	workspaceService := workspace.New(store, checker)
+	adminService := admin.New(store, runtime)
 	llmproviderService := llmprovider.New(store, checker, repository)
 	authService, cleanup4 := provideAuth(cfg, store)
 	basicLogin, err := provideBasic(ctx, cfg, authService)
@@ -103,8 +121,17 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		cleanup()
 		return nil, nil, err
 	}
-	artifactPreviews, cleanup5, err := provideArtifacts(cfg, sandboxService)
+	objectStore, cleanup5, err := provideObjectStore(ctx, cfg)
 	if err != nil {
+		cleanup4()
+		cleanup3()
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	artifactPreviews, cleanup6, err := provideArtifacts(cfg, sandboxService, objectStore)
+	if err != nil {
+		cleanup5()
 		cleanup4()
 		cleanup3()
 		cleanup2()
@@ -113,6 +140,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	runService, err := provideRunService(store, runtime, sandboxService, checker, recorder, cipher, cfg)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -122,6 +150,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	applicationService, err := provideApplicationService(store, runtime, sandboxService, checker, recorder, cfg, runService)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -131,6 +160,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	moduleService, err := provideModuleService(store, checker, registry, repository, sandboxService)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -147,6 +177,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		Catalog:     catalogService,
 		Sandbox:     sandboxService,
 		Workspace:   workspaceService,
+		Admin:       adminService,
 		Access:      checker,
 		LLMProvider: llmproviderService,
 		Auth:        authService,
@@ -161,6 +192,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	googleFlow, err := provideGoogle(ctx, cfg)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -170,6 +202,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	servingService, err := provideServingService(store, service, v, scheduler)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -177,14 +210,25 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		cleanup()
 		return nil, nil, err
 	}
-	server := provideServer(cfg, store, deps, googleFlow, servingService)
+	handler := provideControlHandler(cfg, mainWorkerKey, store, servingService)
+	readyState := provideReadyState(store, objectStore, recorder)
+	server := provideServer(cfg, deps, googleFlow, handler, readyState)
+	internalServer := provideInternalServer(cfg, handler, readyState)
+	worker := provideRetention(cfg, store)
 	mainApplication := &application{
-		Server:  server,
-		Sandbox: sandboxService,
-		Serving: servingService,
-		Runs:    runService,
+		Server:       server,
+		Internal:     internalServer,
+		Ready:        readyState,
+		Sandbox:      sandboxService,
+		Serving:      servingService,
+		Runs:         runService,
+		Retention:    worker,
+		ObjectStore:  objectStore,
+		KeyProvider:  keyProvider,
+		SecretSource: secretSource,
 	}
 	return mainApplication, func() {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()

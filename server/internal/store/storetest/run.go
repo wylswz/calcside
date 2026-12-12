@@ -58,7 +58,7 @@ func boundKey(t *testing.T, s store.Store, id, boundID string) {
 
 func keyRevoked(t *testing.T, s store.Store, id string) bool {
 	t.Helper()
-	k, err := s.GetAPIKey(context.Background(), id)
+	k, err := s.GetAPIKey(context.Background(), "ws_1", id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,11 +84,11 @@ func RunRuns(t *testing.T, s store.Store) {
 		start(t, s, r2, st2, sl2)
 		start(t, s, r3, st3, sl3)
 
-		got, err := s.GetRun(ctx, "run_l1")
+		got, err := s.GetRun(ctx, "ws_1", "run_l1")
 		if err != nil || got.Status != store.RunRunning || got.Steps != 1 || got.Trigger != store.RunTriggerInvoke {
 			t.Fatalf("get: %v %+v", err, got)
 		}
-		if _, err := s.GetRun(ctx, "run_missing"); !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.GetRun(ctx, "ws_1", "run_missing"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("missing: %v", err)
 		}
 		list, err := s.ListRuns(ctx, store.RunFilter{WorkspaceID: "ws_1"})
@@ -103,7 +103,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || len(page2) != 1 || page2[0].ID != "run_l1" {
 			t.Fatalf("page2: %v %+v", err, page2)
 		}
-		steps, err := s.ListRunSteps(ctx, "run_l1")
+		steps, err := s.ListRunSteps(ctx, "ws_1", "run_l1")
 		if err != nil || len(steps) != 1 || steps[0].Seq != 0 || steps[0].Status != store.StepRunning {
 			t.Fatalf("steps: %v %+v", err, steps)
 		}
@@ -126,14 +126,14 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.FinishStep(ctx, out, nil); err != nil {
 			t.Fatal(err)
 		}
-		run, _ := s.GetRun(ctx, r.ID)
+		run, _ := s.GetRun(ctx, "ws_1", r.ID)
 		if run.Status != store.RunUnknown || !run.Streaming || run.StreamItems != 3 || run.StreamBytes != 42 {
 			t.Fatalf("run: %+v", run)
 		}
 		if len(run.Output) != 0 {
 			t.Fatal("streamed run must not retain output")
 		}
-		steps, _ := s.ListRunSteps(ctx, r.ID)
+		steps, _ := s.ListRunSteps(ctx, "ws_1", r.ID)
 		if len(steps) != 1 || !steps[0].Streaming || steps[0].StreamItems != 3 || steps[0].StreamBytes != 42 || steps[0].DurationMs != 12 {
 			t.Fatalf("step: %+v", steps)
 		}
@@ -146,7 +146,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.FinishStep(ctx, out2, nil); err != nil {
 			t.Fatal(err)
 		}
-		run2, _ := s.GetRun(ctx, r2.ID)
+		run2, _ := s.GetRun(ctx, "ws_1", r2.ID)
 		if !run2.Streaming || run2.StreamItems != 1 || len(run2.Output) != 0 {
 			t.Fatalf("run2: %+v", run2)
 		}
@@ -160,12 +160,12 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.FinishStep(ctx, out3, nil); err != nil {
 			t.Fatal(err)
 		}
-		run3, _ := s.GetRun(ctx, r3.ID)
+		run3, _ := s.GetRun(ctx, "ws_1", r3.ID)
 		if run3.Status != store.RunFailed || !run3.Streaming || run3.StreamItems != 2 ||
 			run3.StreamBytes != 11 || len(run3.Output) != 0 {
 			t.Fatalf("run3: %+v", run3)
 		}
-		steps3, _ := s.ListRunSteps(ctx, r3.ID)
+		steps3, _ := s.ListRunSteps(ctx, "ws_1", r3.ID)
 		if len(steps3) != 1 || steps3[0].Status != store.StepFailed || !steps3[0].Streaming ||
 			steps3[0].StreamItems != 2 || steps3[0].StreamBytes != 11 || steps3[0].ErrorCode != "runtime" {
 			t.Fatalf("step3: %+v", steps3)
@@ -187,17 +187,17 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.FinishStep(ctx, out, nil); err != nil {
 			t.Fatal(err)
 		}
-		run, _ := s.GetRun(ctx, r.ID)
+		run, _ := s.GetRun(ctx, "ws_1", r.ID)
 		if run.Status != store.RunWaiting || run.InterruptID != slots[0].ID {
 			t.Fatalf("run: %+v", run)
 		}
-		i0, _ := s.GetInterrupt(ctx, slots[0].ID)
+		i0, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if i0.Status != store.InterruptPending ||
 			i0.Handler != "on_ok" || i0.OnExpire != "on_exp" ||
 			i0.ExpiresAt == nil || string(i0.Context) != "ctx" {
 			t.Fatalf("interrupt: %+v", i0)
 		}
-		i1, _ := s.GetInterrupt(ctx, slots[1].ID)
+		i1, _ := s.GetInterrupt(ctx, "ws_1", slots[1].ID)
 		if i1.Status != store.InterruptCancelled || !keyRevoked(t, s, "key_w1") {
 			t.Fatalf("sibling slot: %+v revoked=%v", i1, keyRevoked(t, s, "key_w1"))
 		}
@@ -226,7 +226,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		i, _ := s.GetInterrupt(ctx, slots[0].ID)
+		i, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if i.Status != store.InterruptResolved || i.ResolvedBy != "usr_decider" ||
 			i.DispatchState != store.DispatchQueued || i.Attempt != 1 || string(i.Event) != `{"ok":true}` {
 			t.Fatalf("early accepted: %+v", i)
@@ -246,7 +246,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.FinishStep(ctx, out, func([]byte) bool { return false }); err != nil {
 			t.Fatal(err)
 		}
-		i, _ := s.GetInterrupt(ctx, slots[0].ID)
+		i, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if i.Status != store.InterruptPending || i.Event != nil || i.ResolvedBy != "" || i.ResolvedAt != nil {
 			t.Fatalf("early rejected: %+v", i)
 		}
@@ -265,7 +265,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || early {
 			t.Fatalf("resolve: %v %v", early, err)
 		}
-		i, _ := s.GetInterrupt(ctx, slots[0].ID)
+		i, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if i.Status != store.InterruptResolved || i.DispatchState != store.DispatchQueued || i.Attempt != 1 {
 			t.Fatalf("resolved: %+v", i)
 		}
@@ -351,7 +351,7 @@ func RunRuns(t *testing.T, s store.Store) {
 			if err := s.FinishStep(ctx, fin, nil); err != nil {
 				t.Fatal(err)
 			}
-			run, _ := s.GetRun(ctx, r.ID)
+			run, _ := s.GetRun(ctx, "ws_1", r.ID)
 			want := map[string]string{store.StepSucceeded: store.RunSucceeded, store.StepFailed: store.RunFailed}[status]
 			if run.Status != want || run.EndedAt == nil || run.InterruptID != "" {
 				t.Fatalf("%s run: %+v", status, run)
@@ -359,7 +359,7 @@ func RunRuns(t *testing.T, s store.Store) {
 			if status == store.StepSucceeded && string(run.Output) != "sealed" {
 				t.Fatalf("output: %q", run.Output)
 			}
-			intr, _ := s.GetInterrupt(ctx, slots[0].ID)
+			intr, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 			if intr.DispatchState != store.DispatchDone {
 				t.Fatalf("dispatch not done: %+v", intr)
 			}
@@ -377,13 +377,13 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.FinishStep(ctx, out, nil); err != nil {
 			t.Fatal(err)
 		}
-		run, _ := s.GetRun(ctx, r.ID)
+		run, _ := s.GetRun(ctx, "ws_1", r.ID)
 		if run.Status != store.RunUnknown || run.EndedAt != nil {
 			t.Fatalf("unknown run: %+v", run)
 		}
 		// The still-reserved slot is cancelled by the finish and its
 		// bound key dies with it; keys of committed interrupts stay.
-		i, _ := s.GetInterrupt(ctx, slots[0].ID)
+		i, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if i.Status != store.InterruptCancelled || !keyRevoked(t, s, "key_u") {
 			t.Fatalf("unused slot not cancelled: %+v", i)
 		}
@@ -417,12 +417,12 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("expire: %v %v", ok, err)
 		}
-		i, _ := s.GetInterrupt(ctx, slots[0].ID)
+		i, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if i.Status != store.InterruptExpired || i.ResolvedBy != store.ResolvedByExpiry ||
 			i.DispatchState != store.DispatchQueued || i.Attempt != 1 {
 			t.Fatalf("expired: %+v", i)
 		}
-		run, _ := s.GetRun(ctx, r.ID)
+		run, _ := s.GetRun(ctx, "ws_1", r.ID)
 		if run.Status != store.RunWaiting {
 			t.Fatalf("run should stay waiting for on_expire: %+v", run)
 		}
@@ -444,7 +444,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("expire2: %v %v", ok, err)
 		}
-		run2, _ := s.GetRun(ctx, r2.ID)
+		run2, _ := s.GetRun(ctx, "ws_1", r2.ID)
 		if run2.Status != store.RunExpired || run2.EndedAt == nil || run2.InterruptID != "" {
 			t.Fatalf("expired run: %+v", run2)
 		}
@@ -510,7 +510,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.DeferDispatch(ctx, ids[0], rNow); err != nil {
 			t.Fatal(err)
 		}
-		i0, _ := s.GetInterrupt(ctx, ids[0])
+		i0, _ := s.GetInterrupt(ctx, "ws_1", ids[0])
 		if i0.DispatchState != store.DispatchQueued || i0.DispatchAttempts != 1 {
 			t.Fatalf("deferred: %+v", i0)
 		}
@@ -523,7 +523,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		}
 
 		// StartHandlerStep on ids[0]: run back to running, steps++.
-		run0, _ := s.GetRun(ctx, "run_d0")
+		run0, _ := s.GetRun(ctx, "ws_1", "run_d0")
 		step1 := &store.RunStep{RunID: run0.ID, Seq: 1, Attempt: 1, Entry: "on_ok",
 			InterruptID: ids[0], Status: store.StepRunning, StartedAt: rNow}
 		newSlot := &store.Interrupt{ID: "int_d0s", WorkspaceID: "ws_1", ApplicationID: "app_1",
@@ -531,7 +531,7 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err := s.StartHandlerStep(ctx, ids[0], step1, []*store.Interrupt{newSlot}, rNow); err != nil {
 			t.Fatal(err)
 		}
-		run0, _ = s.GetRun(ctx, run0.ID)
+		run0, _ = s.GetRun(ctx, "ws_1", run0.ID)
 		if run0.Status != store.RunRunning || run0.Steps != 2 || run0.InterruptID != "" {
 			t.Fatalf("resumed run: %+v", run0)
 		}
@@ -561,13 +561,13 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || started {
 			t.Fatalf("recover unstarted: %v %v", started, err)
 		}
-		i1, _ := s.GetInterrupt(ctx, ids[1])
+		i1, _ := s.GetInterrupt(ctx, "ws_1", ids[1])
 		if i1.DispatchState != store.DispatchQueued {
 			t.Fatalf("requeued: %+v", i1)
 		}
 
 		// Started branch: start a handler step on ids[2] first.
-		run2, _ := s.GetRun(ctx, "run_d2")
+		run2, _ := s.GetRun(ctx, "ws_1", "run_d2")
 		step2 := &store.RunStep{RunID: run2.ID, Seq: 1, Attempt: 1, Entry: "on_ok",
 			InterruptID: ids[2], Status: store.StepRunning, StartedAt: rNow}
 		if err := s.StartHandlerStep(ctx, ids[2], step2, nil, rNow); err != nil {
@@ -577,9 +577,9 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || !started {
 			t.Fatalf("recover started: %v %v", started, err)
 		}
-		run2, _ = s.GetRun(ctx, run2.ID)
-		i2, _ := s.GetInterrupt(ctx, ids[2])
-		steps2, _ := s.ListRunSteps(ctx, run2.ID)
+		run2, _ = s.GetRun(ctx, "ws_1", run2.ID)
+		i2, _ := s.GetInterrupt(ctx, "ws_1", ids[2])
+		steps2, _ := s.ListRunSteps(ctx, "ws_1", run2.ID)
 		if run2.Status != store.RunUnknown || i2.DispatchState != "" ||
 			steps2[len(steps2)-1].Status != store.StepUnknown {
 			t.Fatalf("recovered: %+v %+v %+v", run2, i2, steps2)
@@ -605,8 +605,8 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("cancel: %v %v", ok, err)
 		}
-		run, _ := s.GetRun(ctx, r.ID)
-		i, _ := s.GetInterrupt(ctx, slots[0].ID)
+		run, _ := s.GetRun(ctx, "ws_1", r.ID)
+		i, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if run.Status != store.RunCancelled || run.EndedAt == nil ||
 			i.Status != store.InterruptCancelled || !keyRevoked(t, s, "key_c") {
 			t.Fatalf("cancelled: %+v %+v", run, i)
@@ -642,8 +642,8 @@ func RunRuns(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("retry: %v %v", ok, err)
 		}
-		run, _ := s.GetRun(ctx, r.ID)
-		i, _ := s.GetInterrupt(ctx, slots[0].ID)
+		run, _ := s.GetRun(ctx, "ws_1", r.ID)
+		i, _ := s.GetInterrupt(ctx, "ws_1", slots[0].ID)
 		if run.Status != store.RunWaiting || run.InterruptID != slots[0].ID ||
 			i.DispatchState != store.DispatchQueued || i.Attempt != 2 {
 			t.Fatalf("retried: %+v %+v", run, i)

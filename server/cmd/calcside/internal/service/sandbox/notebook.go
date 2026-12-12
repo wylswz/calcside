@@ -473,7 +473,7 @@ func (s *Service) Notebook(ctx context.Context, a service.Actor, id string) (*No
 	// Executions in the current incarnation prove the restored process
 	// is not verifiably empty even when no section ran (scratch fs
 	// writes do not define tracked names or bump drift).
-	execs, _ := s.st.ListExecutions(ctx, in.ID, 100)
+	execs, _ := s.st.ListExecutions(ctx, in.WorkspaceID, in.ID, 100)
 	empty := restoredEmpty(in, m.states, execs)
 	v := &NotebookView{
 		InstanceID: in.ID, Status: in.Status, Incarnation: in.Incarnation,
@@ -631,7 +631,7 @@ func (s *Service) ReadSection(ctx context.Context, a service.Actor, id, name str
 	}
 	d := &SectionDetail{Section: metaOf(*st, m.providers[st.sec.Name]), Code: st.sec.Code}
 	if includeOutput && st.sec.LastExecID != "" {
-		if ex, err := s.st.GetExecution(ctx, st.sec.LastExecID); err == nil && ex.InstanceID == in.ID {
+		if ex, err := s.st.GetExecution(ctx, in.WorkspaceID, st.sec.LastExecID); err == nil && ex.InstanceID == in.ID {
 			d.Output, d.OutputTrunc = ex.Output, ex.OutputTruncated
 			if len(ex.Displays) > 0 {
 				var ds []runtime.Display
@@ -657,7 +657,7 @@ func (s *Service) ReadSection(ctx context.Context, a service.Actor, id, name str
 // status or TTL moved since the caller's read is classified against a
 // fresh row — expired stays a typed 410, terminal states stay conflicts,
 // never a 500.
-func (s *Service) claimOp(ctx context.Context, id string, allowed ...types.InstanceStatus) (*store.Instance, string, error) {
+func (s *Service) claimOp(ctx context.Context, workspaceID, id string, allowed ...types.InstanceStatus) (*store.Instance, string, error) {
 	token := store.NewID(store.PrefixExecution) + "op"
 	in, err := s.st.ClaimInstanceOp(ctx, id, token, s.opLeaseTTL(), allowed...)
 	if err != nil {
@@ -667,7 +667,7 @@ func (s *Service) claimOp(ctx context.Context, id string, allowed ...types.Insta
 		case errors.Is(err, store.ErrConflict):
 			return nil, "", service.Conflict("instance is busy with another operation")
 		case errors.Is(err, store.ErrNotClaimable):
-			cur, gerr := s.st.GetInstance(ctx, id)
+			cur, gerr := s.st.GetInstance(ctx, workspaceID, id)
 			if gerr != nil {
 				if errors.Is(gerr, store.ErrNotFound) {
 					return nil, "", service.NotFound("instance not found")
@@ -706,8 +706,8 @@ func (s *Service) releaseOp(ctx context.Context, id, token string) {
 // leaseErr classifies a failed token-predicated store op (refresh,
 // touch, bump) against the current row: an elapsed TTL stays a typed
 // 410, everything else is a lease conflict.
-func (s *Service) leaseErr(ctx context.Context, id string) error {
-	if cur, err := s.st.GetInstance(ctx, id); err == nil && expiredForRun(cur, s.now().UTC()) {
+func (s *Service) leaseErr(ctx context.Context, workspaceID, id string) error {
+	if cur, err := s.st.GetInstance(ctx, workspaceID, id); err == nil && expiredForRun(cur, s.now().UTC()) {
 		return s.expiredErr(ctx, cur)
 	}
 	return service.Conflict("instance operation lease lost; retry")
@@ -748,7 +748,7 @@ func (s *Service) prepareRun(ctx context.Context, a service.Actor, id string) (*
 			// A concurrent caller may have won the restore while we
 			// waited on the lease: the instance is live again and this
 			// call still did not run.
-			if cur, gerr := s.st.GetInstance(ctx, in.ID); gerr == nil && cur.Status == types.InstanceRunning {
+			if cur, gerr := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); gerr == nil && cur.Status == types.InstanceRunning {
 				return nil, "", instanceRestoredErr(ctx, s.st, cur)
 			}
 			return nil, "", err
@@ -758,7 +758,7 @@ func (s *Service) prepareRun(ctx context.Context, a service.Actor, id string) (*
 	if in.Status != types.InstanceRunning {
 		return nil, "", service.Errf(types.ErrCodeNotRunning, "instance not running")
 	}
-	cin, token, err := s.claimOp(ctx, id, types.InstanceRunning)
+	cin, token, err := s.claimOp(ctx, in.WorkspaceID, id, types.InstanceRunning)
 	if err != nil {
 		return nil, "", err
 	}
@@ -838,7 +838,7 @@ func (s *Service) saveSectionLocked(ctx context.Context, in *store.Instance, a s
 		if req.Code != nil {
 			return nil, service.BadRequest("from_exec and code are mutually exclusive")
 		}
-		ex, err := s.st.GetExecution(ctx, req.FromExec)
+		ex, err := s.st.GetExecution(ctx, in.WorkspaceID, req.FromExec)
 		if err != nil {
 			return nil, service.NotFound("execution not found")
 		}
@@ -988,7 +988,7 @@ func (s *Service) AddSection(ctx context.Context, a service.Actor, id, name, des
 	if in0.Status != types.InstanceRunning {
 		return nil, service.Errf(types.ErrCodeNotRunning, "instance not running")
 	}
-	in, token, err := s.claimOp(ctx, id, types.InstanceRunning)
+	in, token, err := s.claimOp(ctx, in0.WorkspaceID, id, types.InstanceRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -1027,7 +1027,7 @@ func (s *Service) prepareWrite(ctx context.Context, a service.Actor, id string) 
 	if in.Status != types.InstanceRunning {
 		return nil, "", service.Errf(types.ErrCodeNotRunning, "instance not running")
 	}
-	return s.claimOp(ctx, id, types.InstanceRunning)
+	return s.claimOp(ctx, in.WorkspaceID, id, types.InstanceRunning)
 }
 
 // DeleteSection removes a section under revision CAS and reports
@@ -1072,6 +1072,11 @@ func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code str
 		return nil, err
 	}
 	defer s.releaseOp(ctx, in.ID, token)
+	releaseSlot, ok := s.execLimiter.Acquire(in.WorkspaceID)
+	if !ok {
+		return nil, service.Errf(types.ErrCodeTooMany, "workspace concurrent execution limit reached")
+	}
+	defer releaseSlot()
 	now := s.now().UTC()
 	deadline := renewal(in, now)
 	rev := in.NotebookRev
@@ -1164,7 +1169,7 @@ func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code str
 		runSeq, err = s.st.BumpRunSeq(ctx, in.ID, token)
 		if err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				return nil, s.leaseErr(ctx, in.ID)
+				return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 			}
 			return nil, service.Internal(err)
 		}
@@ -1199,13 +1204,13 @@ func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code str
 		if _, err := s.st.StampSectionRun(ctx, in.ID, secName, res.ExecID, status,
 			in.Incarnation, runSeq, now, execEffects(resp.Audit), res.Error == nil, codeSHA(code), token); err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				return nil, s.leaseErr(ctx, in.ID)
+				return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 			}
 			return nil, service.Internal(err)
 		}
 		// Refresh revision and derive the section's true post-run state
 		// — a success on stale upstream inputs reads stale, not fresh.
-		if cur, gerr := s.st.GetInstance(ctx, in.ID); gerr == nil {
+		if cur, gerr := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); gerr == nil {
 			rev = cur.NotebookRev
 			in = cur
 		}
@@ -1233,7 +1238,7 @@ func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code str
 		return nil, service.Internal(err)
 	}
 	if !touched {
-		return nil, s.leaseErr(ctx, in.ID)
+		return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 	}
 	out := &ExecOutcome{View: res, Revision: rev, Drift: drift, Section: secName, Upstream: upstream}
 	if secName != "" {
@@ -1269,7 +1274,7 @@ func (s *Service) recordExecutionSection(ctx context.Context, in *store.Instance
 	output, outputTruncated := capStored(res.Output)
 	displays, displayCount := storedDisplays(res.Displays)
 	_ = s.st.CreateExecution(ctx, &store.Execution{
-		ID: res.ExecID, InstanceID: in.ID, UserID: a.UserID,
+		ID: res.ExecID, WorkspaceID: in.WorkspaceID, InstanceID: in.ID, UserID: a.UserID,
 		CodeSHA256: hex.EncodeToString(sum[:]), CodeSnippet: snippet, Code: code,
 		Status: status, ErrorType: errType, DurationMs: res.DurationMs,
 		Steps: res.Steps, OutputBytes: int64(len(res.Output)),
@@ -1366,12 +1371,12 @@ func (s *Service) execPlannedSection(ctx context.Context, in *store.Instance, a 
 	if ok, rerr := s.st.RefreshInstanceOp(ctx, in.ID, token, s.opLeaseTTL()); rerr != nil {
 		return nil, service.Internal(rerr)
 	} else if !ok {
-		return nil, s.leaseErr(ctx, in.ID)
+		return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 	}
 	runSeq, err := s.st.BumpRunSeq(ctx, in.ID, token)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			return nil, s.leaseErr(ctx, in.ID)
+			return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 		}
 		return nil, service.Internal(err)
 	}
@@ -1394,7 +1399,7 @@ func (s *Service) execPlannedSection(ctx context.Context, in *store.Instance, a 
 	if touched, terr := s.st.TouchInstanceLive(ctx, in.ID, token, now, deadline, 0); terr != nil {
 		return resp, service.Internal(terr)
 	} else if !touched {
-		return resp, s.leaseErr(ctx, in.ID)
+		return resp, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 	}
 	in.LastActiveAt, in.ExpiresAt = now, deadline
 	s.recordExecutionSection(ctx, in, a, sec.Code, res, sec.Name, runSeq)
@@ -1405,7 +1410,7 @@ func (s *Service) execPlannedSection(ctx context.Context, in *store.Instance, a 
 	if _, serr := s.st.StampSectionRun(ctx, in.ID, sec.Name, res.ExecID, status,
 		in.Incarnation, runSeq, now, execEffects(resp.Audit), res.Error == nil, sec.CodeSHA256, token); serr != nil {
 		if errors.Is(serr, store.ErrConflict) {
-			return resp, s.leaseErr(ctx, in.ID)
+			return resp, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 		}
 		return resp, service.Internal(serr)
 	}
@@ -1422,7 +1427,7 @@ func (s *Service) lostAndRestore(ctx context.Context, a service.Actor, in *store
 		return service.Internal(merr)
 	}
 	if !marked {
-		if cur, gerr := s.st.GetInstance(ctx, in.ID); gerr == nil {
+		if cur, gerr := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); gerr == nil {
 			if expiredForRun(cur, s.now().UTC()) {
 				return s.expiredErr(ctx, cur)
 			}
@@ -1435,7 +1440,7 @@ func (s *Service) lostAndRestore(ctx context.Context, a service.Actor, in *store
 		} else {
 			return service.Conflict("instance changed while executing; retry")
 		}
-	} else if lost, gerr := s.st.GetInstance(ctx, in.ID); gerr == nil {
+	} else if lost, gerr := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); gerr == nil {
 		in = lost
 	}
 	if rerr := s.restoreLocked(ctx, a, in, token); rerr != nil {
@@ -1474,6 +1479,11 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 		return nil, err
 	}
 	defer s.releaseOp(ctx, in.ID, token)
+	releaseSlot, ok := s.execLimiter.Acquire(in.WorkspaceID)
+	if !ok {
+		return nil, service.Errf(types.ErrCodeTooMany, "workspace concurrent execution limit reached")
+	}
+	defer releaseSlot()
 	if revision != nil && *revision != in.NotebookRev {
 		return nil, service.Conflict("notebook changed since your revision; reload and retry")
 	}
@@ -1532,12 +1542,12 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 		if ok, rerr := s.st.RefreshInstanceOp(ctx, in.ID, token, s.opLeaseTTL()); rerr != nil {
 			return nil, service.Internal(rerr)
 		} else if !ok {
-			return nil, s.leaseErr(ctx, in.ID)
+			return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 		}
 		runSeq, err := s.st.BumpRunSeq(ctx, in.ID, token)
 		if err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				return nil, s.leaseErr(ctx, in.ID)
+				return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 			}
 			return nil, service.Internal(err)
 		}
@@ -1565,7 +1575,7 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 					return nil, service.Internal(merr)
 				}
 				if !marked {
-					if cur, gerr := s.st.GetInstance(ctx, in.ID); gerr == nil {
+					if cur, gerr := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); gerr == nil {
 						if expiredForRun(cur, s.now().UTC()) {
 							return nil, s.expiredErr(ctx, cur)
 						}
@@ -1577,7 +1587,7 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 					} else {
 						return nil, service.Conflict("instance changed while executing; retry")
 					}
-				} else if lost, gerr := s.st.GetInstance(ctx, in.ID); gerr == nil {
+				} else if lost, gerr := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); gerr == nil {
 					in = lost
 				}
 				if rerr := s.restoreLocked(ctx, a, in, token); rerr != nil {
@@ -1609,7 +1619,7 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 		if touched, terr := s.st.TouchInstanceLive(ctx, in.ID, token, lastActive, deadline, 0); terr != nil {
 			return nil, service.Internal(terr)
 		} else if !touched {
-			return nil, s.leaseErr(ctx, in.ID)
+			return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 		}
 		in.LastActiveAt, in.ExpiresAt = lastActive, deadline
 		s.recordExecutionSection(ctx, in, a, st.sec.Code, res, st.sec.Name, runSeq)
@@ -1626,7 +1636,7 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 		if _, err := s.st.StampSectionRun(ctx, in.ID, st.sec.Name, res.ExecID, status,
 			in.Incarnation, runSeq, execAt, effects, res.Error == nil, st.sec.CodeSHA256, token); err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				return nil, s.leaseErr(ctx, in.ID)
+				return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 			}
 			return nil, service.Internal(err)
 		}
@@ -1642,7 +1652,7 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 		}
 	}
 	// Re-read for the final revision/drift.
-	if cur, err := s.st.GetInstance(ctx, in.ID); err == nil {
+	if cur, err := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); err == nil {
 		report.Revision = cur.NotebookRev
 		report.Drift = cur.Drift
 		report.Incarnation = cur.Incarnation
@@ -1661,7 +1671,7 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 	if touched, err := s.st.TouchInstanceLive(ctx, in.ID, token, lastActive, deadline, 0); err != nil {
 		return nil, service.Internal(err)
 	} else if !touched {
-		return nil, s.leaseErr(ctx, in.ID)
+		return nil, s.leaseErr(ctx, in.WorkspaceID, in.ID)
 	}
 	return report, nil
 }
@@ -1786,11 +1796,11 @@ func runTargets(states []sectionState, sel SectionSelector) ([]string, bool, err
 // always claimed here — even when the row still carries an expired
 // token — so a crashed earlier attempt cannot wedge restoration.
 func (s *Service) restore(ctx context.Context, a service.Actor, in *store.Instance) error {
-	claimed, token, err := s.claimOp(ctx, in.ID, types.InstanceLost)
+	claimed, token, err := s.claimOp(ctx, in.WorkspaceID, in.ID, types.InstanceLost)
 	if err != nil {
 		// A concurrent caller may have won the restore while we waited:
 		// the row is running again and this call still did not run.
-		if cur, gerr := s.st.GetInstance(ctx, in.ID); gerr == nil && cur.Status == types.InstanceRunning {
+		if cur, gerr := s.st.GetInstance(ctx, in.WorkspaceID, in.ID); gerr == nil && cur.Status == types.InstanceRunning {
 			return instanceRestoredErr(ctx, s.st, cur)
 		}
 		return err
@@ -1816,25 +1826,25 @@ func (s *Service) restoreLocked(ctx context.Context, a service.Actor, in *store.
 	if in.Status != types.InstanceLost {
 		return service.Errf(types.ErrCodeConflict, "instance is not lost")
 	}
-	// Re-check live-instance quotas for the ORIGINAL owner/key: a lost
+	// Re-check live-instance quotas globally for the ORIGINAL owner/key: a lost
 	// instance is not counted live, so restoring may exceed a cap the
 	// owner filled while it was gone.
 	if s.maxPerUser > 0 {
-		live, err := s.st.ListInstances(ctx, store.InstanceFilter{WorkspaceID: in.WorkspaceID, UserID: in.UserID, Status: types.InstanceRunning})
+		live, err := s.st.CountUserLiveInstances(ctx, in.UserID)
 		if err != nil {
 			return service.Internal(err)
 		}
-		if len(live) >= s.maxPerUser {
+		if live >= s.maxPerUser {
 			return service.Errf(types.ErrCodeTooMany, "per-user instance limit reached")
 		}
 	}
 	if in.KeyID != "" {
-		if key, err := s.st.GetAPIKey(ctx, in.KeyID); err == nil && key != nil && key.MaxInstances > 0 {
-			live, err := s.st.ListInstances(ctx, store.InstanceFilter{WorkspaceID: in.WorkspaceID, Status: types.InstanceRunning, KeyID: in.KeyID})
+		if key, err := s.st.GetAPIKey(ctx, in.WorkspaceID, in.KeyID); err == nil && key != nil && key.MaxInstances > 0 {
+			live, err := s.st.CountKeyLiveInstances(ctx, in.KeyID)
 			if err != nil {
 				return service.Internal(err)
 			}
-			if len(live) >= key.MaxInstances {
+			if live >= key.MaxInstances {
 				return service.Errf(types.ErrCodeTooMany, "restricted key instance limit reached")
 			}
 		}

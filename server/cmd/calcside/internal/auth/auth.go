@@ -17,8 +17,22 @@ import (
 	"time"
 
 	"calcside/cmd/calcside/internal/service"
+	"calcside/internal/cloud"
 	"calcside/internal/store"
 	"calcside/internal/types"
+)
+
+var (
+	// ErrWorkspaceNotFound indicates a requested active workspace does not
+	// exist or the authenticated session is not a member of it (non-enumerating).
+	ErrWorkspaceNotFound = errors.New("workspace not found")
+	// ErrWorkspaceForbidden indicates an API key attempted to activate a
+	// workspace other than its fixed workspace.
+	ErrWorkspaceForbidden = errors.New("a key belongs to one workspace")
+	// ErrUserSuspended indicates the authenticated user account is suspended.
+	ErrUserSuspended = errors.New("account suspended")
+	// ErrWorkspaceSuspended indicates the target workspace is suspended.
+	ErrWorkspaceSuspended = errors.New("workspace suspended")
 )
 
 var _ = fmt.Sprintf
@@ -31,11 +45,12 @@ type Principal struct {
 	KeySpec         json.RawMessage // restricted key's instance spec; nil = full access
 	KeyMaxInstances int
 	KeyViewOnly     bool
-	KeyDevelop      bool         // application-bound key that may edit and test the draft
-	KeyACL          store.KeyACL // workspace authority of an unbound key
-	KeyBoundID      string       // the single resource (instance/application) a bound key reaches
-	KeyWorkspaceID  string       // the workspace the key belongs to
-	Session         string       // raw session token when cookie-auth
+	KeyDevelop      bool              // application-bound key that may edit and test the draft
+	KeyACL          store.KeyACL      // workspace authority of an unbound key
+	KeyBoundID      string            // the single resource (instance/application) a bound key reaches
+	KeyWorkspaceID  string            // the workspace the key belongs to
+	ActiveWorkspace cloud.TenantScope // server-authorized active workspace scope
+	Session         string            // raw session token when cookie-auth
 }
 
 // ViaKey reports whether the principal authenticated by API key.
@@ -48,14 +63,22 @@ func (p *Principal) Restricted() bool { return len(p.KeySpec) > 0 }
 // Actor maps the transport principal onto the service-layer actor — the
 // single mapping used by the REST handlers and the MCP endpoint.
 func (p *Principal) Actor() service.Actor {
-	ws := p.KeyWorkspaceID
-	if !p.ViaKey() {
-		ws = store.PersonalWorkspaceID(p.User.ID)
+	scope := p.ActiveWorkspace
+	ws := scope.WorkspaceID()
+	if !scope.Valid() {
+		ws = p.KeyWorkspaceID
+		if !p.ViaKey() && p.User != nil {
+			ws = store.PersonalWorkspaceID(p.User.ID)
+		}
+		if s, err := cloud.NewTenantScope(ws); err == nil {
+			scope = s
+		}
 	}
 	return service.Actor{
 		UserID: p.User.ID, Email: p.User.Email, Kind: p.Kind,
 		KeyID: p.KeyID, KeySpec: p.KeySpec, KeyMaxInstances: p.KeyMaxInstances, KeyViewOnly: p.KeyViewOnly, KeyDevelop: p.KeyDevelop, KeyACL: p.KeyACL, KeyBoundID: p.KeyBoundID,
-		WorkspaceID: ws,
+		WorkspaceID:     ws,
+		ActiveWorkspace: scope,
 	}
 }
 
@@ -191,8 +214,69 @@ func (s *Service) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
+// WorkspaceHint reads an untrusted client-supplied workspace hint from the
+// request query string (`workspace`) or header (`X-Calcside-Workspace`).
+// If both are present and disagree, it returns an error so callers fail closed.
+func WorkspaceHint(r *http.Request) (string, error) {
+	q := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	h := strings.TrimSpace(r.Header.Get("X-Calcside-Workspace"))
+	if q != "" && h != "" && q != h {
+		return "", ErrWorkspaceNotFound
+	}
+	if q != "" {
+		return q, nil
+	}
+	return h, nil
+}
+
+// ResolveActiveWorkspace validates any client-supplied workspace hint against
+// p's fixed key binding or workspace membership and sets p.ActiveWorkspace.
+// Services and stores consume p.ActiveWorkspace and never reinterpret hints.
+func (s *Service) ResolveActiveWorkspace(ctx context.Context, p *Principal, hint string) error {
+	if p == nil || p.User == nil {
+		return ErrWorkspaceNotFound
+	}
+	if p.ViaKey() {
+		if hint != "" && hint != p.KeyWorkspaceID {
+			return ErrWorkspaceForbidden
+		}
+		scope, err := cloud.NewTenantScope(p.KeyWorkspaceID)
+		if err != nil {
+			return ErrWorkspaceNotFound
+		}
+		if w, werr := s.st.GetWorkspace(ctx, p.KeyWorkspaceID); werr == nil && w.SuspendedAt != nil {
+			return ErrWorkspaceSuspended
+		}
+		p.ActiveWorkspace = scope
+		return nil
+	}
+	defaultWS := store.PersonalWorkspaceID(p.User.ID)
+	target := defaultWS
+	if hint != "" {
+		target = hint
+	}
+	scope, err := cloud.NewTenantScope(target)
+	if err != nil {
+		return ErrWorkspaceNotFound
+	}
+	if hint != "" && target != defaultWS {
+		if _, err := s.st.GetMember(ctx, target, p.User.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return ErrWorkspaceNotFound
+			}
+			return err
+		}
+	}
+	if w, werr := s.st.GetWorkspace(ctx, target); werr == nil && w.SuspendedAt != nil {
+		return ErrWorkspaceSuspended
+	}
+	p.ActiveWorkspace = scope
+	return nil
+}
+
 // Resolve finds the principal for a request: bearer API key first, then
-// session cookie.
+// session cookie, and validates any client-supplied workspace hint into an
+// immutable ActiveWorkspace scope.
 func (s *Service) Resolve(ctx context.Context, r *http.Request) (*Principal, error) {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		tok := strings.TrimPrefix(h, "Bearer ")
@@ -211,8 +295,19 @@ func (s *Service) Resolve(ctx context.Context, r *http.Request) (*Principal, err
 		if err != nil {
 			return nil, errors.New("key owner missing")
 		}
+		if u.SuspendedAt != nil {
+			return nil, ErrUserSuspended
+		}
 		s.touch.Touch(k.ID, now)
-		return &Principal{User: u, Kind: types.AuthAPIKey, KeyID: k.ID, KeySpec: k.Spec, KeyMaxInstances: k.MaxInstances, KeyViewOnly: k.ViewOnly, KeyDevelop: k.Develop, KeyACL: k.ACL, KeyBoundID: k.BoundID, KeyWorkspaceID: k.WorkspaceID}, nil
+		p := &Principal{User: u, Kind: types.AuthAPIKey, KeyID: k.ID, KeySpec: k.Spec, KeyMaxInstances: k.MaxInstances, KeyViewOnly: k.ViewOnly, KeyDevelop: k.Develop, KeyACL: k.ACL, KeyBoundID: k.BoundID, KeyWorkspaceID: k.WorkspaceID}
+		hint, err := WorkspaceHint(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.ResolveActiveWorkspace(ctx, p, hint); err != nil {
+			return nil, err
+		}
+		return p, nil
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
 		sess, err := s.st.GetSession(ctx, hashToken(c.Value))
@@ -226,7 +321,18 @@ func (s *Service) Resolve(ctx context.Context, r *http.Request) (*Principal, err
 		if err != nil {
 			return nil, errors.New("session owner missing")
 		}
-		return &Principal{User: u, Kind: types.AuthSession, Session: c.Value}, nil
+		if u.SuspendedAt != nil {
+			return nil, ErrUserSuspended
+		}
+		p := &Principal{User: u, Kind: types.AuthSession, Session: c.Value}
+		hint, err := WorkspaceHint(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.ResolveActiveWorkspace(ctx, p, hint); err != nil {
+			return nil, err
+		}
+		return p, nil
 	}
 	return nil, nil
 }

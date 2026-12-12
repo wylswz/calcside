@@ -36,6 +36,7 @@ module worker {
   type AgentPhase =
     | Unregistered
     | Running
+    | Draining
     | ShuttingDown
     | AgentStopped
 
@@ -116,8 +117,10 @@ module worker {
   // Ghost variables for invariant verification.
   // Tracks all terminal (Stopped/Failed) reports ever enqueued as (replicaId, epoch).
   var terminalReportsEver: Set[(ReplicaID, int)]
-  // Tracks whether any replica was launched while closing == true.
+  // Tracks whether any replica was launched while draining or closing.
   var launchedWhileClosing: bool
+  // Tracks whether AgentStopped was ever exited or resurrected as ready.
+  var resurrectedAfterStop: bool
   // Tracks the last action taken.
   var lastAction: str
 
@@ -169,6 +172,7 @@ module worker {
     activeExecs' = 0,
     terminalReportsEver' = Set(),
     launchedWhileClosing' = false,
+    resurrectedAfterStop' = false,
     lastAction' = "init",
   }
 
@@ -192,6 +196,7 @@ module worker {
     activeExecs' = activeExecs,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "tick",
   }
 
@@ -218,6 +223,7 @@ module worker {
     activeExecs' = activeExecs,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "register_success",
   }
 
@@ -240,6 +246,7 @@ module worker {
     activeExecs' = activeExecs,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "sync_transient_failure",
   }
 
@@ -265,6 +272,7 @@ module worker {
     activeExecs' = activeExecs,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "sync_terminal_failure",
   }
 
@@ -294,6 +302,7 @@ module worker {
       activeExecs' = activeExecs,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sync_ack_reports",
     }
   }
@@ -339,6 +348,7 @@ module worker {
       activeExecs' = activeExecs,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sync_assign_new",
     }
   }
@@ -370,6 +380,7 @@ module worker {
         activeExecs' = activeExecs,
         terminalReportsEver' = terminalReportsEver,
         launchedWhileClosing' = launchedWhileClosing,
+        resurrectedAfterStop' = resurrectedAfterStop,
         lastAction' = "sync_update_desired",
       }
     } else {
@@ -390,6 +401,7 @@ module worker {
         activeExecs' = activeExecs,
         terminalReportsEver' = terminalReportsEver,
         launchedWhileClosing' = launchedWhileClosing,
+        resurrectedAfterStop' = resurrectedAfterStop,
         lastAction' = "sync_cancel_expired",
       }
     }
@@ -423,6 +435,7 @@ module worker {
       activeExecs' = activeExecs,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sync_cancel_absent",
     }
   }
@@ -448,6 +461,7 @@ module worker {
     activeExecs' = activeExecs,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "sync_clear_retired",
   }
 
@@ -461,6 +475,7 @@ module worker {
       m.phase == Bootstrapping,
       not(m.holdingPrepareSem),
       not(m.cancelled),
+      agentPhase == Running,
       not(closing),
       not(supClosed),
       localClock < m.desiredExpiry,
@@ -484,6 +499,7 @@ module worker {
       activeExecs' = activeExecs,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "replica_start_prepare",
     }
   }
@@ -499,7 +515,7 @@ module worker {
     all {
       m.phase == Bootstrapping,
       m.holdingPrepareSem,
-      if (not(supClosed) and not(closing) and not(m.cancelled) and localClock < m.desiredExpiry) {
+      if (agentPhase == Running and not(supClosed) and not(closing) and not(m.cancelled) and localClock < m.desiredExpiry) {
         val child: ChildProc = {
           replicaId: rid,
           epoch: m.epoch,
@@ -536,12 +552,13 @@ module worker {
           activeExecs' = activeExecs,
           terminalReportsEver' = terminalReportsEver,
           launchedWhileClosing' = launchedWhileClosing,
+          resurrectedAfterStop' = resurrectedAfterStop,
           lastAction' = "replica_prepare_ready",
         }
       } else {
         // Racing Close / cancel / expiry: child is terminated, never enters procs.
         // Cleanup is verifiably stopped, so enqueue RptStopped or RptFailed and retire.
-        val rptState = if (closing or m.cancelled) RptStopped else RptFailed
+        val rptState = if (agentPhase != Running or closing or m.cancelled) RptStopped else RptFailed
         val rpt: ReplicaReport = {
           reportId: nextReportId,
           replicaId: rid,
@@ -567,6 +584,7 @@ module worker {
           supClosed' = supClosed,
           activeExecs' = activeExecs,
           launchedWhileClosing' = launchedWhileClosing,
+          resurrectedAfterStop' = resurrectedAfterStop,
           lastAction' = "replica_prepare_aborted",
         }
       }
@@ -607,6 +625,7 @@ module worker {
         supClosed' = supClosed,
         activeExecs' = activeExecs,
         launchedWhileClosing' = launchedWhileClosing,
+        resurrectedAfterStop' = resurrectedAfterStop,
         lastAction' = "replica_prepare_failed",
       }
     }
@@ -624,6 +643,7 @@ module worker {
     all {
       m.phase == ReadyPhase,
       not(m.cancelled),
+      agentPhase == Running,
       not(closing),
       localClock < m.confirmedExpiry,
       m.desiredExpiry > m.confirmedExpiry,
@@ -644,6 +664,7 @@ module worker {
       activeExecs' = activeExecs,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "replica_keepalive_ok",
     }
   }
@@ -673,6 +694,7 @@ module worker {
       activeExecs' = activeExecs,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "replica_keepalive_fail",
     }
   }
@@ -720,6 +742,7 @@ module worker {
         supClosed' = supClosed,
         starting' = starting,
         launchedWhileClosing' = launchedWhileClosing,
+        resurrectedAfterStop' = resurrectedAfterStop,
         lastAction' = "replica_teardown_verified",
       }
     }
@@ -765,16 +788,68 @@ module worker {
         starting' = starting,
         activeExecs' = activeExecs,
         launchedWhileClosing' = launchedWhileClosing,
+        resurrectedAfterStop' = resurrectedAfterStop,
         lastAction' = "replica_teardown_uncertain",
       }
     }
   }
 
-  // ---- NodeAgent Shutdown & Flush ----
+  // ---- NodeAgent Drain, Shutdown & Flush ----
 
-  // Graceful shutdown: sets closing = true, ready = false, cancels all managed replicas.
-  action beginShutdown = all {
+  // Begin drain (SIGTERM / operator drain): immediately marks worker unready
+  // and blocks new assignments/prepares while letting in-flight invokes on
+  // existing children finish before teardown.
+  action beginDrain = all {
     agentPhase == Running,
+    agentPhase' = Draining,
+    ready' = false,
+    localClock' = localClock,
+    incarnation' = incarnation,
+    closing' = closing,
+    managed' = managed,
+    retired' = retired,
+    reports' = reports,
+    nextReportId' = nextReportId,
+    slots' = slots,
+    supClosed' = supClosed,
+    procs' = procs,
+    starting' = starting,
+    activeExecs' = activeExecs,
+    terminalReportsEver' = terminalReportsEver,
+    launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
+    lastAction' = "begin_drain",
+  }
+
+  // Adversarial delayed sync response arriving during Draining, ShuttingDown,
+  // or AgentStopped: MUST NOT restore ready, MUST NOT launch new replicas, and
+  // MUST NOT resurrect a stopped agent.
+  action delayedSyncIgnored = all {
+    agentPhase == Draining or agentPhase == ShuttingDown or agentPhase == AgentStopped,
+    localClock' = localClock,
+    agentPhase' = agentPhase,
+    incarnation' = incarnation,
+    ready' = false,
+    closing' = closing,
+    managed' = managed,
+    retired' = retired,
+    reports' = reports,
+    nextReportId' = nextReportId,
+    slots' = slots,
+    supClosed' = supClosed,
+    procs' = procs,
+    starting' = starting,
+    activeExecs' = activeExecs,
+    terminalReportsEver' = terminalReportsEver,
+    launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
+    lastAction' = "delayed_sync_ignored",
+  }
+
+  // Graceful shutdown: transitions from Running or Draining -> ShuttingDown,
+  // sets closing = true, ready = false, and cancels all managed replicas.
+  action beginShutdown = all {
+    agentPhase == Running or agentPhase == Draining,
     agentPhase' = ShuttingDown,
     ready' = false,
     closing' = true,
@@ -794,6 +869,7 @@ module worker {
     activeExecs' = activeExecs,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "begin_shutdown",
   }
 
@@ -822,6 +898,7 @@ module worker {
       activeExecs' = activeExecs,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "shutdown_flush_reports",
     }
   }
@@ -846,13 +923,16 @@ module worker {
     activeExecs' = activeExecs,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "finish_shutdown",
   }
 
   // ---- Supervisor Direct Operations (Invoke, Reap, Crash, Delete-Fence, Close) ----
 
   // Start an Invoke on a live child process (acquires global exec semaphore).
+  // New invokes are rejected once the worker enters Draining, ShuttingDown, or AgentStopped.
   action supStartInvoke(rid: ReplicaID, ep: int): bool = all {
+    agentPhase == Running,
     not(supClosed),
     procs.keys().contains(rid),
     activeExecs < MAX_CONCURRENT_EXECS,
@@ -875,6 +955,7 @@ module worker {
       starting' = starting,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sup_start_invoke",
     }
   }
@@ -901,6 +982,7 @@ module worker {
       starting' = starting,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sup_finish_invoke",
     }
   }
@@ -926,6 +1008,7 @@ module worker {
       starting' = starting,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sup_crash_or_kill",
     }
   }
@@ -953,6 +1036,7 @@ module worker {
       starting' = starting,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sup_delete_stale_rejected",
     }
   }
@@ -979,6 +1063,7 @@ module worker {
       starting' = starting,
       terminalReportsEver' = terminalReportsEver,
       launchedWhileClosing' = launchedWhileClosing,
+      resurrectedAfterStop' = resurrectedAfterStop,
       lastAction' = "sup_reap",
     }
   }
@@ -1002,6 +1087,7 @@ module worker {
     starting' = starting,
     terminalReportsEver' = terminalReportsEver,
     launchedWhileClosing' = launchedWhileClosing,
+    resurrectedAfterStop' = resurrectedAfterStop,
     lastAction' = "sup_close",
   }
 
@@ -1053,6 +1139,8 @@ module worker {
     nondet rid = managed.keys().oneOf()
     replicaTeardownUncertainDelete(rid),
 
+    beginDrain,
+    delayedSyncIgnored,
     beginShutdown,
 
     nondet ackId = reports.keys().oneOf()
@@ -1134,8 +1222,13 @@ module worker {
   val invClosedSupervisorHasNoProcs: bool =
     supClosed implies (procs.keys().size() == 0 and activeExecs == 0)
 
-  // 9. Shutdown never starts new replicas.
-  val invShutdownNeverLaunchesNew: bool = not(launchedWhileClosing)
+  // 9. Drain & shutdown never launch new replicas and never resurrect AgentStopped.
+  val invShutdownNeverLaunchesNew: bool = all {
+    not(launchedWhileClosing),
+    not(resurrectedAfterStop),
+    (agentPhase == Draining or agentPhase == ShuttingDown or agentPhase == AgentStopped) implies not(ready),
+    (agentPhase == AgentStopped) implies (managed.keys().size() == 0 and closing),
+  }
 
   // 10. Inventory sent on sync is always a subset of Ready, unexpired, non-cancelled replicas.
   val invInventoryValid: bool =
@@ -1246,5 +1339,48 @@ module worker {
       .expect(reports.keys().size() == 0 and slots == 0)
       .then(finishShutdown)
       .expect(agentPhase == AgentStopped and not(ready) and invAll)
+  }
+
+  // Drain marks worker unready and rejects new assignments/invokes while letting
+  // in-flight invokes finish cleanly before shutdown tears down children.
+  run drainAllowsInFlightInvokeThenShutdownTest = {
+    init
+      .then(registerSuccess(1))
+      .then(syncAssignNew(1, 1, 5, 0))
+      .then(replicaStartPrepare(1))
+      .then(replicaFinishPrepareSuccess(1)) // rid=1 ready, proc live
+      .then(supStartInvoke(1, 1))           // in-flight invoke starts
+      .expect(activeExecs == 1 and procs.get(1).runningExecs == 1)
+      .then(beginDrain)
+      // Worker is unready and Draining, but child + in-flight invoke stay alive!
+      .expect(
+        agentPhase == Draining and
+        not(ready) and
+        procs.keys().contains(1) and
+        activeExecs == 1 and
+        invAll
+      )
+      // Delayed sync response during drain is ignored and cannot restore ready.
+      .then(delayedSyncIgnored)
+      .expect(not(ready) and agentPhase == Draining)
+      // In-flight invoke finishes cleanly before shutdown teardown.
+      .then(supFinishInvoke(1))
+      .expect(activeExecs == 0)
+      .then(beginShutdown)
+      .then(replicaTeardownVerified(1))
+      .then(shutdownFlushReports(Set(1, 2)))
+      .then(finishShutdown)
+      // Delayed sync after AgentStopped cannot resurrect the worker.
+      .then(delayedSyncIgnored)
+      .expect(agentPhase == AgentStopped and not(ready) and invAll)
+  }
+
+  // Draining rejects new replica assignments and new invokes.
+  run drainRejectsNewAssignmentTest = {
+    init
+      .then(registerSuccess(1))
+      .then(beginDrain)
+      .then(syncAssignNew(1, 1, 5, 0))
+      .fail()
   }
 }

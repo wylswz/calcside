@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, setWorkspace, Workspace } from '../api'
+import { api, setWorkspace, Workspace, WorkspaceInvitation } from '../api'
 import { Button, Confirm, inputCls, Notice, Loading, SwapLabel } from '../components/ui'
 import { Select } from '../ui/core'
 
@@ -23,7 +23,9 @@ export default function Members({ ws }: { ws: Workspace }) {
   const qc = useQueryClient()
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('viewer')
+  const [inviteNotice, setInviteNotice] = useState('')
   const [removing, setRemoving] = useState<Member | null>(null)
+  const [revoking, setRevoking] = useState<WorkspaceInvitation | null>(null)
   const isOwner = ws.role === 'owner'
   const meQ = useQuery({ queryKey: ['me'], queryFn: () => api.get<{ user: { id: string } }>('/api/v1/me') })
   const myID = meQ.data?.user.id
@@ -31,27 +33,76 @@ export default function Members({ ws }: { ws: Workspace }) {
     queryKey: ['members', ws.id], enabled: !ws.personal,
     queryFn: () => api.get<{ members: Member[] }>(`/api/v1/workspaces/${ws.id}/members`),
   })
+  const invitationsQ = useQuery({
+    queryKey: ['invitations', ws.id], enabled: isOwner && !ws.personal,
+    queryFn: () => api.get<{ invitations: WorkspaceInvitation[] }>(`/api/v1/workspaces/${ws.id}/invitations`),
+  })
+  const myInvitationsQ = useQuery({
+    queryKey: ['my-invitations'],
+    queryFn: () => api.get<{ invitations: WorkspaceInvitation[] }>('/api/v1/invitations'),
+  })
   const changesQ = useQuery({
     queryKey: ['changes', ws.id], enabled: isOwner && !ws.personal,
     queryFn: () => api.get<{ changes: Change[] }>(`/api/v1/workspaces/${ws.id}/changes`),
   })
   const bump = () => Promise.all([
     qc.invalidateQueries({ queryKey: ['members', ws.id] }),
+    qc.invalidateQueries({ queryKey: ['invitations', ws.id] }),
+    qc.invalidateQueries({ queryKey: ['my-invitations'] }),
+    qc.invalidateQueries({ queryKey: ['workspaces'] }),
     qc.invalidateQueries({ queryKey: ['changes', ws.id] }),
   ])
-  const add = useMutation({ mutationFn: () => api.post(`/api/v1/workspaces/${ws.id}/members`, { email, role }), onSuccess: () => { setEmail(''); return bump() } })
+  const invite = useMutation({
+    mutationFn: () => api.post(`/api/v1/workspaces/${ws.id}/invitations`, { email, role }),
+    onSuccess: () => {
+      setEmail('')
+      setInviteNotice('Invitation sent. Access activates once accepted.')
+      return bump()
+    },
+  })
+  const revokeInvite = useMutation({
+    mutationFn: (invID: string) => api.del(`/api/v1/workspaces/${ws.id}/invitations/${invID}`),
+    onSuccess: bump,
+  })
+  const respondInvite = useMutation({
+    mutationFn: (p: { id: string; accept: boolean }) => api.post(`/api/v1/invitations/${p.id}/${p.accept ? 'accept' : 'decline'}`),
+    onSuccess: bump,
+  })
   const setRoleM = useMutation({ mutationFn: (p: { uid: string; role: string }) => api.put(`/api/v1/workspaces/${ws.id}/members/${p.uid}`, { role: p.role }), onSuccess: bump })
   const remove = useMutation({ mutationFn: (uid: string) => api.del(`/api/v1/workspaces/${ws.id}/members/${uid}`), onSuccess: bump })
 
   const bar = <div className="ws-pane-bar"><span className="ws-pane-title">Members</span></div>
-  if (ws.personal) return <div>{bar}<Notice>Personal workspaces have one member.</Notice></div>
-  const err = (add.error || setRoleM.error) as Error | null
+  const myInvitations = myInvitationsQ.data?.invitations ?? []
+  const myInvitesSection = myInvitations.length > 0 && (
+    <section className="mb-6 max-w-2xl">
+      <h3 className="mb-2 text-sm font-semibold text-ink">Pending invitations for you</h3>
+      <div className="divide-y divide-line rounded-[3px] border border-line text-sm">
+        {myInvitations.map((inv) => (
+          <div key={inv.id} className="flex items-center justify-between gap-3 px-3 py-2">
+            <span className="text-ink">
+              {inv.kind === 'share' ? `Instance share (${inv.instance_id})` : `Workspace ${inv.workspace_id}`}
+              <span className="text-sec"> · {roleLabel(inv.role)}</span>
+            </span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="primary" disabled={respondInvite.isPending} onClick={() => respondInvite.mutate({ id: inv.id, accept: true })}>Accept</Button>
+              <Button size="sm" disabled={respondInvite.isPending} onClick={() => respondInvite.mutate({ id: inv.id, accept: false })}>Decline</Button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+  if (ws.personal) return <div>{bar}{myInvitesSection}<Notice>Personal workspaces have one member.</Notice></div>
+  const err = (invite.error || setRoleM.error || respondInvite.error) as Error | null
   const members = membersQ.data?.members ?? []
+  const pendingInvitations = invitationsQ.data?.invitations ?? []
 
   return (
     <div>
       {bar}
+      {myInvitesSection}
       {err && <Notice tone="warning">{err.message}</Notice>}
+      {inviteNotice && <Notice>{inviteNotice}</Notice>}
       {membersQ.isLoading && <Loading />}
       <div className="tbl-wrap mb-4">
         <table className="tbl">
@@ -82,7 +133,7 @@ export default function Members({ ws }: { ws: Workspace }) {
       </div>
       {isOwner && (
         <div className="flex max-w-lg items-center gap-2">
-          <input className={inputCls + ' min-w-0 flex-1'} aria-label="Member email" placeholder="Member email (must have signed in once)" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input className={inputCls + ' min-w-0 flex-1'} aria-label="Invite email" placeholder="Invite by email" value={email} onChange={(e) => { setEmail(e.target.value); setInviteNotice('') }} />
           <Select
             ariaLabel="Role"
             className="w-28 shrink-0"
@@ -90,10 +141,29 @@ export default function Members({ ws }: { ws: Workspace }) {
             onChange={setRole}
             options={ROLE_OPTIONS}
           />
-          <Button variant="primary" onClick={() => add.mutate()} disabled={!email.trim() || add.isPending}>
-            <SwapLabel show={add.isPending ? 'Adding…' : 'Add'} options={['Add', 'Adding…']} />
+          <Button variant="primary" onClick={() => invite.mutate()} disabled={!email.trim() || invite.isPending}>
+            <SwapLabel show={invite.isPending ? 'Inviting…' : 'Invite'} options={['Invite', 'Inviting…']} />
           </Button>
         </div>
+      )}
+      {isOwner && pendingInvitations.length > 0 && (
+        <section className="mt-6 max-w-2xl">
+          <h3 className="mb-2 text-sm font-semibold text-ink">Pending invitations</h3>
+          <div className="divide-y divide-line rounded-[3px] border border-line text-sm">
+            {pendingInvitations.map((inv) => (
+              <div key={inv.id} className="flex items-center justify-between px-3 py-2">
+                <span className="text-ink">{inv.email}<span className="text-sec"> · {roleLabel(inv.role)}</span></span>
+                <Button size="sm" variant="danger" onClick={() => setRevoking(inv)}>Revoke…</Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {revoking && (
+        <Confirm tone="danger" title={`Revoke invitation for ${revoking.email}?`} confirm="Revoke" pending="Revoking…"
+          action={() => revokeInvite.mutateAsync(revoking.id)} onClose={() => setRevoking(null)}>
+          <p className="text-sm text-body">This pending invitation will no longer be accepted.</p>
+        </Confirm>
       )}
       {removing && (
         <Confirm tone="danger" title={removing.user_id === myID ? `Leave ${ws.name}?` : `Remove ${removing.name || removing.email}?`}
@@ -104,8 +174,8 @@ export default function Members({ ws }: { ws: Workspace }) {
             if (removing.user_id === myID) { setWorkspace(null); qc.clear(); window.location.assign('/') }
           }} onClose={() => setRemoving(null)}>
           <p className="text-sm text-body">{removing.user_id === myID
-            ? 'You lose access to its instances, policies, secrets and keys until an owner adds you again.'
-            : 'They lose access to this workspace until an owner adds them again.'}</p>
+            ? 'You lose access to its instances, policies, secrets and keys until an owner invites you again.'
+            : 'They lose access to this workspace until an owner invites them again.'}</p>
         </Confirm>
       )}
       {isOwner && (changesQ.data?.changes.length ?? 0) > 0 && (

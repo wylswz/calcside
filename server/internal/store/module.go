@@ -150,7 +150,7 @@ func (v *ModuleVersion) Clone() *ModuleVersion {
 // under LockWorkspace.
 type ModuleStore interface {
 	CreateModule(ctx context.Context, m *Module) error
-	GetModule(ctx context.Context, id string) (*Module, error)
+	GetModule(ctx context.Context, workspaceID, id string) (*Module, error)
 	// GetModuleByName resolves the library lookup used by spec
 	// resolution — names are unique per workspace.
 	GetModuleByName(ctx context.Context, workspaceID, name string) (*Module, error)
@@ -163,8 +163,8 @@ type ModuleStore interface {
 	// snapshots, so deletion does not affect them.
 	DeleteModule(ctx context.Context, workspaceID, id string) error
 
-	GetModuleVersion(ctx context.Context, moduleID string, version int64) (*ModuleVersion, error)
-	ListModuleVersions(ctx context.Context, moduleID string) ([]*ModuleVersion, error)
+	GetModuleVersion(ctx context.Context, workspaceID, moduleID string, version int64) (*ModuleVersion, error)
+	ListModuleVersions(ctx context.Context, workspaceID, moduleID string) ([]*ModuleVersion, error)
 	// PublishModule atomically inserts the next immutable version:
 	// under LockWorkspace it verifies the draft CAS
 	// (ErrModuleDraftConflict), verifies the reviewed base — the

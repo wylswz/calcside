@@ -40,7 +40,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err := s.CreateApplication(ctx, a); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetApplication(ctx, a.ID)
+		got, err := s.GetApplication(ctx, "ws_1", a.ID)
 		if err != nil || got.Name != "svc" || got.Version != 1 || got.PublishedVersion != 0 {
 			t.Fatalf("get: %v %+v", err, got)
 		}
@@ -85,7 +85,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("cas ok: %v %v", ok, err)
 		}
-		got, _ := s.GetApplication(ctx, a.ID)
+		got, _ := s.GetApplication(ctx, "ws_1", a.ID)
 		if got.Version != 2 || got.Sections[0].Code != "v2" {
 			t.Fatalf("version: %+v", got)
 		}
@@ -95,7 +95,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if ok {
 			t.Fatal("stale CAS accepted")
 		}
-		got, _ = s.GetApplication(ctx, a.ID)
+		got, _ = s.GetApplication(ctx, "ws_1", a.ID)
 		if got.Sections[0].Code != "v2" {
 			t.Fatal("stale write leaked")
 		}
@@ -117,7 +117,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err := s.CreateApplication(ctx, big); err != nil {
 			t.Fatalf("bigint schema rejected: %v", err)
 		}
-		got, _ := s.GetApplication(ctx, big.ID)
+		got, _ := s.GetApplication(ctx, "ws_1", big.ID)
 		if !jsonBytesContain(got.InputSchema, "9007199254740993") {
 			t.Fatal("bigint literal rounded")
 		}
@@ -141,7 +141,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err != nil || pin == nil || !pin.Enabled {
 			t.Fatalf("publish: %v %+v", err, pin)
 		}
-		got, _ := s.GetApplication(ctx, a.ID)
+		got, _ := s.GetApplication(ctx, "ws_1", a.ID)
 		if got.PublishedVersion != 1 || got.PersistentInstanceID != pin.ID {
 			t.Fatalf("pointer: %+v", got)
 		}
@@ -207,7 +207,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err != nil || !old.LeaseUntil.Equal(leaseBefore) {
 			t.Fatalf("republish shortened the old lease: before=%s old=%+v, %v", leaseBefore.Format(time.RFC3339Nano), old, err)
 		}
-		got, _ = s.GetApplication(ctx, a.ID)
+		got, _ = s.GetApplication(ctx, "ws_1", a.ID)
 		if got.PublishedVersion != 2 {
 			t.Fatalf("published_version: %d", got.PublishedVersion)
 		}
@@ -216,7 +216,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("delete: %v %v", ok, err)
 		}
-		if _, err := s.GetApplication(ctx, a.ID); !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.GetApplication(ctx, "ws_1", a.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal("deleted row still visible")
 		}
 		n, err := s.CountApplications(ctx, "ws_1", u.ID)
@@ -241,7 +241,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err := s.CreateApplication(ctx, a); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetApplication(ctx, a.ID)
+		got, err := s.GetApplication(ctx, "ws_1", a.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +257,7 @@ func RunApplications(t *testing.T, s store.Store) {
 		if err != nil || !ok {
 			t.Fatalf("cas: %v %v", ok, err)
 		}
-		got, err = s.GetApplication(ctx, a.ID)
+		got, err = s.GetApplication(ctx, "ws_1", a.ID)
 		if err != nil || got.Version != 2 {
 			t.Fatalf("get v2: %v %+v", err, got)
 		}

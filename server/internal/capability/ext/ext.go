@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -548,26 +549,68 @@ func modelConst(id string) string {
 	return s
 }
 
-// bindProvider initializes one provider extension and exposes its
-// protocol: list_models (metadata), respond and structured (module).
+// bindProvider wraps one provider extension and exposes its protocol:
+// list_models (metadata), respond, structured, and optional stream.
+// Provider initialization and secret resolution happen lazily on first
+// invocation, and each provider's execution boundary receives ONLY its own
+// referenced secrets (never another workspace provider's secrets).
 func bindProvider(alias string, pc *providerCfg, env capability.InstanceEnv) (starlark.Value, error) {
+	var secretNames []string
+	seenSecrets := map[string]bool{}
 	for _, cf := range pc.mod.Manifest.Config {
 		if cf.Type != "secret" {
 			continue
 		}
 		name := secretRefName(pc.config[cf.Name])
-		if name == "" {
+		if name == "" || seenSecrets[name] {
 			continue
 		}
-		if !env.TestOnly && (env.Secrets == nil || env.Secrets.Lookup(name) == nil) {
-			return nil, fmt.Errorf("ext %s llm: provider %s config %s references secret %q which this instance does not define", alias, pc.name, cf.Name, name)
+		seenSecrets[name] = true
+		secretNames = append(secretNames, name)
+	}
+	sort.Strings(secretNames)
+
+	var (
+		initMu  sync.Mutex
+		inited  bool
+		globals starlark.StringDict
+		initErr error
+	)
+	ensureInit := func() (starlark.StringDict, error) {
+		initMu.Lock()
+		defer initMu.Unlock()
+		if inited {
+			return globals, initErr
 		}
+		inited = true
+		for _, cf := range pc.mod.Manifest.Config {
+			if cf.Type != "secret" {
+				continue
+			}
+			name := secretRefName(pc.config[cf.Name])
+			if name == "" {
+				continue
+			}
+			if !env.TestOnly && (env.Secrets == nil || env.Secrets.Lookup(name) == nil) {
+				initErr = fmt.Errorf("ext %s llm: provider %s config %s references secret %q which this instance does not define", alias, pc.name, cf.Name, name)
+				return nil, initErr
+			}
+		}
+		scopedBindings := make(map[types.CapabilityName]starlark.Value, len(env.Bindings))
+		for k, v := range env.Bindings {
+			if k == types.CapNet {
+				if scoper, ok := v.(capability.SecretScoper); ok {
+					scopedBindings[k] = scoper.ScopeSecrets(secretNames)
+					continue
+				}
+			}
+			scopedBindings[k] = v
+		}
+		globals, initErr = pc.mod.init(env.Context, scopedBindings, pc.config, env.MaxSteps,
+			starlark.StringDict{"_redact_error": providerErrorRedactor(env.Secrets)})
+		return globals, initErr
 	}
-	globals, err := pc.mod.init(env.Context, env.Bindings, pc.config, env.MaxSteps,
-		starlark.StringDict{"_redact_error": providerErrorRedactor(env.Secrets)})
-	if err != nil {
-		return nil, err
-	}
+
 	models := starlark.NewList(make([]starlark.Value, len(pc.models)))
 	for i, m := range pc.models {
 		models.SetIndex(i, starlark.String(m))
@@ -583,42 +626,45 @@ func bindProvider(alias string, pc *providerCfg, env capability.InstanceEnv) (st
 			}),
 	}
 	for _, op := range llm.ProviderOps {
-		fn := globals[op]
-		if _, ok := fn.(starlark.Callable); !ok {
-			return nil, fmt.Errorf("ext %s llm: provider %s does not export %q", alias, pc.source, op)
-		}
 		name := op
-		callable := fn
 		members[name] = starlark.NewBuiltin("provider."+name,
 			func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				g, err := ensureInit()
+				if err != nil {
+					return nil, err
+				}
+				callable, ok := g[name].(starlark.Callable)
+				if !ok {
+					return nil, fmt.Errorf("ext %s llm: provider %s does not export %q", alias, pc.source, name)
+				}
 				return starlark.Call(thread, callable, args, kwargs)
 			})
 	}
 	// Optional provider protocol: stream(messages, model, options). When
 	// exported it is wrapped in the native event validator; otherwise a
 	// deterministic stub fails BEFORE any network call.
-	if fn, ok := globals["stream"].(starlark.Callable); ok {
-		callable := fn
-		members["stream"] = starlark.NewBuiltin("provider.stream",
-			func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-				v, err := starlark.Call(thread, callable, args, kwargs)
-				if err != nil {
-					return nil, err
-				}
-				var model string
-				if len(args) > 1 {
-					ms, _ := args[1].(starlark.String)
-					model = string(ms)
-				}
-				return validateProviderStream(thread, pc.name, model, v)
-			})
-	} else {
-		pname := pc.name
-		members["stream"] = starlark.NewBuiltin("provider.stream",
-			func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	pname := pc.name
+	members["stream"] = starlark.NewBuiltin("provider.stream",
+		func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			g, err := ensureInit()
+			if err != nil {
+				return nil, err
+			}
+			callable, ok := g["stream"].(starlark.Callable)
+			if !ok {
 				return nil, fmt.Errorf("unsupported_stream: provider %s does not support streaming", pname)
-			})
-	}
+			}
+			v, err := starlark.Call(thread, callable, args, kwargs)
+			if err != nil {
+				return nil, err
+			}
+			var model string
+			if len(args) > 1 {
+				ms, _ := args[1].(starlark.String)
+				model = string(ms)
+			}
+			return validateProviderStream(thread, pc.name, model, v)
+		})
 	return starlarkstruct.FromStringDict(starlarkstruct.Default, members), nil
 }
 

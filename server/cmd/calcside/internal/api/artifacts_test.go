@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"calcside/cmd/calcside/internal/artifact"
+	"calcside/internal/cloud"
 	"calcside/internal/runtime"
+	"calcside/internal/store"
 )
 
 func TestArtifactZIP(t *testing.T) {
@@ -219,7 +222,11 @@ fs.write("rows.csv", "id,value\nA,001\nB,\"x,y\"\n")`)
 	if status != 200 {
 		t.Fatal("static preview failed")
 	}
-	in, err := enabled.st.GetInstance(context.Background(), iid)
+	loc, err := enabled.st.LocateTenantResource(context.Background(), store.ResourceInstance, iid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := enabled.st.GetInstance(context.Background(), loc.WorkspaceID, iid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,39 +267,174 @@ deny contains "private" if { input.phase == "after"; input.capability == "fs"; i
 	}
 }
 
+type failingObjectStore struct {
+	putErr error
+	getErr error
+}
+
+func (f failingObjectStore) Put(context.Context, cloud.TenantScope, cloud.ObjectKind, []byte, cloud.PutOptions) (cloud.ObjectRef, error) {
+	return cloud.ObjectRef{}, f.putErr
+}
+func (f failingObjectStore) Get(context.Context, cloud.TenantScope, cloud.ObjectRef) ([]byte, cloud.ObjectMeta, error) {
+	return nil, cloud.ObjectMeta{}, f.getErr
+}
+func (f failingObjectStore) Delete(context.Context, cloud.TenantScope, cloud.ObjectRef) error {
+	return nil
+}
+func (f failingObjectStore) Check(context.Context) error { return f.putErr }
+
 func TestArtifactPreviewExpiryAndBounds(t *testing.T) {
-	p, err := NewArtifactPreviews(artifact.Config{BaseURL: "https://preview.example.net", ConsoleOrigin: "https://console.example.com"}, nil)
+	now := time.Now()
+	objStore, err := cloud.NewLocalObjectStore(cloud.LocalObjectStoreOptions{
+		Dir:        t.TempDir(),
+		MaxBytes:   maxPreviewBodyBytes,
+		DefaultTTL: artifact.PreviewTTLSeconds * time.Second,
+		MaxTTL:     artifact.PreviewTTLSeconds * time.Second,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewArtifactPreviews(artifact.Config{BaseURL: "https://preview.example.net", ConsoleOrigin: "https://console.example.com"}, nil, objStore)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	now := time.Now()
 	p.now = func() time.Time { return now }
-	_, expires, err := p.create("u", "i", 0, []byte("report"), false, now.Add(30*time.Second))
+
+	scopeA, _ := cloud.NewTenantScope("ws_alpha")
+	scopeB, _ := cloud.NewTenantScope("ws_beta")
+
+	// Expiry clamped to instance deadline.
+	u1, expires, err := p.create(context.Background(), scopeA, "u", "i", 0, []byte("report"), false, now.Add(30*time.Second))
 	if err != nil || !expires.Equal(now.Add(30*time.Second)) {
-		t.Fatal("preview outlived instance deadline")
+		t.Fatalf("preview outlived instance deadline: %v %v", expires, err)
 	}
-	for i := 0; i < 20; i++ {
-		if _, _, err := p.create("u", "i", 0, []byte("replacement"), false, now.Add(time.Hour)); err != nil {
+
+	// Replacement deletes the old object and serves only the new one.
+	var lastURL string
+	for i := 0; i < 5; i++ {
+		lastURL, _, err = p.create(context.Background(), scopeA, "u", "i", 0, []byte("replacement"), false, now.Add(time.Hour))
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(p.snapshots) != 1 || p.bytes != len("replacement") {
-		t.Fatal("replacement leaked snapshots")
+	w := httptest.NewRecorder()
+	p.serve(w, httptest.NewRequest("GET", u1, nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("replaced preview still accessible: %d", w.Code)
 	}
+	w = httptest.NewRecorder()
+	p.serve(w, httptest.NewRequest("GET", lastURL, nil))
+	if w.Code != http.StatusOK || w.Body.String() != "replacement" {
+		t.Fatalf("latest preview failed: %d %q", w.Code, w.Body.String())
+	}
+
+	// Cross-workspace ticket tampering is rejected with 404.
+	parsed, _ := url.Parse(lastURL)
+	_, rawSecret, ok := decodePreviewTicket(parsed.Query().Get("ticket"))
+	if !ok {
+		t.Fatal("could not decode preview ticket")
+	}
+	tampered := *parsed
+	tampered.RawQuery = url.Values{"ticket": []string{encodePreviewTicket(scopeB, rawSecret)}}.Encode()
+	w = httptest.NewRecorder()
+	p.serve(w, httptest.NewRequest("GET", tampered.String(), nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace preview tamper accepted: %d", w.Code)
+	}
+
+	// Oversized preview rejected cleanly.
+	if _, _, err := p.create(context.Background(), scopeA, "u", "i", 0, make([]byte, maxPreviewBodyBytes+1), false, now.Add(time.Hour)); err == nil {
+		t.Fatal("oversized preview accepted")
+	}
+
+	// Advancing clock past TTL rejects expired snapshot.
 	now = now.Add(3 * time.Minute)
-	if _, _, err := p.create("u", "next", 0, []byte("next"), false, now.Add(time.Hour)); err != nil || len(p.snapshots) != 1 {
-		t.Fatal("expired snapshots not pruned")
+	w = httptest.NewRecorder()
+	p.serve(w, httptest.NewRequest("GET", lastURL, nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expired snapshot still served: %d", w.Code)
+	}
+
+	// Provider errors are sanitized and never leak bucket/backend details.
+	pFail, err := NewArtifactPreviews(
+		artifact.Config{BaseURL: "https://preview.example.net", ConsoleOrigin: "https://console.example.com"},
+		nil,
+		failingObjectStore{
+			putErr: errors.New("gs://internal-secret-bucket/tenant/x: 403 permission denied"),
+			getErr: errors.New("gs://internal-secret-bucket/tenant/x: backend outage"),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pFail.Close()
+	_, _, err = pFail.create(context.Background(), scopeA, "u", "i", 0, []byte("x"), false, time.Now().Add(time.Hour))
+	if err == nil || strings.Contains(err.Error(), "internal-secret-bucket") || strings.Contains(err.Error(), "403") {
+		t.Fatalf("provider error leaked backend details: %v", err)
+	}
+}
+
+func TestArtifactPreviewMultiReplicaSharedObjectStore(t *testing.T) {
+	// Two independent API preview handlers sharing one tenant-scoped ObjectStore
+	// (no shared in-memory maps): create on replica A, serve on replica B.
+	now := time.Now()
+	sharedStore, err := cloud.NewLocalObjectStore(cloud.LocalObjectStoreOptions{
+		Dir:        t.TempDir(),
+		MaxBytes:   maxPreviewBodyBytes,
+		DefaultTTL: artifact.PreviewTTLSeconds * time.Second,
+		MaxTTL:     artifact.PreviewTTLSeconds * time.Second,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := artifact.Config{BaseURL: "https://preview.example.net", ConsoleOrigin: "https://console.example.com", AllowScripts: true}
+	replicaA, err := NewArtifactPreviews(cfg, nil, sharedStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replicaA.Close()
+	replicaA.now = func() time.Time { return now }
+
+	replicaB, err := NewArtifactPreviews(cfg, nil, sharedStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replicaB.Close()
+	replicaB.now = func() time.Time { return now }
+
+	scope, _ := cloud.NewTenantScope("ws_shared_1")
+	previewURL, _, err := replicaA.create(context.Background(), scope, "usr_1", "ins_1", 1, []byte("<h1>Cross-Replica OK</h1>"), false, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Serve through replica B (which never saw the create call).
+	w := httptest.NewRecorder()
+	replicaB.serve(w, httptest.NewRequest("GET", previewURL, nil))
+	if w.Code != http.StatusOK || w.Body.String() != "<h1>Cross-Replica OK</h1>" {
+		t.Fatalf("replica B failed to serve replica A's preview: code=%d body=%q", w.Code, w.Body.String())
+	}
+
+	// After TTL expiry, replica B refuses to serve the stale snapshot.
+	now = now.Add(3 * time.Minute)
+	w = httptest.NewRecorder()
+	replicaB.serve(w, httptest.NewRequest("GET", previewURL, nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("replica B served expired snapshot: %d", w.Code)
 	}
 }
 
 func TestArtifactPreviewAdmission(t *testing.T) {
-	p, err := NewArtifactPreviews(artifact.Config{BaseURL: "https://preview.example.net", ConsoleOrigin: "https://console.example.com"}, nil)
+	p, err := NewArtifactPreviews(artifact.Config{BaseURL: "https://preview.example.net", ConsoleOrigin: "https://console.example.com"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	u, _, err := p.create("u", "i", 0, []byte("report"), false, time.Now().Add(time.Hour))
+	scope, _ := cloud.NewTenantScope("ws_admit")
+	u, _, err := p.create(context.Background(), scope, "u", "i", 0, []byte("report"), false, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

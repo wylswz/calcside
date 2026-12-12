@@ -149,12 +149,13 @@ func TestCancelRun(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("cancel: %d %v", code, m)
 	}
-	run, _ := e.st.GetRun(context.Background(), runID)
-	intr, _ := e.st.GetInterrupt(context.Background(), intID)
+	rloc, _ := e.st.LocateTenantResource(context.Background(), store.ResourceRun, runID)
+	run, _ := e.st.GetRun(context.Background(), rloc.WorkspaceID, runID)
+	intr, _ := e.st.GetInterrupt(context.Background(), rloc.WorkspaceID, intID)
 	if run.Status != store.RunCancelled || intr.Status != store.InterruptCancelled {
 		t.Fatalf("cancelled: %+v %+v", run, intr)
 	}
-	key, err := e.st.GetAPIKey(context.Background(), intr.KeyID)
+	key, err := e.st.GetAPIKey(context.Background(), rloc.WorkspaceID, intr.KeyID)
 	if err != nil || key.RevokedAt == nil {
 		t.Fatalf("bound key not revoked: %v %+v", err, key)
 	}
@@ -173,7 +174,8 @@ func TestInterruptExpiry(t *testing.T) {
 	e.now = func() time.Time { return time.Now().Add(8 * 24 * time.Hour) }
 	e.runs.RunOnce(context.Background())
 	e.runs.RunOnce(context.Background())
-	run2, _ := e.st.GetRun(context.Background(), runID2)
+	r2loc, _ := e.st.LocateTenantResource(context.Background(), store.ResourceRun, runID2)
+	run2, _ := e.st.GetRun(context.Background(), r2loc.WorkspaceID, runID2)
 	if run2.Status != store.RunSucceeded {
 		t.Fatalf("expiry run: %+v", run2)
 	}
@@ -238,11 +240,41 @@ func TestResumeTokenAuth(t *testing.T) {
 	if code != 404 {
 		t.Fatalf("wrong key: %d", code)
 	}
-	// ?token= also authenticates.
-	code, _, _ = e.req("POST", "/api/v1/interrupts/int_cb/resume?token="+secret, `{"x":4}`,
+	// ?token= in URL query string MUST be rejected as unsupported.
+	code, m, _ = e.req("POST", "/api/v1/interrupts/int_cb/resume?token="+secret, `{"x":4}`,
 		nil, nil)
+	if code != 400 {
+		t.Fatalf("token query resume: want 400 unsupported, got %d %v", code, m)
+	}
+	// JSON body token transport authenticates (already resolved -> 409, proving auth succeeded).
+	code, m, _ = e.req("POST", "/api/v1/interrupts/int_cb/resume",
+		`{"token":`+jsonStr(secret)+`,"event":{"x":5}}`, nil, nil)
 	if code != 409 {
-		t.Fatalf("token query resume: %d", code)
+		t.Fatalf("body token resume: want 409 already_resolved, got %d %v", code, m)
+	}
+
+	// Fresh reserved slot resumed via JSON body token transport succeeds (202) and strips token from event.
+	secret3, key3 := auth.NewAPIKey(u.ID, "interrupt int_body", nil)
+	key3.BoundID = "int_body"
+	key3.WorkspaceID = run.WorkspaceID
+	if err := e.st.CreateAPIKey(ctx, key3); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.StartRun(ctx, &store.Run{
+		ID: "run_cb2", WorkspaceID: run.WorkspaceID, ApplicationID: "app_x", ReleaseID: "rel_x",
+		UserID: u.ID, Trigger: "invoke", Status: store.RunRunning, Steps: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}, &store.RunStep{RunID: "run_cb2", Seq: 0, Attempt: 1, Entry: "main", Status: store.StepRunning, StartedAt: now}, []*store.Interrupt{{
+		ID: "int_body", WorkspaceID: run.WorkspaceID, ApplicationID: "app_x",
+		RunID: "run_cb2", StepSeq: 0, Status: store.InterruptSlotReserved,
+		KeyID: key3.ID, CreatedAt: now, UpdatedAt: now,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	code, m, _ = e.req("POST", "/api/v1/interrupts/int_body/resume",
+		`{"token":`+jsonStr(secret3)+`,"event":{"approved":true}}`, nil, nil)
+	if code != 202 {
+		t.Fatalf("body token fresh resume: want 202, got %d %v", code, m)
 	}
 }
 

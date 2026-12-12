@@ -55,6 +55,7 @@ test-cgroup:
 	    mkdir /sys/fs/cgroup/init && \
 	    for p in $$(cat /sys/fs/cgroup/cgroup.procs); do echo $$p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null; done; \
 	    echo +memory > /sys/fs/cgroup/cgroup.subtree_control && \
+	    for ctrl in cpu pids; do grep -qw $$ctrl /sys/fs/cgroup/cgroup.controllers && echo "+$$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true; done; \
 	    CALCSIDE_TEST_CGROUP=1 CALCSIDE_TEST_CGROUP_PARENT=/calcside-test \
 	      exec /t/subproc.linux.test -test.v -test.run Cgroup'
 
@@ -124,9 +125,35 @@ helm-lint:
 	    { echo "helm-lint: CALCSIDE_WORKER_DISCOVERY still rendered" >&2; exit 1; }; \
 	  printf '%s\n' "$$w1" | grep -q 'CALCSIDE_WORKER_ADVERTISE_ADDR' && \
 	  printf '%s\n' "$$w1" | grep -q 'status.podIP' && \
+	  printf '%s\n' "$$w1" | grep -q 'calcside-internal:8081' && \
 	  printf '%s\n' "$$w1" | grep -q '/readyz' || \
 	    { echo "helm-lint: worker registration env or /readyz probe missing" >&2; exit 1; }; \
 	  echo "helm-lint: worker registration ok"
+	@# Enterprise Kubernetes topology invariants:
+	@# 1. Multi-replica PG API uses RollingUpdate, no RWO PVC, no migrate initContainer.
+	@# 2. Release-scoped migration Job exists; distinct API/worker/render ServiceAccounts exist.
+	@# 3. Internal Service exposes 8081 only; Worker NetworkPolicy blocks metadata 169.254.0.0/16.
+	@set -eu; \
+	  pg=$$(helm template calcside charts/calcside --namespace calcside \
+	    --set database.driver=postgres \
+	    --set-string database.postgres.dsn='postgres://user:pass@postgres:5432/calcside?sslmode=disable&search_path=public' \
+	    --set replicaCount=2 \
+	    --set 'serviceAccount.annotations.iam\.gke\.io/gcp-service-account=api@proj.iam.gserviceaccount.com' \
+	    --set 'worker.serviceAccount.annotations.iam\.gke\.io/gcp-service-account=worker@proj.iam.gserviceaccount.com'); \
+	  pg_api=$$(helm template calcside charts/calcside --namespace calcside -s templates/api-deployment.yaml \
+	    --set database.driver=postgres \
+	    --set-string database.postgres.dsn='postgres://user:pass@postgres:5432/calcside?sslmode=disable&search_path=public' \
+	    --set replicaCount=2); \
+	  printf '%s\n' "$$pg_api" | grep -q 'type: RollingUpdate' || { echo "helm-lint: API not RollingUpdate" >&2; exit 1; }; \
+	  printf '%s\n' "$$pg_api" | grep -q 'initContainers:' && { echo "helm-lint: API pod still has migration initContainer" >&2; exit 1; }; \
+	  printf '%s\n' "$$pg" | grep -q 'kind: PersistentVolumeClaim' && { echo "helm-lint: unexpected default PVC rendered" >&2; exit 1; }; \
+	  printf '%s\n' "$$pg" | grep -q 'kind: Job' || { echo "helm-lint: release migration Job missing" >&2; exit 1; }; \
+	  printf '%s\n' "$$pg" | grep -q 'name: calcside-internal' || { echo "helm-lint: internal Service missing" >&2; exit 1; }; \
+	  printf '%s\n' "$$pg" | grep -q '169.254.0.0/16' || { echo "helm-lint: worker NetworkPolicy metadata block missing" >&2; exit 1; }; \
+	  printf '%s\n' "$$pg" | grep -q 'name: calcside-worker' || { echo "helm-lint: worker ServiceAccount missing" >&2; exit 1; }; \
+	  printf '%s\n' "$$pg" | grep -q 'api@proj.iam.gserviceaccount.com' && \
+	  printf '%s\n' "$$pg" | grep -q 'worker@proj.iam.gserviceaccount.com' || { echo "helm-lint: distinct Workload Identity SAs missing" >&2; exit 1; }; \
+	  echo "helm-lint: enterprise k8s topology ok"
 
 # calcside-render unit tests (Node built-in runner).
 render-test:
@@ -198,6 +225,7 @@ test-postgres:
 CALCSIDE_SECRET_KEY ?= MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
 
 DEV_API_PORT ?= 8787
+DEV_INTERNAL_PORT ?= 8788
 DEV_WORKER_PORT ?= 8090
 DEV_WORKER_ID ?= dev-w1
 # DEV ONLY — fixed throwaway key for the API↔worker shared secret.
@@ -238,7 +266,7 @@ dev:
 	fi; \
 	( bin/calcside-worker-dev serve --listen 127.0.0.1:$(DEV_WORKER_PORT) \
 	    --node-id $(DEV_WORKER_ID) --shared-key $(DEV_WORKER_KEY) \
-	    --api-addr http://127.0.0.1:$(DEV_API_PORT) \
+	    --api-addr http://127.0.0.1:$(DEV_INTERNAL_PORT) \
 	    --advertise-addr 127.0.0.1:$(DEV_WORKER_PORT) \
 	    --net-allow-cidrs=$(DEV_NET_ALLOW_CIDRS) ) & \
 	worker_pid=$$!; \
@@ -256,6 +284,7 @@ dev:
 	  echo "make dev: worker did not answer /healthz within 60s" >&2; exit 1; \
 	fi; \
 	( bin/calcside-dev serve --dev --addr 127.0.0.1:$(DEV_API_PORT) \
+	    --internal-addr 127.0.0.1:$(DEV_INTERNAL_PORT) \
 	    --console-origin="$${CALCSIDE_CONSOLE_ORIGIN:-http://localhost:5173}" \
 	    --policy-dir server/policies/examples --secret-key $(CALCSIDE_SECRET_KEY) \
 	    --dsn $(DEV_DSN) --ext-local-roots $(DEV_EXT_ROOTS) \
@@ -321,7 +350,7 @@ serve-dev:
 	fi; \
 	( bin/calcside-worker-dev serve --listen 127.0.0.1:$(DEV_WORKER_PORT) \
 	    --node-id $(DEV_WORKER_ID) --shared-key $(DEV_WORKER_KEY) \
-	    --api-addr http://127.0.0.1:$(DEV_API_PORT) \
+	    --api-addr http://127.0.0.1:$(DEV_INTERNAL_PORT) \
 	    --advertise-addr 127.0.0.1:$(DEV_WORKER_PORT) \
 	    --net-allow-cidrs=$(DEV_NET_ALLOW_CIDRS) ) & \
 	worker_pid=$$!; \
@@ -339,6 +368,7 @@ serve-dev:
 	  echo "make serve-dev: worker did not answer /healthz within 60s" >&2; exit 1; \
 	fi; \
 	bin/calcside-dev serve --dev --addr 127.0.0.1:$(DEV_API_PORT) \
+	  --internal-addr 127.0.0.1:$(DEV_INTERNAL_PORT) \
 	  --console-origin="$${CALCSIDE_CONSOLE_ORIGIN:-http://localhost:$(DEV_API_PORT)}" \
 	  --policy-dir server/policies/examples --secret-key $(CALCSIDE_SECRET_KEY) \
 	  --dsn $(DEV_DSN) --ext-local-roots $(DEV_EXT_ROOTS) \
@@ -384,6 +414,7 @@ QUINT_SPECS := \
 	specs/quint/runs.qnt \
 	specs/quint/instance_manager.qnt \
 	specs/quint/access.qnt \
+	specs/quint/tenant_guardrails.qnt \
 	specs/quint/notebook.qnt
 QUINT_SAMPLES ?= 2000
 QUINT_STEPS ?= 30
@@ -399,16 +430,35 @@ quint-check:
 	    --verbosity=1 "$$spec" || exit $$?; \
 	done
 
-# Model-based testing: generate fresh Quint traces and replay them against Go.
+# Model-based testing & Go->Quint trace validation: generate fresh Quint traces
+# and replay them against Go, plus validate recorded Go traces against Quint.
 QUINT_MBT_TRACES ?= 20
 QUINT_MBT_STEPS ?= 25
 quint-mbt:
 	@dir=$$(mktemp -d); \
 	trap 'rm -rf "$$dir"' EXIT; \
-	echo "==> generating $(QUINT_MBT_TRACES) scheduler MBT traces"; \
-	quint run --mbt --out-itf="$$dir/scheduler_mbt_{seq}.itf.json" \
+	echo "==> generating $(QUINT_MBT_TRACES) bounded scheduler MBT traces"; \
+	quint run --mbt --out-itf="$$dir/scheduler_bounded_mbt_{seq}.itf.json" \
 	  --max-samples=$(QUINT_MBT_TRACES) --n-traces=$(QUINT_MBT_TRACES) \
 	  --max-steps=$(QUINT_MBT_STEPS) --backend=typescript \
 	  --invariant=invAll --verbosity=1 specs/quint/scheduler.qnt || exit $$?; \
-	CALCSIDE_QUINT_MBT_DIR="$$dir" go -C server test -race -v \
-	  -run TestSchedulerMBT ./cmd/calcside/internal/service/serving/...
+	echo "==> generating $(QUINT_MBT_TRACES) tenant guardrails MBT traces"; \
+	quint run --mbt --out-itf="$$dir/tenant_guardrails_mbt_{seq}.itf.json" \
+	  --max-samples=$(QUINT_MBT_TRACES) --n-traces=$(QUINT_MBT_TRACES) \
+	  --max-steps=$(QUINT_MBT_STEPS) --backend=typescript \
+	  --invariant=invAll --verbosity=1 specs/quint/tenant_guardrails.qnt || exit $$?; \
+	echo "==> generating $(QUINT_MBT_TRACES) instance manager MBT traces"; \
+	quint run --mbt --out-itf="$$dir/instance_manager_mbt_{seq}.itf.json" \
+	  --max-samples=$(QUINT_MBT_TRACES) --n-traces=$(QUINT_MBT_TRACES) \
+	  --max-steps=$(QUINT_MBT_STEPS) --backend=typescript \
+	  --invariant=invAll --verbosity=1 specs/quint/instance_manager.qnt || exit $$?; \
+	CALCSIDE_QUINT_BOUNDED_SCHEDULER_MBT_DIR="$$dir" \
+	CALCSIDE_QUINT_GUARDRAILS_MBT_DIR="$$dir" \
+	CALCSIDE_QUINT_INSTANCE_MBT_DIR="$$dir" \
+	CALCSIDE_QUINT_TRACE_VALIDATE=1 \
+	  go -C server test -race -v \
+	  -run 'TestSchedulerMBT|TestSchedulerBoundedMBT|TestTenantGuardrailsMBT|TestInstanceManagerMBT|TestProtocolAndWorkerTraceValidationScaffold' \
+	  ./cmd/calcside/internal/service/serving/... \
+	  ./cmd/calcside/internal/service/access/... \
+	  ./internal/runtime/instance/... \
+	  ./internal/nodeagent/...

@@ -283,6 +283,7 @@ const (
 	ErrCodeNotFound         APIErrorCode = "not_found"
 	ErrCodeNotRunning       APIErrorCode = "not_running"
 	ErrCodeSecretsDisabled  APIErrorCode = "secrets_disabled"
+	ErrCodeTenantSuspended  APIErrorCode = "tenant_suspended"
 	ErrCodeTooLarge         APIErrorCode = "too_large"
 	ErrCodeTooMany          APIErrorCode = "too_many"
 	ErrCodeUnauthorized     APIErrorCode = "unauthorized"
@@ -294,7 +295,7 @@ func AllAPIErrorCodes() []APIErrorCode {
 		ErrCodeAlreadyResolved, ErrCodeAuthFailed, ErrCodeBadCapability, ErrCodeBadPolicy, ErrCodeBadRequest,
 		ErrCodeBadSecret, ErrCodeBadSpec, ErrCodeConflict, ErrCodeCSRF, ErrCodeForbidden,
 		ErrCodeFSError, ErrCodeGraphBlocked, ErrCodeInstanceExpired, ErrCodeInstanceRestored, ErrCodeInternal, ErrCodeMethodNotAllowed, ErrCodeNoFS,
-		ErrCodeNotFound, ErrCodeNotRunning, ErrCodeSecretsDisabled, ErrCodeTooLarge,
+		ErrCodeNotFound, ErrCodeNotRunning, ErrCodeSecretsDisabled, ErrCodeTenantSuspended, ErrCodeTooLarge,
 		ErrCodeTooMany, ErrCodeUnauthorized, ErrCodeUpstreamFailed,
 	}
 }

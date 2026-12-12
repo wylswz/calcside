@@ -2,6 +2,7 @@ package instance
 
 import (
 	"fmt"
+	gonet "net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,8 @@ func netNode(t *testing.T) *node {
 	reg.Register(capnet.Factory())
 	limits := defaultLimits()
 	limits.SecretsAllowHTTP = true
+	_, lo, _ := gonet.ParseCIDR("127.0.0.1/32")
+	limits.NetAllowCIDRs = []*gonet.IPNet{lo}
 	return newNode(t, Options{Registry: reg, Limits: limits}, nil)
 }
 
@@ -80,9 +83,9 @@ func TestSecretInjectionRespectsAllowlist(t *testing.T) {
 	}
 }
 
-// An empty allowlist is unrestricted: the secret may go to any host
-// the instance's net allow_hosts already permits.
-func TestUnrestrictedSecret(t *testing.T) {
+// A secret without explicit allowed_domains is denied injection into any host
+// and never transmits its plaintext value.
+func TestSecretWithoutDomainsRefused(t *testing.T) {
 	var echoTok string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		echoTok = r.Header.Get("X-Token")
@@ -93,9 +96,15 @@ func TestUnrestrictedSecret(t *testing.T) {
 	n := netNode(t)
 	id := n.mustCreate(fmt.Sprintf(
 		`{"policies":[],"capabilities":{"net":{"allow_hosts":[%q]}},"secrets":{"T":{"value":"wide-open"}}}`, host))
-	n.mustExec(id, fmt.Sprintf(`net.get(url=%q, headers={"X-Token":"{{secrets.T}}"})`, srv.URL))
-	if echoTok != "wide-open" {
-		t.Fatalf("header: %q", echoTok)
+	res, err := n.exec(id, fmt.Sprintf(`net.get(url=%q, headers={"X-Token":"{{secrets.T}}"})`, srv.URL))
+	if err != nil || res.Error == nil || !strings.Contains(res.Error.Message, "not allowed for host") {
+		t.Fatalf("secret without domains should be denied: %v %+v", err, res.Error)
+	}
+	if echoTok != "" {
+		t.Fatalf("secret leaked to server: %q", echoTok)
+	}
+	if strings.Contains(res.Error.Message, "wide-open") {
+		t.Fatal("error leaked secret value")
 	}
 }
 

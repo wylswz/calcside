@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"calcside/internal/observability"
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote/gen"
 )
@@ -24,7 +25,7 @@ import (
 // request — a worker without it is unreachable, not open.
 func NewHandler(rt runtime.Runtime, key []byte) http.Handler {
 	r := gin.New()
-	r.Use(gin.Recovery(), AuthMiddleware(key))
+	r.Use(workerObservabilityMiddleware(), workerRecoveryMiddleware(), AuthMiddleware(key))
 	gen.RegisterHandlers(r, gen.NewStrictHandlerWithOptions(strict{rt: rt},
 		nil,
 		gen.StrictGinServerOptions{
@@ -40,12 +41,49 @@ func NewHandler(rt runtime.Runtime, key []byte) http.Handler {
 	return r
 }
 
+func workerObservabilityMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		ctx, reqID, _, _ := observability.ExtractOrStartTrace(c.Request)
+		c.Request = c.Request.WithContext(ctx)
+		c.Writer.Header().Set(observability.HeaderRequestID, reqID)
+		if tp := observability.Traceparent(ctx); tp != "" {
+			c.Writer.Header().Set(observability.HeaderTraceparent, tp)
+		}
+		c.Next()
+		observability.DefaultMetrics.ObserveHTTP("worker", c.Request.Method, c.Writer.Status(), time.Since(start))
+	}
+}
+
+func workerRecoveryMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.ErrorContext(c.Request.Context(), "worker panic recovered",
+					"method", c.Request.Method, "path", c.Request.URL.Path, "panic", rec)
+				writeErrStatus(c, http.StatusInternalServerError, "internal", "internal error")
+				c.Abort()
+			}
+		}()
+		c.Next()
+	}
+}
+
 // AuthMiddleware is the gin middleware enforcing the shared-key HMAC
-// scheme on every route behind it. The body is read for the signature
-// and then restored so binding still sees it. Exported so the API tier
-// can protect the endpoints it serves back to workers with the same
-// scheme.
+// scheme with nonce/timestamp replay protection on every route behind it.
+// The body is read for the signature and then restored so binding still sees
+// it. Exported so the API tier can protect the endpoints it serves back to
+// workers with the same scheme.
 func AuthMiddleware(key []byte) gin.HandlerFunc {
+	return AuthMiddlewareWithReplay(key, NewReplayCache(defaultReplayMaxEntries), time.Now)
+}
+
+// AuthMiddlewareWithReplay enforces HMAC + replay protection using a supplied
+// ReplayCache and clock (for deterministic replay-window tests).
+func AuthMiddlewareWithReplay(key []byte, cache *ReplayCache, nowFn func() time.Time) gin.HandlerFunc {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return func(c *gin.Context) {
 		if len(key) == 0 {
 			writeErrStatus(c, http.StatusForbidden, "internal", "node auth not configured")
@@ -72,7 +110,7 @@ func AuthMiddleware(key []byte) gin.HandlerFunc {
 			return
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
-		if err := VerifyRequest(key, c.Request, body, time.Now()); err != nil {
+		if err := VerifyRequestWithReplay(key, c.Request, body, nowFn(), cache); err != nil {
 			writeErrStatus(c, http.StatusUnauthorized, "internal", err.Error())
 			c.Abort()
 			return

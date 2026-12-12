@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -22,14 +23,19 @@ import (
 	"calcside/internal/types"
 )
 
+type loginWindow struct {
+	start    time.Time
+	attempts int
+}
+
 type BasicLogin struct {
 	svc          *Service
 	username     string
 	usernameHash [sha256.Size]byte
 	passwordHash []byte
 	mu           sync.Mutex
-	window       time.Time
-	attempts     int
+	buckets      map[string]*loginWindow
+	window       time.Time // tracks last window start for legacy single-key tests
 }
 
 func ValidatePassword(password string) error {
@@ -83,16 +89,75 @@ func NewBasicLogin(ctx context.Context, svc *Service, username, password string)
 	}, nil
 }
 
+func clientIPFromRequest(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
 func (b *BasicLogin) retryAfter(now time.Time) int {
+	return b.retryAfterFor(now, "default", "")
+}
+
+// retryAfterFor enforces a per-IP and per-account login failure budget rather
+// than a single global counter so brute-forcing one account from one IP never
+// locks out unrelated users.
+func (b *BasicLogin) retryAfterFor(now time.Time, ip, username string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !now.Before(b.window.Add(time.Minute)) {
-		b.window, b.attempts = now, 0
+	if b.buckets == nil {
+		b.buckets = make(map[string]*loginWindow)
 	}
-	if b.attempts >= 10 {
-		return int((b.window.Add(time.Minute).Sub(now) + time.Second - 1) / time.Second)
+	var keys []string
+	if ip != "" {
+		keys = append(keys, "ip:"+ip)
 	}
-	b.attempts++
+	if u := strings.ToLower(strings.TrimSpace(username)); u != "" {
+		keys = append(keys, "acct:"+u)
+	}
+	if len(keys) == 0 {
+		keys = []string{"default"}
+	}
+	maxRetry := 0
+	for _, k := range keys {
+		w := b.buckets[k]
+		if w == nil || !now.Before(w.start.Add(time.Minute)) {
+			continue
+		}
+		if w.attempts >= 10 {
+			sec := int((w.start.Add(time.Minute).Sub(now) + time.Second - 1) / time.Second)
+			if sec < 1 {
+				sec = 1
+			}
+			if sec > maxRetry {
+				maxRetry = sec
+			}
+		}
+	}
+	if maxRetry > 0 {
+		return maxRetry
+	}
+	// Bound map size against high-cardinality IP/username floods.
+	if len(b.buckets) >= 8192 {
+		for k, w := range b.buckets {
+			if !now.Before(w.start.Add(time.Minute)) {
+				delete(b.buckets, k)
+			}
+		}
+	}
+	for _, k := range keys {
+		w := b.buckets[k]
+		if w == nil || !now.Before(w.start.Add(time.Minute)) {
+			b.buckets[k] = &loginWindow{start: now, attempts: 1}
+			b.window = now
+		} else {
+			w.attempts++
+		}
+	}
 	return 0
 }
 
@@ -107,13 +172,13 @@ func (b *BasicLogin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, types.ErrCodeCSRF, "missing X-Requested-With header")
 		return
 	}
-	if seconds := b.retryAfter(time.Now()); seconds > 0 {
+	fail := func() { writeErr(w, http.StatusUnauthorized, types.ErrCodeAuthFailed, "invalid username or password") }
+	username, password, ok := r.BasicAuth()
+	if seconds := b.retryAfterFor(time.Now(), clientIPFromRequest(r), username); seconds > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
 		writeErr(w, http.StatusTooManyRequests, types.ErrCodeTooMany, "too many login attempts; try again later")
 		return
 	}
-	fail := func() { writeErr(w, http.StatusUnauthorized, types.ErrCodeAuthFailed, "invalid username or password") }
-	username, password, ok := r.BasicAuth()
 	if !ok || len(username) > 254 || len(password) > 72 {
 		fail()
 		return
@@ -146,6 +211,10 @@ func (b *BasicLogin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail()
 			return
 		}
+	}
+	if u != nil && u.SuspendedAt != nil {
+		writeErr(w, http.StatusForbidden, types.ErrCodeTenantSuspended, "account suspended")
+		return
 	}
 	raw, err := b.svc.createSession(r.Context(), u.ID, u.PasswordHash)
 	if errors.Is(err, store.ErrConflict) {

@@ -31,6 +31,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/atlas"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: make wire-check
+      - run: make migrate-validate
       - run: go build ./...
         working-directory: server
       - run: go vet ./...
@@ -40,6 +41,40 @@ jobs:
         working-directory: server
       - run: go test -race ./...
         working-directory: server
+
+  web-and-contracts:
+    name: Web console, OpenAPI gen-check & OpenSpec/Quint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Enable pnpm and install OpenSpec & Quint CLIs
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.33.0 --activate
+          npm install -g @fission-ai/openspec @informalsystems/quint
+      - name: Web typecheck, lint, test and build
+        run: |
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web typecheck
+          pnpm -C web lint
+          pnpm -C web test
+          pnpm -C web build
+      - name: Check generated OpenAPI & Wire artifacts
+        run: make gen-check
+      - name: Validate OpenSpec specs (strict)
+        run: |
+          openspec validate --all --strict
+          openspec validate --archived --strict
+      - name: Run Quint formal checks and MBT replay
+        run: |
+          make quint-check
+          make quint-mbt
 
   helm:
     name: Helm chart
@@ -131,4 +166,5 @@ jobs:
           echo "db9ddcfeca89cb1183e362aab9c266bbb8ddc4faf17a4739b79db5f87fd0c2db  $RUNNER_TEMP/atlas" | sha256sum --check
           chmod +x "$RUNNER_TEMP/atlas"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: make sdk-lint
       - run: make sdk-test

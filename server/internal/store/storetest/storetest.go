@@ -203,10 +203,10 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if got, _ = s.GetAPIKeyByHash(ctx, "h1"); got.LastUsedAt == nil || !got.LastUsedAt.Equal(used) {
 			t.Fatalf("last_used_at regressed: %+v", got.LastUsedAt)
 		}
-		if err := s.RevokeAPIKey(ctx, "other-user", k.ID); !errors.Is(err, store.ErrNotFound) {
+		if err := s.RevokeAPIKey(ctx, store.PersonalWorkspaceID(u.ID), "other-user", k.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("revoke as other user: %v", err)
 		}
-		if err := s.RevokeAPIKey(ctx, u.ID, k.ID); err != nil {
+		if err := s.RevokeAPIKey(ctx, store.PersonalWorkspaceID(u.ID), u.ID, k.ID); err != nil {
 			t.Fatal(err)
 		}
 		got, _ = s.GetAPIKeyByHash(ctx, "h1")
@@ -274,7 +274,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateInstance(ctx, in); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetInstance(ctx, in.ID)
+		got, err := s.GetInstance(ctx, in.WorkspaceID, in.ID)
 		if err != nil || got.Labels["team"] != "x" {
 			t.Fatalf("GetInstance: %v %+v", err, got)
 		}
@@ -301,7 +301,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateInstance(ctx, keyed); err != nil {
 			t.Fatal(err)
 		}
-		kg, _ := s.GetInstance(ctx, keyed.ID)
+		kg, _ := s.GetInstance(ctx, keyed.WorkspaceID, keyed.ID)
 		if kg.KeyID != "key_abc" {
 			t.Fatalf("KeyID round-trip: %+v", kg)
 		}
@@ -348,7 +348,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err != nil || n != 1 {
 			t.Fatalf("MarkRunningAsLostForNode orphan: %v n=%d", err, n)
 		}
-		got, _ = s.GetInstance(ctx, in2.ID)
+		got, _ = s.GetInstance(ctx, in2.WorkspaceID, in2.ID)
 		if got.Status != types.InstanceLost || got.EndedAt == nil {
 			t.Fatalf("expected lost: %+v", got)
 		}
@@ -381,7 +381,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateInstance(ctx, in); err != nil {
 			t.Fatal(err)
 		}
-		gi, _ := s.GetInstance(ctx, in.ID)
+		gi, _ := s.GetInstance(ctx, in.WorkspaceID, in.ID)
 		if gi.Incarnation != 1 || gi.NotebookRev != 0 {
 			t.Fatalf("defaults: %+v", gi)
 		}
@@ -399,7 +399,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if ok, err := s.TouchInstanceLive(ctx, in.ID, "tok1", now, now.Add(2*time.Hour), 1); err != nil || !ok {
 			t.Fatalf("touch: %v ok=%v", err, ok)
 		}
-		gi, _ = s.GetInstance(ctx, in.ID)
+		gi, _ = s.GetInstance(ctx, in.WorkspaceID, in.ID)
 		if gi.Drift != 1 || !gi.ExpiresAt.Equal(now.Add(2*time.Hour)) {
 			t.Fatalf("touch fields: %+v", gi)
 		}
@@ -509,7 +509,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if ok, err := s.MarkInstanceLost(ctx, in.ID, "tok1", now); err != nil || !ok {
 			t.Fatalf("mark lost: %v ok=%v", err, ok)
 		}
-		gi, _ = s.GetInstance(ctx, in.ID)
+		gi, _ = s.GetInstance(ctx, in.WorkspaceID, in.ID)
 		if gi.Status != types.InstanceLost || gi.EndedAt == nil {
 			t.Fatalf("lost: %+v", gi)
 		}
@@ -520,7 +520,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if ok, err := s.CommitRestore(ctx, in.ID, "tok1", "node-a", 2, 2, now); err != nil || !ok {
 			t.Fatalf("commit: %v ok=%v", err, ok)
 		}
-		gi, _ = s.GetInstance(ctx, in.ID)
+		gi, _ = s.GetInstance(ctx, in.WorkspaceID, in.ID)
 		if gi.Status != types.InstanceRunning || gi.Incarnation != 2 || gi.RestoredAt == nil || gi.Drift != 0 || gi.OpToken != "" {
 			t.Fatalf("restored: %+v", gi)
 		}
@@ -547,7 +547,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.SettleInstance(ctx, in3.ID, types.InstanceExpired, now); err != nil {
 			t.Fatal(err)
 		}
-		g3, _ := s.GetInstance(ctx, in3.ID)
+		g3, _ := s.GetInstance(ctx, in3.WorkspaceID, in3.ID)
 		if g3.Status != types.InstanceExpired || g3.OpToken != "" || g3.OpExpiresAt != nil {
 			t.Fatalf("settled row keeps lease: %+v", g3)
 		}
@@ -587,7 +587,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateExecution(ctx, e); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetExecution(ctx, e.ID)
+		got, err := s.GetExecution(ctx, in.WorkspaceID, e.ID)
 		if err != nil || got.Code != e.Code {
 			t.Fatalf("GetExecution: %v %+v", err, got)
 		}
@@ -598,10 +598,10 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if got.DisplayCount != 1 || string(got.Displays) != string(e.Displays) {
 			t.Fatalf("display fields: %+v", got)
 		}
-		if _, err := s.GetExecution(ctx, "exe_missing"); err == nil {
+		if _, err := s.GetExecution(ctx, in.WorkspaceID, "exe_missing"); err == nil {
 			t.Fatal("GetExecution: expected ErrNotFound")
 		}
-		lst, err := s.ListExecutions(ctx, in.ID, 10)
+		lst, err := s.ListExecutions(ctx, in.WorkspaceID, in.ID, 10)
 		if err != nil || len(lst) != 1 || lst[0].Steps != 10 || lst[0].DisplayCount != 1 {
 			t.Fatalf("ListExecutions: %v %+v", err, lst)
 		}
@@ -751,7 +751,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if _, err := s.GetMember(ctx, ws.ID, u2.ID); err == nil {
 			t.Fatal("member still present")
 		}
-		gotKey, _ := s.GetAPIKey(ctx, k.ID)
+		gotKey, _ := s.GetAPIKey(ctx, ws.ID, k.ID)
 		if gotKey.RevokedAt == nil {
 			t.Fatal("key not revoked")
 		}
@@ -770,15 +770,15 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateInstance(ctx, in); err != nil {
 			t.Fatal(err)
 		}
-		sh := &store.Share{InstanceID: in.ID, UserID: u2.ID, Role: store.RoleViewer, CreatedBy: u.ID}
+		sh := &store.Share{WorkspaceID: in.WorkspaceID, InstanceID: in.ID, UserID: u2.ID, Role: store.RoleViewer, CreatedBy: u.ID}
 		if err := s.CreateShare(ctx, sh); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetShare(ctx, in.ID, u2.ID)
+		got, err := s.GetShare(ctx, in.WorkspaceID, in.ID, u2.ID)
 		if err != nil || got.Role != store.RoleViewer {
 			t.Fatalf("GetShare: %v %+v", err, got)
 		}
-		lst, err := s.ListShares(ctx, in.ID)
+		lst, err := s.ListShares(ctx, in.WorkspaceID, in.ID)
 		if err != nil || len(lst) != 1 || lst[0].Email != u2.Email {
 			t.Fatalf("ListShares: %v %+v", err, lst)
 		}
@@ -791,14 +791,14 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateShare(ctx, sh); err != nil {
 			t.Fatal(err)
 		}
-		got, _ = s.GetShare(ctx, in.ID, u2.ID)
+		got, _ = s.GetShare(ctx, in.WorkspaceID, in.ID, u2.ID)
 		if got.Role != store.RoleEditor {
 			t.Fatalf("share upsert: %v", got.Role)
 		}
-		if err := s.DeleteShare(ctx, in.ID, u2.ID); err != nil {
+		if err := s.DeleteShare(ctx, in.WorkspaceID, in.ID, u2.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.GetShare(ctx, in.ID, u2.ID); err == nil {
+		if _, err := s.GetShare(ctx, in.WorkspaceID, in.ID, u2.ID); err == nil {
 			t.Fatal("share still present")
 		}
 	})
@@ -867,7 +867,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreatePolicy(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetPolicy(ctx, p.ID)
+		got, err := s.GetPolicy(ctx, p.WorkspaceID, p.ID)
 		if err != nil || got.Name != "pol" {
 			t.Fatalf("GetPolicy: %v %+v", err, got)
 		}
@@ -887,14 +887,14 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.UpdatePolicy(ctx, p2); !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("rename onto existing name: want ErrConflict, got %v", err)
 		}
-		if err := s.DeletePolicy(ctx, p2.ID); err != nil {
+		if err := s.DeletePolicy(ctx, p2.WorkspaceID, p2.ID); err != nil {
 			t.Fatal(err)
 		}
 		p.Rego = "package calcside.hooks\nx := 1"
 		if err := s.UpdatePolicy(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		got, _ = s.GetPolicy(ctx, p.ID)
+		got, _ = s.GetPolicy(ctx, p.WorkspaceID, p.ID)
 		if got.Rego != p.Rego {
 			t.Fatalf("UpdatePolicy: %+v", got)
 		}
@@ -902,10 +902,10 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if len(lst) != 1 {
 			t.Fatalf("ListPolicies: %d", len(lst))
 		}
-		if err := s.DeletePolicy(ctx, p.ID); err != nil {
+		if err := s.DeletePolicy(ctx, p.WorkspaceID, p.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.GetPolicy(ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.GetPolicy(ctx, p.WorkspaceID, p.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -919,7 +919,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateLLMProvider(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetLLMProvider(ctx, p.ID)
+		got, err := s.GetLLMProvider(ctx, p.WorkspaceID, p.ID)
 		if err != nil || got.Name != "main" || len(got.Models) != 1 || got.Models[0] != "gpt-5-mini" {
 			t.Fatalf("GetLLMProvider: %v %+v", err, got)
 		}
@@ -939,7 +939,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.UpdateLLMProvider(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		got, _ = s.GetLLMProvider(ctx, p.ID)
+		got, _ = s.GetLLMProvider(ctx, p.WorkspaceID, p.ID)
 		if len(got.Models) != 1 || got.Models[0] != "gpt-5" {
 			t.Fatalf("UpdateLLMProvider: %+v", got)
 		}
@@ -947,10 +947,10 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if len(lst) != 1 {
 			t.Fatalf("ListLLMProviders: %d", len(lst))
 		}
-		if err := s.DeleteLLMProvider(ctx, p.ID); err != nil {
+		if err := s.DeleteLLMProvider(ctx, p.WorkspaceID, p.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.GetLLMProvider(ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.GetLLMProvider(ctx, p.WorkspaceID, p.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -976,7 +976,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.CreateSecret(ctx, other); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.GetSecret(ctx, sec.ID)
+		got, err := s.GetSecret(ctx, sec.WorkspaceID, sec.ID)
 		if err != nil || got.Name != "TOKEN" || string(got.Ciphertext) != "sealed" {
 			t.Fatalf("GetSecret: %v %+v", err, got)
 		}
@@ -996,14 +996,14 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		if err := s.UpdateSecret(ctx, sec); err != nil {
 			t.Fatal(err)
 		}
-		got, _ = s.GetSecret(ctx, sec.ID)
+		got, _ = s.GetSecret(ctx, sec.WorkspaceID, sec.ID)
 		if string(got.Ciphertext) != "rotated" || len(got.AllowedDomains) != 2 {
 			t.Fatalf("UpdateSecret: %+v", got)
 		}
-		if err := s.DeleteSecret(ctx, sec.ID); err != nil {
+		if err := s.DeleteSecret(ctx, sec.WorkspaceID, sec.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.GetSecret(ctx, sec.ID); !errors.Is(err, store.ErrNotFound) {
+		if _, err := s.GetSecret(ctx, sec.WorkspaceID, sec.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -1030,6 +1030,170 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	t.Run("modules", func(t *testing.T) {
 		RunModules(t, newStore(t))
 	})
+	t.Run("tenant_scoped_isolation_and_locator", func(t *testing.T) {
+		tenantScopedIsolationSuite(t, newStore(t))
+	})
+}
+
+// tenantScopedIsolationSuite verifies that every workspace-scoped store
+// method rejects mismatched or empty workspace IDs with ErrNotFound (or
+// empty lists) and that LocateTenantResource resolves all tenant kinds
+// cleanly without leaking records.
+func tenantScopedIsolationSuite(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	u1, err := s.UpsertUserByEmail(ctx, "iso1@x.com", "U1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, err := s.UpsertUserByEmail(ctx, "iso2@x.com", "U2", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws1 := store.PersonalWorkspaceID(u1.ID)
+	ws2 := store.PersonalWorkspaceID(u2.ID)
+	seedWS(t, s, ws1, ws2)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	in := &store.Instance{UserID: u1.ID, WorkspaceID: ws1, Spec: []byte(`{}`), Status: types.InstanceRunning,
+		CreatedAt: now, LastActiveAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := s.CreateInstance(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	ex := &store.Execution{InstanceID: in.ID, WorkspaceID: ws1, UserID: u1.ID, CodeSHA256: "h", Code: "1", Status: types.ExecOK, CreatedAt: now}
+	if err := s.CreateExecution(ctx, ex); err != nil {
+		t.Fatal(err)
+	}
+	sh := &store.Share{WorkspaceID: ws1, InstanceID: in.ID, UserID: u2.ID, Role: store.RoleViewer, CreatedBy: u1.ID}
+	if err := s.CreateShare(ctx, sh); err != nil {
+		t.Fatal(err)
+	}
+	key := &store.APIKey{UserID: u1.ID, WorkspaceID: ws1, Name: "k", Prefix: "cs_isokey", Hash: "hash_iso"}
+	if err := s.CreateAPIKey(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	pol := &store.Policy{UserID: u1.ID, WorkspaceID: ws1, Name: "p_iso", Rego: "package calcside.hooks"}
+	if err := s.CreatePolicy(ctx, pol); err != nil {
+		t.Fatal(err)
+	}
+	lp := &store.LLMProvider{UserID: u1.ID, WorkspaceID: ws1, Name: "lp_iso", Source: "contrib/llm-openai", Models: []string{"m"}, Config: json.RawMessage(`{}`)}
+	if err := s.CreateLLMProvider(ctx, lp); err != nil {
+		t.Fatal(err)
+	}
+	sec := &store.Secret{UserID: u1.ID, WorkspaceID: ws1, Name: "SEC_ISO", Ciphertext: []byte("ct"), AllowedDomains: []string{"api.x.com"}}
+	if err := s.CreateSecret(ctx, sec); err != nil {
+		t.Fatal(err)
+	}
+	app, err := store.NewApplication(ws1, u1.ID, "app_iso", []store.ApplicationSection{{ID: "main", Code: "def main(i): return i"}}, json.RawMessage(`{"ttl_seconds":60}`), nil, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateApplication(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	run, step, slots := mkRun("run_iso1", ws1, now, 1)
+	if err := s.StartRun(ctx, run, step, slots); err != nil {
+		t.Fatal(err)
+	}
+	mod, err := store.NewModule(ws1, u1.ID, "mod_iso", "", map[string][]byte{"u.star": []byte("x = 1")}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateModule(ctx, mod); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong-workspace reads and mutations must fail closed with ErrNotFound.
+	for _, badWS := range []string{"", ws2} {
+		if _, err := s.GetInstance(ctx, badWS, in.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetInstance(%q): %v", badWS, err)
+		}
+		if _, err := s.GetExecution(ctx, badWS, ex.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetExecution(%q): %v", badWS, err)
+		}
+		if lst, err := s.ListExecutions(ctx, badWS, in.ID, 10); err != nil || len(lst) != 0 {
+			t.Fatalf("ListExecutions(%q): len=%d err=%v", badWS, len(lst), err)
+		}
+		if _, err := s.GetShare(ctx, badWS, in.ID, u2.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetShare(%q): %v", badWS, err)
+		}
+		if lst, err := s.ListShares(ctx, badWS, in.ID); err != nil || len(lst) != 0 {
+			t.Fatalf("ListShares(%q): len=%d err=%v", badWS, len(lst), err)
+		}
+		if err := s.DeleteShare(ctx, badWS, in.ID, u2.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("DeleteShare(%q): %v", badWS, err)
+		}
+		if _, err := s.GetAPIKey(ctx, badWS, key.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetAPIKey(%q): %v", badWS, err)
+		}
+		if err := s.RevokeAPIKey(ctx, badWS, u1.ID, key.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("RevokeAPIKey(%q): %v", badWS, err)
+		}
+		if _, err := s.GetPolicy(ctx, badWS, pol.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetPolicy(%q): %v", badWS, err)
+		}
+		if err := s.DeletePolicy(ctx, badWS, pol.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("DeletePolicy(%q): %v", badWS, err)
+		}
+		if _, err := s.GetLLMProvider(ctx, badWS, lp.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetLLMProvider(%q): %v", badWS, err)
+		}
+		if err := s.DeleteLLMProvider(ctx, badWS, lp.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("DeleteLLMProvider(%q): %v", badWS, err)
+		}
+		if _, err := s.GetSecret(ctx, badWS, sec.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetSecret(%q): %v", badWS, err)
+		}
+		if err := s.DeleteSecret(ctx, badWS, sec.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("DeleteSecret(%q): %v", badWS, err)
+		}
+		if _, err := s.GetApplication(ctx, badWS, app.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetApplication(%q): %v", badWS, err)
+		}
+		if _, err := s.GetRun(ctx, badWS, run.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetRun(%q): %v", badWS, err)
+		}
+		if steps, err := s.ListRunSteps(ctx, badWS, run.ID); err != nil || len(steps) != 0 {
+			t.Fatalf("ListRunSteps(%q): len=%d err=%v", badWS, len(steps), err)
+		}
+		if _, err := s.GetInterrupt(ctx, badWS, slots[0].ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetInterrupt(%q): %v", badWS, err)
+		}
+		if _, err := s.GetModule(ctx, badWS, mod.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetModule(%q): %v", badWS, err)
+		}
+		if vers, err := s.ListModuleVersions(ctx, badWS, mod.ID); err != nil || len(vers) != 0 {
+			t.Fatalf("ListModuleVersions(%q): len=%d err=%v", badWS, len(vers), err)
+		}
+	}
+
+	// Narrow tenant locator resolves all 10 resource kinds.
+	cases := []struct {
+		kind store.TenantResourceKind
+		id   string
+	}{
+		{store.ResourceInstance, in.ID},
+		{store.ResourceExecution, ex.ID},
+		{store.ResourcePolicy, pol.ID},
+		{store.ResourceLLMProvider, lp.ID},
+		{store.ResourceSecret, sec.ID},
+		{store.ResourceAPIKey, key.ID},
+		{store.ResourceApplication, app.ID},
+		{store.ResourceRun, run.ID},
+		{store.ResourceInterrupt, slots[0].ID},
+		{store.ResourceModule, mod.ID},
+	}
+	for _, tc := range cases {
+		loc, err := s.LocateTenantResource(ctx, tc.kind, tc.id)
+		if err != nil {
+			t.Fatalf("LocateTenantResource(%s, %s): %v", tc.kind, tc.id, err)
+		}
+		if loc.WorkspaceID != ws1 || loc.Kind != tc.kind {
+			t.Fatalf("LocateTenantResource(%s): got %+v want ws=%s", tc.kind, loc, ws1)
+		}
+		if _, err := s.LocateTenantResource(ctx, tc.kind, "missing_id"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("LocateTenantResource(%s, missing): %v", tc.kind, err)
+		}
+	}
 }
 
 // Workspace write-lock contention: a held workspace transaction blocks

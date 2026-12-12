@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -86,11 +87,44 @@ func TestClientSideEffectingDoesNotRetry(t *testing.T) {
 				if err == nil || requests != 1 || resolutions != 0 {
 					t.Fatalf("err=%v HTTP attempts=%d resolutions=%d", err, requests, resolutions)
 				}
-				if failure == "network" && !errors.Is(err, networkErr) {
-					t.Fatalf("transport error changed: %v", err)
+				if failure == "network" && strings.Contains(err.Error(), "unused.invalid") {
+					t.Fatalf("transport error leaked internal host: %v", err)
 				}
 			})
 		}
+	}
+}
+
+func TestDeadWorkerRouteInvalidationAndSanitizedError(t *testing.T) {
+	resolutions := 0
+	liveAddr := "10.99.0.1:8090"
+	p := &testPlacement{
+		nodes: []placement.NodeRef{{NodeID: "w1", Addr: liveAddr}},
+		resolve: func(context.Context, string) (*placement.Binding, error) {
+			resolutions++
+			return &placement.Binding{InstanceID: "ins_lost", NodeID: "w1", Epoch: 1}, nil
+		},
+	}
+	cl := NewClient([]byte("test-key"), "api", p, p.Nodes, p.Resolve)
+	// Seed a cached route pointing at an internal worker address that refuses connections.
+	cl.router.bind("ins_lost", "w1", liveAddr)
+	cl.HTTP = &http.Client{Transport: servingRoundTripper(func(req *http.Request) (*http.Response, error) {
+		return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: errors.New("dial tcp 10.99.0.1:8090: connect: connection refused")}
+	})}
+
+	_, err := cl.Exec(context.Background(), &runtime.ExecRequest{InstanceID: "ins_lost", ExecID: "e1", Code: "print(1)"})
+	if !errors.Is(err, runtime.ErrNotFound) {
+		t.Fatalf("dead worker Exec must return runtime.ErrNotFound for lost/restore, got %v", err)
+	}
+	if strings.Contains(err.Error(), "10.99.0.1") || strings.Contains(err.Error(), "8090") || strings.Contains(err.Error(), "dial tcp") {
+		t.Fatalf("dead worker error leaked internal address/dial details: %v", err)
+	}
+	// Cached route MUST be evicted so the next call re-resolves.
+	cl.router.mu.Lock()
+	_, stillCached := cl.router.routes["ins_lost"]
+	cl.router.mu.Unlock()
+	if stillCached {
+		t.Fatal("cached route to dead worker was not evicted")
 	}
 }
 

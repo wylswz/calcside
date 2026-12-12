@@ -34,12 +34,13 @@ import (
 // dependencies (their sums could not be pinned), and has_unpublished_changes
 // degrades to always-dirty for manifests that declare ext deps.
 type Options struct {
-	Store      store.Store
-	Access     *access.Checker
-	Registry   *capability.Registry
-	SpecPinner SpecPinner
-	Sandbox    *sandbox.Service // nil = debug endpoints unavailable
-	Now        func() time.Time
+	Store                  store.Store
+	Access                 *access.Checker
+	Registry               *capability.Registry
+	SpecPinner             SpecPinner
+	Sandbox                *sandbox.Service // nil = debug endpoints unavailable
+	MaxModulesPerWorkspace int
+	Now                    func() time.Time
 }
 
 type SpecPinner interface {
@@ -57,8 +58,14 @@ func New(o Options) (*Service, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.MaxModulesPerWorkspace == 0 {
+		o.MaxModulesPerWorkspace = store.DefaultMaxModulesPerWorkspace
+	}
 	return &Service{o: o}, nil
 }
+
+// SetMaxModulesPerWorkspace overrides the workspace module count limit.
+func (s *Service) SetMaxModulesPerWorkspace(n int) { s.o.MaxModulesPerWorkspace = n }
 
 // nameFail maps the (workspace_id, name) uniqueness conflict to a
 // name-specific message — used only by Create/Update, where ErrConflict

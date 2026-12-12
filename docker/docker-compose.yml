@@ -100,7 +100,7 @@ services:
       # Local ext sources are resolved through the API over the shared
       # key — the worker deliberately has no mount of the API's /data.
       # The image ENV sets EXT_LOCAL_ROOTS for the API; clear it here.
-      CALCSIDE_API_ADDR: http://calcside:8080
+      CALCSIDE_API_ADDR: http://calcside:8081
       CALCSIDE_EXT_LOCAL_ROOTS: ""
       CALCSIDE_EXT_CACHE_DIR: /cache/ext
     volumes:

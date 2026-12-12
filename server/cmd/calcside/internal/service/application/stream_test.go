@@ -54,14 +54,14 @@ func TestCompleteRunDisconnectedStream(t *testing.T) {
 	if outcome.Status != store.RunUnknown {
 		t.Fatalf("outcome: %+v", outcome)
 	}
-	run, err := st.GetRun(ctx, started.Run.ID)
+	run, err := st.GetRun(ctx, a.WorkspaceID, started.Run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if run.Status != store.RunUnknown || !run.Streaming || run.StreamItems != 1 || run.StreamBytes != 7 || len(run.Output) != 0 {
 		t.Fatalf("run: %+v", run)
 	}
-	steps, err := st.ListRunSteps(ctx, run.ID)
+	steps, err := st.ListRunSteps(ctx, a.WorkspaceID, run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

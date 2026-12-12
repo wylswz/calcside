@@ -204,11 +204,42 @@ func TestBasicLoginRateLimit(t *testing.T) {
 			t.Fatalf("attempt %d: status=%d", i, w.Code)
 		}
 	}
-	if retry := h.retryAfter(h.window.Add(time.Minute - time.Nanosecond)); retry != 1 {
+	if retry := h.retryAfterFor(h.window.Add(time.Minute-time.Nanosecond), "192.0.2.1", ""); retry != 1 {
 		t.Fatalf("retry=%d, want 1", retry)
 	}
-	if retry := h.retryAfter(h.window.Add(time.Minute)); retry != 0 {
+	if retry := h.retryAfterFor(h.window.Add(time.Minute), "192.0.2.1", ""); retry != 0 {
 		t.Fatalf("rate limit did not reset: %d", retry)
+	}
+}
+
+func TestBasicLoginRateLimitIsolatesAccountsAndIPs(t *testing.T) {
+	st := &basicLoginStore{}
+	svc := NewService(st, false)
+	h, err := NewBasicLogin(t.Context(), svc, "legit-admin", "good-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Attacker exhausts budget for victim from 198.51.100.10.
+	for i := 0; i < 11; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/auth/basic/login", nil)
+		req.RemoteAddr = "198.51.100.10:5555"
+		req.Header.Set("X-Requested-With", "calcside")
+		req.SetBasicAuth("victim", "wrong-password")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if i == 10 && w.Code != http.StatusTooManyRequests {
+			t.Fatalf("attacker 11th attempt: status=%d, want 429", w.Code)
+		}
+	}
+	// Legitimate user from a different IP logs in successfully without lockout.
+	req := httptest.NewRequest(http.MethodPost, "/auth/basic/login", nil)
+	req.RemoteAddr = "203.0.113.20:4444"
+	req.Header.Set("X-Requested-With", "calcside")
+	req.SetBasicAuth("legit-admin", "good-password")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("legit user from separate IP was locked out: status=%d body=%s", w.Code, w.Body.String())
 	}
 }
 

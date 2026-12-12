@@ -37,15 +37,17 @@ test.beforeAll(async () => {
   execFileSync('go', ['build', '-o', workerBin, './cmd/calcside-worker'], { cwd: serverDir, env, stdio: 'pipe' })
   execFileSync('atlas', ['migrate', 'apply', '--env', 'sqlite'], { cwd: serverDir, env: { ...env, ATLAS_DB_URL: `sqlite://${database}` }, stdio: 'pipe' })
   const listenPort = await port()
+  const internalPort = await port()
   const workerPort = await port()
   const wkey = randomBytes(32).toString('hex')
   const workerURL = `http://127.0.0.1:${workerPort}`
   consoleURL = `http://console.localhost:${listenPort}`
   const transportURL = `http://127.0.0.1:${listenPort}`
+  const internalURL = `http://127.0.0.1:${internalPort}`
   // The suite accumulates live instances across tests; the quota itself is
   // covered by Go tests, so keep it out of the way here.
-  server = spawn(binary, ['serve', '--dev', '--store', 'sqlite', '--dsn', database, '--addr', `127.0.0.1:${listenPort}`, '--console-origin', consoleURL, '--max-instances-per-user', '100', '--ext-local-roots', extRoots, '--worker-key', wkey], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] })
-  worker = spawn(workerBin, ['serve', '--listen', `127.0.0.1:${workerPort}`, '--api-addr', transportURL, '--shared-key', wkey, '--node-id', 'w1', '--advertise-addr', `127.0.0.1:${workerPort}`, '--ext-cache-dir', join(directory, 'workercache'), '--instance-memory-max', '0'], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  server = spawn(binary, ['serve', '--dev', '--store', 'sqlite', '--dsn', database, '--addr', `127.0.0.1:${listenPort}`, '--internal-addr', `127.0.0.1:${internalPort}`, '--console-origin', consoleURL, '--max-instances-per-user', '100', '--ext-local-roots', extRoots, '--worker-key', wkey], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  worker = spawn(workerBin, ['serve', '--listen', `127.0.0.1:${workerPort}`, '--api-addr', internalURL, '--shared-key', wkey, '--node-id', 'w1', '--advertise-addr', `127.0.0.1:${workerPort}`, '--ext-cache-dir', join(directory, 'workercache'), '--instance-memory-max', '0'], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] })
   server.stdout?.on('data', (chunk) => { output = (output + String(chunk)).slice(-64_000) })
   server.stderr?.on('data', (chunk) => { output = (output + String(chunk)).slice(-64_000) })
   worker.stdout?.on('data', (chunk) => { output = (output + '[worker] ' + String(chunk)).slice(-64_000) })
