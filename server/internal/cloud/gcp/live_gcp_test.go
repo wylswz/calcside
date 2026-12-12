@@ -147,27 +147,43 @@ func TestLiveGCPProviders(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ResolveOperator: %v", err)
 			}
-			if string(gotOp) != "live-worker-shared-key-test-value-20261211" {
+			wantOp := os.Getenv("CALCSIDE_TEST_GCP_OP_SECRET_VALUE")
+			if wantOp == "" {
+				wantOp = "live-worker-shared-key-test-value-20261211"
+			}
+			if string(gotOp) != wantOp {
 				t.Fatalf("unexpected operator secret value length=%d", len(gotOp))
 			}
 
-			wsA, err := cloud.NewTenantScope("ws_live_a")
+			wsName := strings.TrimSpace(os.Getenv("CALCSIDE_TEST_GCP_WORKSPACE_ID"))
+			if wsName == "" {
+				wsName = "ws_live_a"
+			}
+			secID := strings.TrimSpace(os.Getenv("CALCSIDE_TEST_GCP_SECRET_ID"))
+			if secID == "" {
+				secID = "sec_live_1"
+			}
+			wsA, err := cloud.NewTenantScope(wsName)
 			if err != nil {
 				t.Fatal(err)
 			}
-			wsB, err := cloud.NewTenantScope("ws_live_b")
+			wsB, err := cloud.NewTenantScope(wsName + "_other")
 			if err != nil {
 				t.Fatal(err)
 			}
-			tRef, err := cloud.NewTenantSecretRef(wsA, "sec_live_1", "LIVE_SECRET")
+			tRef, err := cloud.NewTenantSecretRef(wsA, secID, "LIVE_SECRET")
 			if err != nil {
 				t.Fatal(err)
 			}
 			gotTenant, err := ss.ResolveTenant(ctx, wsA, tRef)
 			if err != nil {
-				t.Fatalf("ResolveTenant(ws_live_a): %v", err)
+				t.Fatalf("ResolveTenant(%s): %v", wsName, err)
 			}
-			if string(gotTenant) != "live-tenant-secret-test-value-20261211" {
+			wantTenant := os.Getenv("CALCSIDE_TEST_GCP_TENANT_SECRET_VALUE")
+			if wantTenant == "" {
+				wantTenant = "live-tenant-secret-test-value-20261211"
+			}
+			if string(gotTenant) != wantTenant {
 				t.Fatalf("unexpected tenant secret value length=%d", len(gotTenant))
 			}
 

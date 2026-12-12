@@ -20,3 +20,13 @@ web/playwright-report/
 .env
 test-results/
 web/.cucumber/
+
+# Terraform local state, provider caches, and variable overrides
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl
+crash.log
+crash.*.log

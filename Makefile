@@ -4,7 +4,7 @@ BINARIES := bin/calcside bin/calcside-worker
 # The Go module lives in server/; every go command runs there via -C.
 WIRE_PACKAGES := ./internal/node ./cmd/calcside ./cmd/calcside-worker
 
-.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test e2e quint-check quint-mbt
+.PHONY: build test test-cgroup test-cgroup-host lint web dev serve-dev tidy gen gen-check wire wire-check migrate-new migrate-hash migrate-validate migrate-apply migrate-status test-postgres sdk-test sdk-lint docker-env benchmark benchmark-smoke helm-lint render-test e2e quint-check quint-mbt gcp-e2e
 
 # First-run compose setup: generate docker/.env from .env.example
 # with random secrets, or copy docker/.env.example to fill in yourself.
@@ -462,3 +462,8 @@ quint-mbt:
 	  ./cmd/calcside/internal/service/access/... \
 	  ./internal/runtime/instance/... \
 	  ./internal/nodeagent/...
+
+# Ephemeral GCP E2E acceptance (Terraform apply -> live Go conformance -> Terraform destroy).
+# Requires GCP_PROJECT=<project-id>; see infra/terraform/gcp-e2e/README.md.
+gcp-e2e:
+	@infra/terraform/gcp-e2e/run-e2e.sh
