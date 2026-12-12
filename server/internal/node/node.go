@@ -65,7 +65,11 @@ func newRegistry(c Config) *capability.Registry {
 }
 
 func newEngine(c Config) *engine.Engine {
-	return engine.New(c.MaxConcurrentExecs)
+	var opts []engine.Option
+	if c.ExecMemoryLimit > 0 {
+		opts = append(opts, engine.WithMemoryLimit(c.ExecMemoryLimit))
+	}
+	return engine.New(c.MaxConcurrentExecs, opts...)
 }
 
 func managerOptions(c Config, reg *capability.Registry, eng *engine.Engine) instance.Options {

@@ -269,12 +269,12 @@ func TestEnvironmentNormalization(t *testing.T) {
 func TestPolicyDefaultsSurviveSerialization(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
-		want int
+		want []string
 	}{
-		{`{}`, 0},
-		{`{"policies":null}`, 0},
-		{`{"policies":[]}`, 0},
-		{`{"policies":["custom"]}`, 1},
+		{`{}`, []string{BlockPrivateNetworkPolicy}},
+		{`{"policies":null}`, []string{BlockPrivateNetworkPolicy}},
+		{`{"policies":[]}`, []string{}},
+		{`{"policies":["custom"]}`, []string{"custom"}},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			var spec Spec
@@ -284,8 +284,8 @@ func TestPolicyDefaultsSurviveSerialization(t *testing.T) {
 			if err := spec.Normalize(Bounds{}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if spec.Policies == nil || len(spec.Policies) != tc.want {
-				t.Fatalf("policies: %v", spec.Policies)
+			if spec.Policies == nil || !reflect.DeepEqual(spec.Policies, tc.want) {
+				t.Fatalf("policies: %v want %v", spec.Policies, tc.want)
 			}
 			var roundtrip Spec
 			if err := json.Unmarshal(spec.Sanitized(nil), &roundtrip); err != nil {

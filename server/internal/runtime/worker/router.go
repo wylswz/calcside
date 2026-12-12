@@ -2,11 +2,11 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"sync"
 
 	"calcside/internal/placement"
+	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote"
 )
 
@@ -86,7 +86,7 @@ func (r *router) nodeAddr(ctx context.Context, nodeID string) (string, error) {
 			return n.Addr, nil
 		}
 	}
-	return "", fmt.Errorf("remote: node %s not live", nodeID)
+	return "", runtime.Errf(runtime.ErrNotFound, "execution node unavailable")
 }
 
 // forNode returns the Direct for a node address, creating it on first

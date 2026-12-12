@@ -30,12 +30,16 @@ const (
 	PrefixServingReplica     IDPrefix = "rep_"
 )
 
-// Serving replica lifecycle states.
+// Serving replica lifecycle states and capacity bounds.
 const (
 	ServingReplicaPreparing = "preparing"
 	ServingReplicaReady     = "ready"
 	ServingReplicaFailed    = "failed"
 	ServingReplicaStopped   = "stopped"
+
+	MaxNodeCapacity    = 4096
+	DefaultMinReplicas = 1
+	DefaultMaxReplicas = 2
 )
 
 // ServingRelease is the immutable content-addressed snapshot a replica
@@ -321,6 +325,10 @@ type PersistentInstance struct {
 	Generation      int64             `json:"generation"`
 	LastEpoch       int64             `json:"last_epoch"`
 	ActiveReplicaID string            `json:"active_replica_id,omitempty"`
+	MinReplicas     int               `json:"min_replicas"`
+	MaxReplicas     int               `json:"max_replicas"`
+	SchedulingState string            `json:"scheduling_state,omitempty"`
+	LastScheduledAt *time.Time        `json:"last_scheduled_at,omitempty"`
 	// ConsecutiveFailures and RetryAfter form the persisted
 	// exponential backoff that stops a poison release from hot-looping
 	// claims. Reset on a ready report for the current generation.
@@ -338,6 +346,7 @@ type ServingNode struct {
 	Addr           string    `json:"addr"`
 	Incarnation    int64     `json:"incarnation"`
 	Capacity       int       `json:"capacity"`
+	Draining       bool      `json:"draining"`
 	HeartbeatUntil time.Time `json:"heartbeat_until"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
@@ -365,6 +374,7 @@ type ServingReplica struct {
 	Generation      int64     `json:"generation"`
 	Epoch           int64     `json:"epoch"`
 	State           string    `json:"state"`
+	Retiring        bool      `json:"retiring"`
 	LeaseUntil      time.Time `json:"lease_until"`
 	ErrorCode       string    `json:"error_code,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -410,7 +420,9 @@ type ServingStore interface {
 	SetPersistentEnabled(ctx context.Context, workspaceID, id string, expectedGeneration int64, enabled bool, now time.Time) (bool, error)
 	RegisterServingNode(ctx context.Context, n *ServingNode, now time.Time) (*ServingNode, error)
 	HeartbeatServingNode(ctx context.Context, f ServingNodeFence, now, until time.Time, capacity int) (bool, error)
+	DrainServingNode(ctx context.Context, f ServingNodeFence, now time.Time) (bool, error)
 	ListServingNodes(ctx context.Context, now time.Time) ([]*ServingNode, error)
+	CountNodeServingReplicas(ctx context.Context, now time.Time) (map[string]int, error)
 	ClaimServingReplica(ctx context.Context, c ServingReplicaClaim) (*ServingReplica, error)
 	GetServingReplica(ctx context.Context, id string) (*ServingReplica, error)
 	// GetCurrentServingReplica returns the replica claimed at the
@@ -430,6 +442,7 @@ type ServingStore interface {
 	InsertServingAuditEvents(ctx context.Context, events []AuditEvent) error
 	ListNodeServingReplicas(ctx context.Context, f ServingNodeFence, now time.Time) ([]*ServingReplica, error)
 	RenewServingReplica(ctx context.Context, f ServingReplicaFence, now, until time.Time) (bool, error)
+	RenewServingReplicasBatch(ctx context.Context, nodeFence ServingNodeFence, fences []ServingReplicaFence, now, until time.Time) (map[string]bool, error)
 	ReportServingReplica(ctx context.Context, f ServingReplicaFence, state, errorCode string, now time.Time) (bool, error)
 }
 

@@ -257,6 +257,12 @@ paths:
         - name: shared
           in: query
           schema: { type: boolean, description: list instances shared with you instead (sessions only) }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, description: maximum number of instances to return (default 200) }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, description: pagination offset }
       responses:
         '200':
           description: the user's instances
@@ -692,7 +698,7 @@ paths:
         - { $ref: '#/components/parameters/IdPath' }
         - name: limit
           in: query
-          schema: { type: integer }
+          schema: { type: integer, minimum: 1, maximum: 1000 }
       responses:
         '200':
           description: executions for the instance
@@ -824,17 +830,263 @@ paths:
                 email: { type: string }
                 role: { $ref: '#/components/schemas/MemberRole' }
       responses:
-        '201':
-          description: added member
+        '202':
+          description: non-enumerating invitation created (requires invitee acceptance)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MemberResponse'
+                $ref: '#/components/schemas/InvitationResponse'
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/workspaces/{id}/invitations:
+    get:
+      operationId: listWorkspaceInvitations
+      tags: [workspaces]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: pending workspace invitations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationsResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createWorkspaceInvitation
+      tags: [workspaces]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: { type: string }
+                role: { $ref: '#/components/schemas/MemberRole' }
+      responses:
+        '202':
+          description: non-enumerating invitation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/workspaces/{id}/invitations/{inv_id}:
+    delete:
+      operationId: revokeWorkspaceInvitation
+      tags: [workspaces]
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+        - name: inv_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: invitation revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/invitations:
+    get:
+      operationId: listMyInvitations
+      tags: [workspaces]
+      responses:
+        '200':
+          description: pending invitations addressed to the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationsResponse'
+        '401': { $ref: '#/components/responses/Error' }
+
+  /api/v1/invitations/{id}/accept:
+    post:
+      operationId: acceptInvitation
+      tags: [workspaces]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: invitation accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+
+  /api/v1/invitations/{id}/decline:
+    post:
+      operationId: declineInvitation
+      tags: [workspaces]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: invitation declined
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/users/{id}:
+    get:
+      operationId: adminInspectUser
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: redacted operator user inspection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserInspection'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/users/{id}/suspend:
+    post:
+      operationId: adminSuspendUser
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminSuspendRequest'
+      responses:
+        '200':
+          description: user suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminSuspendResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/users/{id}/restore:
+    post:
+      operationId: adminRestoreUser
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: user restored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/users/{id}/revoke-credentials:
+    post:
+      operationId: adminRevokeUserCredentials
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: user sessions and API keys revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminRevokeResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/workspaces/{id}:
+    get:
+      operationId: adminInspectWorkspace
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: redacted operator workspace inspection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminWorkspaceInspection'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/workspaces/{id}/suspend:
+    post:
+      operationId: adminSuspendWorkspace
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminSuspendRequest'
+      responses:
+        '200':
+          description: workspace suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminSuspendResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/workspaces/{id}/restore:
+    post:
+      operationId: adminRestoreWorkspace
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: workspace restored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/v1/admin/instances/{id}/terminate:
+    post:
+      operationId: adminTerminateInstance
+      tags: [admin]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: instance terminated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminTerminateResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 
   /api/v1/workspaces/{id}/members/{user_id}:
     put:
@@ -934,12 +1186,12 @@ paths:
                 email: { type: string }
                 role: { $ref: '#/components/schemas/MemberRole' }
       responses:
-        '200':
-          description: upserted share
+        '202':
+          description: non-enumerating share invitation created
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ShareResponse'
+                $ref: '#/components/schemas/InvitationResponse'
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
@@ -1691,7 +1943,7 @@ paths:
           schema: { type: string }
         - name: limit
           in: query
-          schema: { type: integer }
+          schema: { type: integer, minimum: 1, maximum: 1000 }
         - name: before
           in: query
           schema: { type: string, format: date-time }
@@ -2157,13 +2409,11 @@ paths:
         Resume a pending interrupt with a JSON object event; the run's
         declared handler is called with it. The first resume wins, later
         ones get 409 already_resolved. Authorized by the interrupt's
-        resume_token (Bearer or ?token=) or by a caller with Run on the
-        application.
+        resume_token (via Authorization: Bearer header or JSON body
+        `{"token": "...", "event": {...}}`; URL query tokens are rejected)
+        or by a caller with Run on the application.
       parameters:
         - { $ref: '#/components/parameters/IdPath' }
-        - name: token
-          in: query
-          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -2240,7 +2490,7 @@ components:
       enum: [vault, inline]
     APIErrorCode:
       type: string
-      enum: [already_resolved, auth_failed, bad_capability, bad_policy, bad_request, bad_secret, bad_spec, conflict, csrf, forbidden, fs_error, graph_blocked, instance_expired, instance_restored, internal, method_not_allowed, no_fs, not_found, not_running, secrets_disabled, too_large, too_many, unauthorized, upstream_failed]
+      enum: [already_resolved, auth_failed, bad_capability, bad_policy, bad_request, bad_secret, bad_spec, conflict, csrf, forbidden, fs_error, graph_blocked, instance_expired, instance_restored, internal, method_not_allowed, no_fs, not_found, not_running, secrets_disabled, tenant_suspended, too_large, too_many, unauthorized, upstream_failed]
     FieldType:
       type: string
       enum: [int, bool, string, string_list, string_map]
@@ -4112,6 +4362,106 @@ components:
           type: string
           x-go-type: '*string'
         note: { type: string, maxLength: 500 }
+    WorkspaceInvitation:
+      type: object
+      required: [id, workspace_id, kind, email, role, status, created_at, expires_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        kind: { type: string, enum: [workspace, share] }
+        instance_id: { type: string }
+        email: { type: string }
+        role: { $ref: '#/components/schemas/MemberRole' }
+        status: { type: string, enum: [pending, accepted, declined, revoked] }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        responded_at: { type: string, format: date-time }
+    InvitationResponse:
+      type: object
+      required: [invitation]
+      properties:
+        invitation: { $ref: '#/components/schemas/WorkspaceInvitation' }
+    InvitationsResponse:
+      type: object
+      required: [invitations]
+      properties:
+        invitations:
+          type: array
+          items: { $ref: '#/components/schemas/WorkspaceInvitation' }
+    AdminSuspendRequest:
+      type: object
+      properties:
+        reason: { type: string, maxLength: 500 }
+    AdminSuspendResponse:
+      type: object
+      required: [target_id, suspended_at, sessions_revoked, keys_revoked, instances_terminated, persistent_disabled]
+      properties:
+        target_id: { type: string }
+        suspended_at: { type: string, format: date-time }
+        reason: { type: string }
+        sessions_revoked: { type: integer }
+        keys_revoked: { type: integer }
+        instances_terminated: { type: integer }
+        persistent_disabled: { type: integer }
+    AdminRevokeResponse:
+      type: object
+      required: [user_id, sessions_revoked, keys_revoked]
+      properties:
+        user_id: { type: string }
+        sessions_revoked: { type: integer }
+        keys_revoked: { type: integer }
+    AdminTerminateResponse:
+      type: object
+      required: [instance_id, workspace_id, terminated]
+      properties:
+        instance_id: { type: string }
+        workspace_id: { type: string }
+        terminated: { type: boolean }
+    AdminMembershipRecord:
+      type: object
+      required: [workspace_id, name, personal, role, suspended]
+      properties:
+        workspace_id: { type: string }
+        name: { type: string }
+        personal: { type: boolean }
+        role: { $ref: '#/components/schemas/MemberRole' }
+        suspended: { type: boolean }
+    AdminUserInspection:
+      type: object
+      required: [id, email, name, is_admin, created_at, last_login_at, live_instances, applications, workspaces, memberships]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: string }
+        username: { type: string }
+        is_admin: { type: boolean }
+        suspended_at: { type: string, format: date-time }
+        suspended_reason: { type: string }
+        created_at: { type: string, format: date-time }
+        last_login_at: { type: string, format: date-time }
+        live_instances: { type: integer }
+        applications: { type: integer }
+        workspaces: { type: integer }
+        memberships:
+          type: array
+          items: { $ref: '#/components/schemas/AdminMembershipRecord' }
+    AdminWorkspaceInspection:
+      type: object
+      required: [id, name, personal, created_at, member_count, live_instances, api_keys, secrets, policies, modules, llm_providers]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        personal: { type: boolean }
+        suspended_at: { type: string, format: date-time }
+        suspended_reason: { type: string }
+        created_at: { type: string, format: date-time }
+        member_count: { type: integer }
+        live_instances: { type: integer }
+        api_keys: { type: integer }
+        secrets: { type: integer }
+        policies: { type: integer }
+        modules: { type: integer }
+        llm_providers: { type: integer }
 security:
   - bearerAuth: []
   - cookieAuth: []

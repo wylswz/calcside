@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
-import { Button, Confirm, Field, Modal, inputCls } from './ui'
+import { Button, Confirm, Field, Modal, SwapLabel, inputCls } from './ui'
 import { Select } from '../ui/core'
 
 interface Share { user_id: string; email?: string; name?: string; role: string }
@@ -12,6 +12,7 @@ export default function ShareDialog({ instanceId, workspaceId, onClose }: { inst
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('viewer')
   const [err, setErr] = useState('')
+  const [notice, setNotice] = useState('')
   const [removing, setRemoving] = useState<Share | null>(null)
   const sharesQ = useQuery({
     queryKey: ['shares', instanceId],
@@ -23,8 +24,8 @@ export default function ShareDialog({ instanceId, workspaceId, onClose }: { inst
   })
   const put = useMutation({
     mutationFn: () => api.put(`/api/v1/instances/${instanceId}/shares`, { email, role }),
-    onSuccess: () => { setEmail(''); setErr(''); qc.invalidateQueries({ queryKey: ['shares', instanceId] }) },
-    onError: (e: Error) => setErr(e.message),
+    onSuccess: () => { setEmail(''); setErr(''); setNotice('Share invitation sent. Access activates once accepted.'); qc.invalidateQueries({ queryKey: ['shares', instanceId] }) },
+    onError: (e: Error) => { setNotice(''); setErr(e.message) },
   })
   const del = useMutation({
     mutationFn: (uid: string) => api.del(`/api/v1/instances/${instanceId}/shares/${uid}`),
@@ -50,9 +51,9 @@ export default function ShareDialog({ instanceId, workspaceId, onClose }: { inst
             </div>
           ))}
         </div>
-        <Field label="Share with (email)">
+        <Field label="Invite to share (email)">
           <div className="flex items-center gap-2">
-            <input className={inputCls + ' min-w-0 flex-1'} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="user@example.com" />
+            <input className={inputCls + ' min-w-0 flex-1'} value={email} onChange={(e) => { setEmail(e.target.value); setNotice('') }} placeholder="user@example.com" />
             <Select
               ariaLabel="Role"
               className="w-24 shrink-0"
@@ -63,9 +64,12 @@ export default function ShareDialog({ instanceId, workspaceId, onClose }: { inst
                 { value: 'editor', label: 'editor' },
               ]}
             />
-            <Button size="sm" onClick={() => put.mutate()} disabled={!email.trim() || put.isPending}>Share</Button>
+            <Button size="sm" onClick={() => put.mutate()} disabled={!email.trim() || put.isPending}>
+              <SwapLabel show={put.isPending ? 'Inviting…' : 'Invite'} options={['Invite', 'Inviting…']} />
+            </Button>
           </div>
         </Field>
+        {notice && <p className="text-xs text-sec">{notice}</p>}
         {err && <p className="text-xs text-warn-text">{err}</p>}
       </div>
       {removing && (

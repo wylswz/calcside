@@ -1,9 +1,11 @@
 package gormstore
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -132,5 +134,96 @@ func TestBaselineWorkspaceSQLite(t *testing.T) {
 	var typ string
 	if !r.Next() || r.Scan(&typ) != nil || !strings.EqualFold(typ, "datetime") {
 		t.Fatalf("created_at type %q, want datetime", typ)
+	}
+}
+
+// TestMigrationsExpandOnlySafety enforces expand-only PostgreSQL migrations
+// from the enterprise hardening baseline onward so rolling updates remain safe.
+func TestMigrationsExpandOnlySafety(t *testing.T) {
+	const enterpriseCutoff = "20261211145145_"
+	unsafePatterns := []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bDROP\s+TABLE\b`),
+		regexp.MustCompile(`(?i)\bDROP\s+COLUMN\b`),
+		regexp.MustCompile(`(?i)\bRENAME\s+COLUMN\b`),
+		regexp.MustCompile(`(?i)\bRENAME\s+TO\b`),
+		regexp.MustCompile(`(?i)\bALTER\s+COLUMN\b.*\bTYPE\b`),
+	}
+	files, err := filepath.Glob(filepath.Join("migrations", "postgres", "*.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		base := filepath.Base(f)
+		if base < enterpriseCutoff {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlText := string(raw)
+		if strings.Contains(sqlText, "expand-contract: contract-approved") {
+			continue
+		}
+		for _, re := range unsafePatterns {
+			if re.MatchString(sqlText) {
+				t.Fatalf("postgres migration %s violates expand-only rollout safety (%s)", base, re.String())
+			}
+		}
+	}
+}
+
+func TestApplicationReleasesPrimaryKey(t *testing.T) {
+	for _, b := range backends(t) {
+		t.Run(string(b.driver), func(t *testing.T) {
+			d := openTest(t, b.driver, b.newDSN(t))
+			rawDB, err := d.g.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			switch b.driver {
+			case types.DriverSQLite:
+				rows, err := rawDB.QueryContext(ctx, `SELECT name, pk FROM pragma_table_info('application_releases') WHERE pk > 0 ORDER BY pk`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var cols []string
+				for rows.Next() {
+					var name string
+					var pk int
+					if err := rows.Scan(&name, &pk); err != nil {
+						t.Fatal(err)
+					}
+					cols = append(cols, name)
+				}
+				if !reflect.DeepEqual(cols, []string{"application_id", "seq"}) {
+					t.Fatalf("sqlite application_releases pk = %v, want [application_id seq]", cols)
+				}
+			case types.DriverPostgres:
+				rows, err := rawDB.QueryContext(ctx, `
+					SELECT a.attname
+					FROM pg_index i
+					JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+					WHERE i.indrelid = 'application_releases'::regclass AND i.indisprimary
+					ORDER BY array_position(i.indkey, a.attnum)`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var cols []string
+				for rows.Next() {
+					var name string
+					if err := rows.Scan(&name); err != nil {
+						t.Fatal(err)
+					}
+					cols = append(cols, name)
+				}
+				if !reflect.DeepEqual(cols, []string{"application_id", "seq"}) {
+					t.Fatalf("postgres application_releases pk = %v, want [application_id seq]", cols)
+				}
+			}
+		})
 	}
 }

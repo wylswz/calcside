@@ -68,6 +68,7 @@ export async function startApplicationRuntime(opts: { secretKey?: string; secret
     'def ping():\n    return {"pong": True}\n')
 
   const apiPort = await freePort()
+  const internalPort = await freePort()
   const vitePort = await freePort()
   const workerPort = await freePort()
   const proxyPort = await freePort()
@@ -111,8 +112,8 @@ export async function startApplicationRuntime(opts: { secretKey?: string; secret
     req.on('data', (c) => chunks.push(c))
     req.on('end', () => {
       const r = httpRequest({
-        hostname: '127.0.0.1', port: apiPort, path: req.url, method: req.method,
-        headers: { ...req.headers, host: `127.0.0.1:${apiPort}` },
+        hostname: '127.0.0.1', port: internalPort, path: req.url, method: req.method,
+        headers: { ...req.headers, host: `127.0.0.1:${internalPort}` },
       }, (up) => { res.writeHead(up.statusCode ?? 200, up.headers); up.pipe(res) })
       r.on('error', () => { res.writeHead(502); res.end() })
       r.end(Buffer.concat(chunks))
@@ -124,7 +125,7 @@ export async function startApplicationRuntime(opts: { secretKey?: string; secret
   })
 
   const apiArgs = ['serve', '--dev', '--store', 'sqlite', '--dsn', db,
-    '--addr', `127.0.0.1:${apiPort}`, '--console-origin', viteURL,
+    '--addr', `127.0.0.1:${apiPort}`, '--internal-addr', `127.0.0.1:${internalPort}`, '--console-origin', viteURL,
     '--max-instances-per-user', '100',
     '--worker-key', key,
     '--ext-local-roots', extRoot, '--ext-cache-dir', join(dir, 'apicache')]

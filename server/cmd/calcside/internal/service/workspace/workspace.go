@@ -7,6 +7,9 @@ package workspace
 import (
 	"context"
 	"errors"
+	"net/mail"
+	"strings"
+	"time"
 
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
@@ -15,13 +18,17 @@ import (
 )
 
 type Service struct {
-	st     store.Store
-	access *access.Checker
+	st                   store.Store
+	access               *access.Checker
+	maxWorkspacesPerUser int
 }
 
 func New(st store.Store, ac *access.Checker) *Service {
-	return &Service{st: st, access: ac}
+	return &Service{st: st, access: ac, maxWorkspacesPerUser: store.DefaultMaxWorkspacesPerUser}
 }
+
+// SetMaxWorkspacesPerUser overrides the per-user non-personal workspace limit.
+func (s *Service) SetMaxWorkspacesPerUser(n int) { s.maxWorkspacesPerUser = n }
 
 // Create makes a non-personal workspace with the caller as owner.
 func (s *Service) Create(ctx context.Context, a service.Actor, name string) (*store.Workspace, error) {
@@ -33,6 +40,15 @@ func (s *Service) Create(ctx context.Context, a service.Actor, name string) (*st
 	}
 	w := &store.Workspace{Name: name}
 	err := s.st.Tx(ctx, func(tx store.Store) error {
+		if s.maxWorkspacesPerUser > 0 {
+			n, err := tx.CountUserWorkspaces(ctx, a.UserID)
+			if err != nil {
+				return service.Internal(err)
+			}
+			if n >= s.maxWorkspacesPerUser {
+				return service.Errf(types.ErrCodeTooMany, "workspace limit reached")
+			}
+		}
 		if err := tx.CreateWorkspace(ctx, w); err != nil {
 			return service.Internal(err)
 		}
@@ -122,7 +138,7 @@ func (s *Service) Delete(ctx context.Context, a service.Actor, id string) error 
 			return service.Internal(err)
 		}
 		for _, p := range pols {
-			if err := tx.DeletePolicy(ctx, p.ID); err != nil {
+			if err := tx.DeletePolicy(ctx, id, p.ID); err != nil {
 				return service.Internal(err)
 			}
 		}
@@ -131,7 +147,7 @@ func (s *Service) Delete(ctx context.Context, a service.Actor, id string) error 
 			return service.Internal(err)
 		}
 		for _, sc := range secs {
-			if err := tx.DeleteSecret(ctx, sc.ID); err != nil {
+			if err := tx.DeleteSecret(ctx, id, sc.ID); err != nil {
 				return service.Internal(err)
 			}
 		}
@@ -165,36 +181,93 @@ func (s *Service) Members(ctx context.Context, a service.Actor, id string) ([]*s
 	return ms, nil
 }
 
-// AddMember adds an existing user by email (Manage). Personal
-// workspaces have exactly one member.
-func (s *Service) AddMember(ctx context.Context, a service.Actor, id, email string, role types.Role) (*store.MemberInfo, error) {
-	w, err := s.notPersonal(ctx, a, id)
-	if err != nil {
+// InviteMember creates a non-enumerating workspace invitation without probing
+// whether the email address is registered or adding the user without consent.
+func (s *Service) InviteMember(ctx context.Context, a service.Actor, id, email string, role types.Role) (*store.WorkspaceInvitation, error) {
+	if _, err := s.notPersonal(ctx, a, id); err != nil {
 		return nil, err
-	}
-	u, err := s.st.GetUserByEmail(ctx, email)
-	if err != nil {
-		return nil, service.NotFound("no user with that email")
 	}
 	if !role.Valid() {
 		return nil, service.Errf(types.ErrCodeBadRequest, "invalid role")
 	}
-	if _, err := s.st.GetMember(ctx, id, u.ID); err == nil {
-		return nil, service.Conflict("already a member")
+	addr, err := mail.ParseAddress(strings.TrimSpace(email))
+	if err != nil || addr.Address == "" {
+		return nil, service.Errf(types.ErrCodeBadRequest, "valid email required")
 	}
-	err = s.st.Tx(ctx, func(tx store.Store) error {
-		if err := tx.AddMember(ctx, &store.Member{WorkspaceID: id, UserID: u.ID, Role: role}); err != nil {
-			if errors.Is(err, store.ErrConflict) {
-				return service.Conflict("already a member")
-			}
-			return service.Internal(err)
-		}
-		return s.change(ctx, tx, a, &store.WorkspaceChange{WorkspaceID: w.ID, Change: store.ChangeMemberAdded, UserID: u.ID, Role: role})
-	})
-	if err != nil {
+	norm := strings.ToLower(strings.TrimSpace(addr.Address))
+	now := time.Now().UTC()
+	inv := &store.WorkspaceInvitation{
+		WorkspaceID: id,
+		Kind:        store.InvitationKindWorkspace,
+		Email:       norm,
+		Role:        role,
+		InvitedBy:   a.UserID,
+		Status:      store.InvitationPending,
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(7 * 24 * time.Hour),
+	}
+	if err := s.st.CreateInvitation(ctx, inv); err != nil {
+		return nil, service.Internal(err)
+	}
+	return inv, nil
+}
+
+// AddMember delegates to InviteMember so no email-based endpoint can enumerate
+// registered accounts or force workspace membership without consent.
+func (s *Service) AddMember(ctx context.Context, a service.Actor, id, email string, role types.Role) (*store.WorkspaceInvitation, error) {
+	return s.InviteMember(ctx, a, id, email, role)
+}
+
+func (s *Service) ListWorkspaceInvitations(ctx context.Context, a service.Actor, id string) ([]*store.WorkspaceInvitation, error) {
+	if err := s.access.Workspace(ctx, a, id, access.Manage); err != nil {
 		return nil, err
 	}
-	return &store.MemberInfo{UserID: u.ID, Email: u.Email, Name: u.Name, Role: role}, nil
+	lst, err := s.st.ListWorkspaceInvitations(ctx, id)
+	if err != nil {
+		return nil, service.Internal(err)
+	}
+	return lst, nil
+}
+
+func (s *Service) RevokeInvitation(ctx context.Context, a service.Actor, workspaceID, invID string) error {
+	if err := s.access.Workspace(ctx, a, workspaceID, access.Manage); err != nil {
+		return err
+	}
+	if err := s.st.RevokeInvitation(ctx, workspaceID, invID, time.Now().UTC()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return service.NotFound("invitation not found")
+		}
+		return service.Internal(err)
+	}
+	return nil
+}
+
+func (s *Service) ListMyInvitations(ctx context.Context, a service.Actor) ([]*store.WorkspaceInvitation, error) {
+	if a.ViaKey() {
+		return nil, service.Forbidden("session required")
+	}
+	lst, err := s.st.ListInvitationsForEmail(ctx, a.Email)
+	if err != nil {
+		return nil, service.Internal(err)
+	}
+	return lst, nil
+}
+
+func (s *Service) RespondInvitation(ctx context.Context, a service.Actor, invID string, accept bool) (*store.WorkspaceInvitation, error) {
+	if a.ViaKey() {
+		return nil, service.Forbidden("session required")
+	}
+	inv, err := s.st.RespondInvitation(ctx, invID, a.UserID, a.Email, accept, time.Now().UTC())
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, service.NotFound("invitation not found")
+		}
+		if errors.Is(err, store.ErrConflict) {
+			return nil, service.Conflict("invitation is no longer pending")
+		}
+		return nil, service.Internal(err)
+	}
+	return inv, nil
 }
 
 // SetRole changes a member's role (Manage); the last owner cannot be
@@ -299,17 +372,16 @@ func (s *Service) Shares(ctx context.Context, a service.Actor, instanceID string
 	if err := s.access.Workspace(ctx, a, in.WorkspaceID, access.Manage); err != nil {
 		return nil, err
 	}
-	lst, err := s.st.ListShares(ctx, instanceID)
+	lst, err := s.st.ListShares(ctx, in.WorkspaceID, instanceID)
 	if err != nil {
 		return nil, service.Internal(err)
 	}
 	return lst, nil
 }
 
-// PutShare upserts a share (Manage on the instance's workspace).
-// Sharing with an existing member is a bad request — members already
-// have access.
-func (s *Service) PutShare(ctx context.Context, a service.Actor, instanceID, email string, role types.Role) (*store.ShareInfo, error) {
+// PutShare creates a non-enumerating share invitation for the instance without
+// probing whether the target email is registered.
+func (s *Service) PutShare(ctx context.Context, a service.Actor, instanceID, email string, role types.Role) (*store.WorkspaceInvitation, error) {
 	in, err := s.access.Instance(ctx, a, instanceID, access.View)
 	if err != nil {
 		return nil, err
@@ -320,24 +392,26 @@ func (s *Service) PutShare(ctx context.Context, a service.Actor, instanceID, ema
 	if !role.ValidForShare() {
 		return nil, service.Errf(types.ErrCodeBadRequest, "role must be viewer or editor")
 	}
-	u, err := s.st.GetUserByEmail(ctx, email)
-	if err != nil {
-		return nil, service.NotFound("no user with that email")
+	addr, err := mail.ParseAddress(strings.TrimSpace(email))
+	if err != nil || addr.Address == "" {
+		return nil, service.Errf(types.ErrCodeBadRequest, "valid email required")
 	}
-	if _, err := s.st.GetMember(ctx, in.WorkspaceID, u.ID); err == nil {
-		return nil, service.Errf(types.ErrCodeBadRequest, "user is already a member of this workspace")
+	now := time.Now().UTC()
+	inv := &store.WorkspaceInvitation{
+		WorkspaceID: in.WorkspaceID,
+		Kind:        store.InvitationKindShare,
+		InstanceID:  instanceID,
+		Email:       strings.ToLower(strings.TrimSpace(addr.Address)),
+		Role:        role,
+		InvitedBy:   a.UserID,
+		Status:      store.InvitationPending,
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(7 * 24 * time.Hour),
 	}
-	sh := &store.Share{InstanceID: instanceID, UserID: u.ID, Role: role, CreatedBy: a.UserID}
-	err = s.st.Tx(ctx, func(tx store.Store) error {
-		if err := tx.CreateShare(ctx, sh); err != nil {
-			return service.Internal(err)
-		}
-		return s.change(ctx, tx, a, &store.WorkspaceChange{WorkspaceID: in.WorkspaceID, Change: store.ChangeShareAdded, UserID: u.ID, Role: role, InstanceID: instanceID})
-	})
-	if err != nil {
-		return nil, err
+	if err := s.st.CreateInvitation(ctx, inv); err != nil {
+		return nil, service.Internal(err)
 	}
-	return &store.ShareInfo{Share: *sh, Email: u.Email, Name: u.Name}, nil
+	return inv, nil
 }
 
 // DeleteShare removes a share (Manage, or the recipient leaving).
@@ -352,7 +426,7 @@ func (s *Service) DeleteShare(ctx context.Context, a service.Actor, instanceID, 
 		}
 	}
 	return s.st.Tx(ctx, func(tx store.Store) error {
-		if err := tx.DeleteShare(ctx, instanceID, userID); err != nil {
+		if err := tx.DeleteShare(ctx, in.WorkspaceID, instanceID, userID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return service.NotFound("share not found")
 			}

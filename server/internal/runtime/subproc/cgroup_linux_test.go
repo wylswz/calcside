@@ -39,6 +39,8 @@ func TestCgroupMemoryMax(t *testing.T) {
 	const limit = 256 << 20
 	s := newSupervisor(t, func(o *Options) {
 		o.MemoryMax = limit
+		o.CPUMax = "100000 100000"
+		o.PIDsMax = 128
 		o.CgroupParent = os.Getenv("CALCSIDE_TEST_CGROUP_PARENT")
 	})
 	create(t, s, "hog")

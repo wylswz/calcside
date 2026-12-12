@@ -32,6 +32,12 @@ setup_cgroup() {
 	done
 	echo +memory >"$cg/cgroup.subtree_control" 2>/dev/null || return 1
 	echo +memory >"$cg/calcside/cgroup.subtree_control" 2>/dev/null || return 1
+	for ctrl in cpu pids; do
+		if grep -qw "$ctrl" "$cg/cgroup.controllers"; then
+			echo "+$ctrl" >"$cg/cgroup.subtree_control" 2>/dev/null || true
+			echo "+$ctrl" >"$cg/calcside/cgroup.subtree_control" 2>/dev/null || true
+		fi
+	done
 	chown -R calcside:calcside "$cg/calcside" 2>/dev/null || return 1
 	echo $$ >"$cg/calcside/supervisor/cgroup.procs" 2>/dev/null || return 1
 	return 0

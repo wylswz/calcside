@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -128,9 +129,11 @@ func TestPersistentPoolScalesAcrossWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanupB)
-	// The nodeagent control plane is the app's own signed surface.
+	// Client API listener and internal control-plane listener are separate.
 	apiSrv := httptest.NewServer(appA.Server.Handler)
 	t.Cleanup(apiSrv.Close)
+	internalSrv := httptest.NewServer(appA.Internal.Handler)
+	t.Cleanup(internalSrv.Close)
 
 	// Deterministic concurrency barrier: the app's net.get blocks until
 	// TWO requests are inside the stub simultaneously, then releases.
@@ -161,9 +164,12 @@ func TestPersistentPoolScalesAcrossWorkers(t *testing.T) {
 	t.Cleanup(stub.Close)
 	stubAuthority := strings.TrimPrefix(stub.URL, "http://")
 
+	_, lo, _ := net.ParseCIDR("127.0.0.1/32")
 	newWorker := func(name string) *poolWorker {
+		limits := cfg.ExecLimits()
+		limits.NetAllowCIDRs = []*net.IPNet{lo}
 		sup, err := subproc.New(subproc.Options{
-			Child: subproc.ChildConfig{Node: node.Config{Limits: cfg.ExecLimits()}},
+			Child: subproc.ChildConfig{Node: node.Config{Limits: limits}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -177,7 +183,7 @@ func TestPersistentPoolScalesAcrossWorkers(t *testing.T) {
 			h.ServeHTTP(w, r)
 		})
 		srv := httptest.NewServer(wrapped)
-		ctl := &poolControl{base: apiSrv.URL, hc: apiSrv.Client(), nodeID: name, key: []byte(cfg.WorkerKey)}
+		ctl := &poolControl{base: internalSrv.URL, hc: internalSrv.Client(), nodeID: name, key: []byte(cfg.WorkerKey)}
 		agent, err := nodeagent.New(nodeagent.Options{
 			Control: ctl, Runtime: sup, NodeID: name, BootID: "boot-" + name,
 			AdvertiseAddr: strings.TrimPrefix(srv.URL, "http://"),
@@ -229,7 +235,8 @@ func TestPersistentPoolScalesAcrossWorkers(t *testing.T) {
 	request(t, appA.Server.Handler, "POST", "/api/v1/applications/"+appID+"/publish",
 		fmt.Sprintf(`{"version":1,"expected_base":"","candidate":%q}`, candidate), http.StatusAccepted)
 
-	appRow, err := st.GetApplication(context.Background(), appID)
+	appWS := app["workspace_id"].(string)
+	appRow, err := st.GetApplication(context.Background(), appWS, appID)
 	if err != nil || appRow.PersistentInstanceID == "" {
 		t.Fatalf("published app: %+v %v", appRow, err)
 	}
@@ -321,7 +328,8 @@ func TestPersistentPoolScalesAcrossWorkers(t *testing.T) {
 		t.Fatalf("api-b invoke: %d %s", code, body)
 	}
 
-	// Existing replica ids survive a third worker joining.
+	// Existing replica ids survive a third worker joining — bounded placement
+	// keeps this app at default max_replicas=2 rather than fanning out full-mesh.
 	before := map[string]bool{}
 	for _, r := range func() []*store.ServingReplica {
 		rows, _ := st.ListInstanceServingReplicas(context.Background(), pinID, time.Now())
@@ -334,24 +342,42 @@ func TestPersistentPoolScalesAcrossWorkers(t *testing.T) {
 		nodes, err := st.ListServingNodes(context.Background(), time.Now())
 		return err == nil && len(nodes) == 3
 	})
-	waitFor(t, 90*time.Second, "three ready replicas", func() bool { return readyPool(3, pin.Generation) })
+	// Wait briefly to confirm existing app stays bounded at 2 replicas and untouched.
+	time.Sleep(150 * time.Millisecond)
 	rows, _ := st.ListInstanceServingReplicas(context.Background(), pinID, time.Now())
+	if len(rows) != 2 {
+		t.Fatalf("existing app grew beyond bounded max_replicas=2 on 3rd worker join: %d", len(rows))
+	}
 	for _, r := range rows {
-		if r.Generation == pin.Generation && !before[r.ID] && r.NodeID != "pw3" {
+		if r.Generation == pin.Generation && !before[r.ID] {
 			t.Fatalf("existing replica replaced: %+v", r)
 		}
 	}
-	for i := 0; i < 9; i++ {
-		if code, body := invoke(appA.Server.Handler, invokeBody); code != http.StatusOK {
-			t.Fatalf("post-join invoke %d: %d %s", i, code, body)
+	// A second published app lands on the least-loaded new worker (pw3)!
+	created2 := request(t, appA.Server.Handler, "POST", "/api/v1/applications",
+		fmt.Sprintf(`{"name":"pool2","sections":[{"id":"main","code":%q}],"spec":%s}`, code, spec), http.StatusOK)
+	app2ID := created2["application"].(map[string]any)["id"].(string)
+	prev2 := request(t, appA.Server.Handler, "POST", "/api/v1/applications/"+app2ID+"/publish/preview", `{"version":1}`, http.StatusOK)
+	candApp2 := prev2["candidate"].(map[string]any)["digest"].(string)
+	request(t, appA.Server.Handler, "POST", "/api/v1/applications/"+app2ID+"/publish",
+		fmt.Sprintf(`{"version":1,"expected_base":"","candidate":%q}`, candApp2), http.StatusAccepted)
+	app2Row, _ := st.GetApplication(context.Background(), appWS, app2ID)
+	waitFor(t, 90*time.Second, "app2 placed on least-loaded worker pw3", func() bool {
+		r2, err := st.ListInstanceServingReplicas(context.Background(), app2Row.PersistentInstanceID, time.Now())
+		if err != nil {
+			return false
 		}
-	}
-	if w3.hits.Load() == 0 {
-		t.Fatal("third worker received no invokes")
-	}
+		for _, r := range r2 {
+			if r.NodeID == "pw3" && r.State == store.ServingReplicaReady && r.LeaseUntil.After(time.Now()) {
+				return true
+			}
+		}
+		return false
+	})
+	_ = w3
 
 	// A release update bumps the generation: the entire old pool stops
-	// being eligible and a fresh pool forms on the new release.
+	// being eligible and a fresh bounded pool (2 replicas) forms on the new release.
 	code2 := `def main(input):
     r = net.get(input["url"])
     return {"status": r["status"], "v": 2}`
@@ -368,7 +394,7 @@ func TestPersistentPoolScalesAcrossWorkers(t *testing.T) {
 	if pin2.Generation == pin.Generation {
 		t.Fatal("publish did not advance generation")
 	}
-	waitFor(t, 90*time.Second, "new-generation pool", func() bool { return readyPool(3, pin2.Generation) })
+	waitFor(t, 90*time.Second, "new-generation bounded pool", func() bool { return readyPool(2, pin2.Generation) })
 	// The new release actually serves: decode output_json and require
 	// the v2 marker — an old-pool response cannot satisfy this.
 	status, resp := invoke(appA.Server.Handler, invokeBody)

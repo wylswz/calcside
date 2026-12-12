@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -13,9 +14,9 @@ import (
 	"calcside/cmd/calcside/internal/api/gen"
 	"calcside/cmd/calcside/internal/auth"
 	"calcside/cmd/calcside/internal/service"
-	"calcside/cmd/calcside/internal/service/access"
 	auditsvc "calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/sandbox"
+	"calcside/internal/observability"
 	"calcside/internal/runtime"
 	"calcside/internal/store"
 	"calcside/internal/types"
@@ -39,6 +40,17 @@ type rawJSON struct {
 	body   any
 }
 
+type internalErrBody struct {
+	err error
+}
+
+func sanitizedInternalMessage(reqID string) string {
+	if reqID != "" {
+		return "internal server error (request_id: " + reqID + ")"
+	}
+	return "internal server error"
+}
+
 func (r rawJSON) write(w http.ResponseWriter) error {
 	// Statuses that forbid a body (1xx, 204, 304): writing one returns
 	// http.ErrBodyNotAllowed after the header is sent, which the strict
@@ -47,7 +59,15 @@ func (r rawJSON) write(w http.ResponseWriter) error {
 		w.WriteHeader(r.status)
 		return nil
 	}
-	b, err := json.Marshal(r.body)
+	body := r.body
+	if r.status >= 500 && r.status != http.StatusServiceUnavailable {
+		reqID := w.Header().Get(observability.HeaderRequestID)
+		if ie, ok := body.(internalErrBody); ok && ie.err != nil {
+			slog.Error("internal api error", "request_id", reqID, "status", r.status, "err", ie.err)
+		}
+		body = errEnv(types.ErrCodeInternal, sanitizedInternalMessage(reqID))
+	}
+	b, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
@@ -89,20 +109,16 @@ func actorOf(p *auth.Principal) service.Actor {
 	return p.Actor()
 }
 
-// actor resolves the actor for a request that accepts a workspace
-// parameter: sessions may act in any workspace they belong to; a key is
-// fixed to its own workspace.
-func (s *strictImpl) actor(ctx context.Context, p *auth.Principal, ws *string) (service.Actor, error) {
+// actor returns the authenticated actor whose active workspace scope was
+// already resolved and validated by the authentication layer. Handlers never
+// reinterpret or switch workspace hints on their own.
+func (s *strictImpl) actor(_ context.Context, p *auth.Principal, ws *string) (service.Actor, error) {
 	a := p.Actor()
-	if ws == nil || *ws == "" || *ws == a.WorkspaceID {
-		return a, nil
-	}
-	if a.ViaKey() {
-		return a, service.Forbidden("a key belongs to one workspace")
-	}
-	a.WorkspaceID = *ws
-	if err := s.d.Access.Workspace(ctx, a, *ws, access.View); err != nil {
-		return a, err
+	if ws != nil && *ws != "" && *ws != a.WorkspaceID {
+		if a.ViaKey() {
+			return a, service.Forbidden("a key belongs to one workspace")
+		}
+		return a, service.NotFound("workspace not found")
 	}
 	return a, nil
 }
@@ -499,12 +515,11 @@ func (s *strictImpl) AddMember(ctx context.Context, req gen.AddMemberRequestObje
 	if req.Body == nil {
 		return addMemberResp{fail(service.Errf(types.ErrCodeBadRequest, "body required"))}, nil
 	}
-	m, err := s.d.Workspace.AddMember(ctx, actorOf(p), req.Id, req.Body.Email, types.Role(string(req.Body.Role)))
+	inv, err := s.d.Workspace.AddMember(ctx, actorOf(p), req.Id, req.Body.Email, types.Role(string(req.Body.Role)))
 	if err != nil {
 		return addMemberResp{fail(err)}, nil
 	}
-	return addMemberResp{rawJSON{201, gen.MemberResponse{Member: &gen.Member{
-		UserId: m.UserID, Email: m.Email, Name: optStr(m.Name), Role: string(m.Role)}}}}, nil
+	return addMemberResp{rawJSON{202, gen.InvitationResponse{Invitation: invitationDTO(inv)}}}, nil
 }
 
 type setMemberRoleResp struct{ rawJSON }
@@ -605,14 +620,11 @@ func (s *strictImpl) PutShare(ctx context.Context, req gen.PutShareRequestObject
 	if req.Body == nil {
 		return putShareResp{fail(service.Errf(types.ErrCodeBadRequest, "body required"))}, nil
 	}
-	sh, err := s.d.Workspace.PutShare(ctx, actorOf(p), req.Id, req.Body.Email, types.Role(string(req.Body.Role)))
+	inv, err := s.d.Workspace.PutShare(ctx, actorOf(p), req.Id, req.Body.Email, types.Role(string(req.Body.Role)))
 	if err != nil {
 		return putShareResp{fail(err)}, nil
 	}
-	return putShareResp{rawJSON{200, gen.ShareResponse{Share: &gen.Share{
-		InstanceId: sh.InstanceID, UserId: sh.UserID, Email: optStr(sh.Email),
-		Name: optStr(sh.Name), Role: string(sh.Role), CreatedBy: optStr(sh.CreatedBy),
-		CreatedAt: sh.CreatedAt}}}}, nil
+	return putShareResp{rawJSON{202, gen.InvitationResponse{Invitation: invitationDTO(inv)}}}, nil
 }
 
 type deleteShareResp struct{ rawJSON }
@@ -768,7 +780,14 @@ func (s *strictImpl) ListInstances(ctx context.Context, req gen.ListInstancesReq
 	if err != nil {
 		return listInstancesResp{fail(err)}, nil
 	}
-	lst, err := s.d.Sandbox.List(ctx, a, status)
+	limit, offset := 0, 0
+	if req.Params.Limit != nil {
+		limit = *req.Params.Limit
+	}
+	if req.Params.Offset != nil {
+		offset = *req.Params.Offset
+	}
+	lst, err := s.d.Sandbox.ListPage(ctx, a, status, limit, offset)
 	if err != nil {
 		return listInstancesResp{fail(err)}, nil
 	}

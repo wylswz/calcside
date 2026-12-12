@@ -184,6 +184,15 @@ func (s *Service) PublishReviewed(ctx context.Context, a service.Actor, id strin
 		return nil, nil, service.BadRequest("note exceeds 500 runes or is not UTF-8")
 	}
 	a.WorkspaceID = m.WorkspaceID
+	if s.o.MaxReleasesPerApp > 0 {
+		n, cerr := s.o.Store.CountApplicationReleases(ctx, m.WorkspaceID, id)
+		if cerr != nil {
+			return nil, nil, fail(cerr)
+		}
+		if n >= s.o.MaxReleasesPerApp {
+			return nil, nil, service.Errf(types.ErrCodeTooMany, "application release limit reached")
+		}
+	}
 	var candRel *store.ServingRelease
 	var pin *store.PersistentInstance
 	var hist *store.ApplicationRelease

@@ -1,0 +1,27 @@
+{{- if .Values.internalService.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "calcside.fullname" . }}-internal
+  labels:
+    {{- include "calcside.api.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "calcside.api.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Client-facing traffic reaches only :8080.
+    - ports:
+        - port: 8080
+          protocol: TCP
+    # Internal control-plane traffic (:8081) is accepted ONLY from worker pods.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "calcside.worker.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 8081
+          protocol: TCP
+{{- end }}

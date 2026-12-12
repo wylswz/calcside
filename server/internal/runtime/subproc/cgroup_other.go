@@ -4,6 +4,6 @@ package subproc
 
 import "errors"
 
-func newCgroupTree(string, int64) (iCgroupTree, error) {
-	return nil, errors.New("per-instance memory limits need Linux cgroup v2")
+func newCgroupTree(string, cgroupLimits) (iCgroupTree, error) {
+	return nil, errors.New("per-instance cgroup limits need Linux cgroup v2")
 }

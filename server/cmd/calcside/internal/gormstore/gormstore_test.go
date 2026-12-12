@@ -155,7 +155,7 @@ func TestBaselineLLMProviders(t *testing.T) {
 			if err := st.CreateLLMProvider(ctx, p); err != nil {
 				t.Fatal(err)
 			}
-			got, err := st.GetLLMProvider(ctx, p.ID)
+			got, err := st.GetLLMProvider(ctx, p.WorkspaceID, p.ID)
 			if err != nil {
 				t.Fatal(err)
 			}

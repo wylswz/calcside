@@ -7,6 +7,7 @@ import (
 
 	"calcside/cmd/calcside/internal/auth"
 	"calcside/internal/runtime"
+	"calcside/internal/store"
 	"calcside/internal/types"
 )
 
@@ -218,13 +219,17 @@ func TestNotebookRestoreViaAPI(t *testing.T) {
 	}
 
 	// Snapshot spec/expiry/executions, then kill the runtime child.
-	in, err := e.st.GetInstance(ctx, id)
+	loc, err := e.st.LocateTenantResource(ctx, store.ResourceInstance, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := e.st.GetInstance(ctx, loc.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	specBefore := string(in.Spec)
 	expBefore := in.ExpiresAt
-	execsBefore, _ := e.st.ListExecutions(ctx, id, 100)
+	execsBefore, _ := e.st.ListExecutions(ctx, loc.WorkspaceID, id, 100)
 	if _, err := e.mgr.Delete(ctx, &runtime.DeleteRequest{
 		InstanceID: id, Owner: runtime.Owner{UserID: in.UserID}, Epoch: in.LeaseEpoch,
 	}); err != nil {
@@ -238,13 +243,13 @@ func TestNotebookRestoreViaAPI(t *testing.T) {
 	if code != 409 || m["error"].(map[string]any)["code"] != "instance_restored" {
 		t.Fatalf("restore exec: %d %v", code, m)
 	}
-	execsAfter, _ := e.st.ListExecutions(ctx, id, 100)
+	execsAfter, _ := e.st.ListExecutions(ctx, loc.WorkspaceID, id, 100)
 	if len(execsAfter) != len(execsBefore) {
 		t.Fatalf("restoring call executed: %d -> %d executions", len(execsBefore), len(execsAfter))
 	}
 
 	// Stored spec and expiry are byte-for-byte unchanged.
-	in2, _ := e.st.GetInstance(ctx, id)
+	in2, _ := e.st.GetInstance(ctx, loc.WorkspaceID, id)
 	if string(in2.Spec) != specBefore || !in2.ExpiresAt.Equal(expBefore) {
 		t.Fatal("restore rewrote spec or expiry")
 	}
@@ -310,7 +315,8 @@ func TestNotebookExpiredAndPermissions(t *testing.T) {
 
 	// View-only key owned by the instance's owner: reads yes,
 	// writes/runs no (keys never follow shares — same user required).
-	in, _ := e.st.GetInstance(context.Background(), id)
+	loc, _ := e.st.LocateTenantResource(context.Background(), store.ResourceInstance, id)
+	in, _ := e.st.GetInstance(context.Background(), loc.WorkspaceID, id)
 	voSecret, vo := auth.NewAPIKey(in.UserID, "vo", nil)
 	vo.WorkspaceID = in.WorkspaceID
 	vo.ViewOnly = true
@@ -354,7 +360,8 @@ func TestNotebookBoundKey(t *testing.T) {
 
 	// A key bound to this instance reaches its notebook; another
 	// instance's id is refused (bound keys only ever see their resource).
-	in, _ := e.st.GetInstance(ctx, id)
+	loc, _ := e.st.LocateTenantResource(ctx, store.ResourceInstance, id)
+	in, _ := e.st.GetInstance(ctx, loc.WorkspaceID, id)
 	boundSecret, bound := auth.NewAPIKey(in.UserID, "bk", nil)
 	bound.WorkspaceID = in.WorkspaceID
 	bound.BoundID = id

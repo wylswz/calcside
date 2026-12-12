@@ -44,8 +44,8 @@ func (s *Service) nudge() {
 	}
 }
 
-func (s *Service) appName(ctx context.Context, id string) string {
-	a, err := s.o.Store.GetApplication(ctx, id)
+func (s *Service) appName(ctx context.Context, workspaceID, id string) string {
+	a, err := s.o.Store.GetApplication(ctx, workspaceID, id)
 	if err != nil {
 		return ""
 	}
@@ -92,7 +92,7 @@ func (s *Service) labelFor(ctx context.Context, wsID, id string) string {
 
 func (s *Service) view(ctx context.Context, a service.Actor, i *store.Interrupt, detail bool) (*InterruptView, error) {
 	v := &InterruptView{Interrupt: i,
-		ApplicationName: s.appName(ctx, i.ApplicationID),
+		ApplicationName: s.appName(ctx, i.WorkspaceID, i.ApplicationID),
 		CanResume:       s.canResume(ctx, a, i)}
 	if i.ResolvedBy != "" {
 		v.ResolvedByLabel = s.labelFor(ctx, i.WorkspaceID, i.ResolvedBy)
@@ -101,10 +101,10 @@ func (s *Service) view(ctx context.Context, a service.Actor, i *store.Interrupt,
 		v.ResumeURL = s.resumeURL(i.ID)
 	}
 	if detail {
-		if pt, err := s.open(i.Context, "interrupt-context:"+i.ID); err == nil && len(pt) > 0 {
+		if pt, err := s.openScoped(ctx, i.WorkspaceID, "interrupt-context", i.ID, "interrupt-context:"+i.ID, i.Context); err == nil && len(pt) > 0 {
 			v.ContextJSON = string(pt)
 		}
-		if pt, err := s.open(i.Event, "interrupt-event:"+i.ID); err == nil && len(pt) > 0 {
+		if pt, err := s.openScoped(ctx, i.WorkspaceID, "interrupt-event", i.ID, "interrupt-event:"+i.ID, i.Event); err == nil && len(pt) > 0 {
 			v.EventJSON = string(pt)
 		}
 	}
@@ -134,7 +134,7 @@ func (s *Service) GetRun(ctx context.Context, a service.Actor, id string) (*RunD
 	if err != nil {
 		return nil, err
 	}
-	steps, err := s.o.Store.ListRunSteps(ctx, id)
+	steps, err := s.o.Store.ListRunSteps(ctx, r.WorkspaceID, id)
 	if err != nil {
 		return nil, service.Internal(err)
 	}
@@ -156,7 +156,7 @@ func (s *Service) GetRun(ctx context.Context, a service.Actor, id string) (*RunD
 		d.Interrupts = append(d.Interrupts, v)
 	}
 	if r.Status == store.RunSucceeded && len(r.Output) > 0 {
-		if pt, err := s.open(r.Output, "run:"+r.ID); err == nil {
+		if pt, err := s.openScoped(ctx, r.WorkspaceID, "run-output", r.ID, "run:"+r.ID, r.Output); err == nil {
 			d.OutputJSON = string(pt)
 		}
 	}
@@ -177,7 +177,7 @@ func (s *Service) CancelRun(ctx context.Context, a service.Actor, id string) (*s
 		return nil, service.Conflict("run is not cancellable")
 	}
 	s.auditEvent(r.WorkspaceID, a.UserID, r.ID, "cancel", "run cancelled")
-	return s.o.Store.GetRun(ctx, r.ID)
+	return s.o.Store.GetRun(ctx, r.WorkspaceID, r.ID)
 }
 
 // RetryRun requeues a handler-step-unknown run for dispatch.
@@ -194,7 +194,7 @@ func (s *Service) RetryRun(ctx context.Context, a service.Actor, id string) (*st
 		return nil, service.Conflict("run is not retryable")
 	}
 	s.auditEvent(r.WorkspaceID, a.UserID, r.ID, "retry", "run retried")
-	return s.o.Store.GetRun(ctx, r.ID)
+	return s.o.Store.GetRun(ctx, r.WorkspaceID, r.ID)
 }
 
 // ListInterrupts is the workspace inbox. resumable=true keeps only
@@ -299,7 +299,7 @@ func (s *Service) Resume(ctx context.Context, a service.Actor, id string, event 
 	if err := s.validateEvent(event); err != nil {
 		return service.BadRequest("event must be a JSON object")
 	}
-	sealed, err := s.sealOK(event, "interrupt-event:"+i.ID)
+	sealed, err := s.sealScopedOK(ctx, i.WorkspaceID, "interrupt-event", i.ID, event)
 	if err != nil {
 		return service.Internal(err)
 	}

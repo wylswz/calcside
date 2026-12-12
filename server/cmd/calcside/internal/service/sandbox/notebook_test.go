@@ -326,7 +326,7 @@ func TestNotebookRestore(t *testing.T) {
 	// Simulate process loss: drop the instance from the runtime manager
 	// while the DB row still says running — the next exec gets
 	// ErrNotFound, which is what marks it lost and triggers restore.
-	in, err := e.st.GetInstance(e.ctx, id)
+	in, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestNotebookRestore(t *testing.T) {
 	}
 
 	// Instance is running again, incarnation bumped, memory empty.
-	in, _ = e.st.GetInstance(e.ctx, id)
+	in, _ = e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if in.Status != types.InstanceRunning || in.Incarnation != 2 || in.RestoredAt == nil {
 		t.Fatalf("restored row: %+v", in)
 	}
@@ -457,7 +457,7 @@ func TestNotebookRestoreConcurrency(t *testing.T) {
 	if err != nil || out.View.Error != nil {
 		t.Fatalf("seed exec: %v %+v", err, out)
 	}
-	before, err := e.st.GetInstance(e.ctx, id)
+	before, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +532,7 @@ func TestNotebookRestoreConcurrency(t *testing.T) {
 	}
 
 	// Spec bytes and expiry are byte-identical after restoration.
-	after, err := e.st.GetInstance(e.ctx, id)
+	after, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +571,7 @@ func TestNotebookExpiredNeverRestores(t *testing.T) {
 	e := newNBEnv(t)
 	id := e.create(t)
 
-	in, err := e.st.GetInstance(e.ctx, id)
+	in, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestNotebookExpiredNeverRestores(t *testing.T) {
 		t.Fatalf("want instance_expired, got %v", err)
 	}
 	// Still expired — no resurrection.
-	in, _ = e.st.GetInstance(e.ctx, id)
+	in, _ = e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if in.Status != types.InstanceExpired {
 		t.Fatalf("status: %s", in.Status)
 	}
@@ -796,7 +796,7 @@ func TestNotebookRunDeadRuntimeKeepsExpiry(t *testing.T) {
 	if _, err := e.svc.AddSection(e.ctx, e.actor, id, "s1", "first section", "x = 1", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	before, err := e.st.GetInstance(e.ctx, id)
+	before, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +814,7 @@ func TestNotebookRunDeadRuntimeKeepsExpiry(t *testing.T) {
 	if !errors.As(err, &se) || se.Code != types.ErrCodeInstanceRestored {
 		t.Fatalf("dead-first run: %v, want instance_restored", err)
 	}
-	after, err := e.st.GetInstance(e.ctx, id)
+	after, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +844,7 @@ func TestNotebookRunPartialRestore(t *testing.T) {
 	if _, err := e.svc.AddSection(e.ctx, e.actor, id, "s2", "second", "y = x + 1", "", "s1"); err != nil {
 		t.Fatal(err)
 	}
-	before, err := e.st.GetInstance(e.ctx, id)
+	before, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -869,7 +869,7 @@ func TestNotebookRunPartialRestore(t *testing.T) {
 	if !warned {
 		t.Fatalf("missing previous-runtime warning: %v", rep.Warnings)
 	}
-	after, err := e.st.GetInstance(e.ctx, id)
+	after, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,7 +937,7 @@ func TestNotebookPrepareRunIncarnationRace(t *testing.T) {
 		return gs
 	})
 	id := e.create(t)
-	before, err := e.st.GetInstance(e.ctx, id)
+	before, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1060,7 +1060,7 @@ func TestNotebookLostDerivesNotRun(t *testing.T) {
 	if got := sectionStateOfView(t, e, id, "s1"); got != SectionFresh {
 		t.Fatalf("s1 before loss: %s", got)
 	}
-	in, err := e.st.GetInstance(e.ctx, id)
+	in, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1088,7 +1088,7 @@ func TestNotebookLostDerivesNotRun(t *testing.T) {
 func TestNotebookRestoredEmptyTracksActivity(t *testing.T) {
 	e := newNBEnv(t)
 	id := e.create(t)
-	before, err := e.st.GetInstance(e.ctx, id)
+	before, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1131,7 +1131,7 @@ func TestNotebookRestoredEmptyTracksActivity(t *testing.T) {
 func TestNotebookRestoredEmptyAfterFileWrite(t *testing.T) {
 	e := newNBEnv(t)
 	id := e.create(t)
-	before, err := e.st.GetInstance(e.ctx, id)
+	before, err := e.st.GetInstance(e.ctx, e.actor.WorkspaceID, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1176,7 +1176,7 @@ func addSec(t *testing.T, e *nbEnv, id, name, desc, code string) {
 
 func execCount(t *testing.T, e *nbEnv, id string) int {
 	t.Helper()
-	exs, err := e.st.ListExecutions(e.ctx, id, 200)
+	exs, err := e.st.ListExecutions(e.ctx, e.actor.WorkspaceID, id, 200)
 	if err != nil {
 		t.Fatal(err)
 	}

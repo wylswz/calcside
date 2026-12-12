@@ -29,6 +29,7 @@ services:
         required: false
     environment:
       CALCSIDE_ADDR: ":8080"
+      CALCSIDE_INTERNAL_ADDR: ":8081"
       CALCSIDE_STORE: ${CALCSIDE_STORE:-sqlite}
       CALCSIDE_DSN: ${CALCSIDE_DSN:-/data/calcside.db}
       CALCSIDE_CONSOLE_ORIGIN: ${CALCSIDE_CONSOLE_ORIGIN:-http://localhost:8080}
@@ -100,7 +101,7 @@ services:
       # Local ext sources are resolved through the API over the shared
       # key — the worker deliberately has no mount of the API's /data.
       # The image ENV sets EXT_LOCAL_ROOTS for the API; clear it here.
-      CALCSIDE_API_ADDR: http://calcside:8080
+      CALCSIDE_API_ADDR: http://calcside:8081
       CALCSIDE_EXT_LOCAL_ROOTS: ""
       CALCSIDE_EXT_CACHE_DIR: /cache/ext
     volumes:

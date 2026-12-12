@@ -122,21 +122,26 @@ func (a *Agent) ackReports(batch []runtime.ReplicaReport, acknowledgements []str
 	a.reports = kept
 }
 
-// Shutdown may deliver pending audit, but must never apply the returned
-// desired set or start a replacement after local teardown has drained.
+// Shutdown marks the node draining and delivers pending terminal reports
+// without renewing eligibility or applying any returned assignments.
 func (a *Agent) flushReports(ctx context.Context) {
+	sentDrain := false
 	for ctx.Err() == nil {
 		a.mu.Lock()
 		batch := a.reportBatch(nil)
 		before := len(a.reports)
 		a.mu.Unlock()
-		if len(batch) == 0 {
+		if len(batch) == 0 && sentDrain {
 			return
 		}
+		sentDrain = true
 		resp, err := a.o.Control.SyncNode(ctx, &runtime.NodeSyncRequest{
-			Node: a.ident, Capacity: a.o.Capacity, Reports: batch,
+			Node: a.ident, Capacity: a.o.Capacity, Draining: true, Reports: batch,
 		})
 		if err != nil || resp == nil {
+			return
+		}
+		if len(batch) == 0 {
 			return
 		}
 		a.mu.Lock()

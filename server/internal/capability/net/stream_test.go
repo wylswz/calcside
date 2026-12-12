@@ -24,10 +24,10 @@ import (
 )
 
 // netFixture builds a client module allowing the given host:port
-// (private IPs permitted for loopback test servers).
+// (loopback exempted via allowCIDRs for test servers).
 func netFixture(t *testing.T, hooks []capability.Hook, obs capability.Observer, allowHost string) (*capability.Gate, starlark.Value) {
 	t.Helper()
-	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodGet, types.MethodPost}, MaxResponseBytes: defaultMaxResponse, TimeoutMs: defaultTimeoutMs}, allowPrivate: true}
+	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodGet, types.MethodPost}, MaxResponseBytes: defaultMaxResponse, TimeoutMs: defaultTimeoutMs}, allowCIDRs: loopbackCIDRs(t)}
 	if allowHost != "" {
 		rules, err := hostmatch.ParseAll([]string{allowHost})
 		if err != nil {
@@ -234,7 +234,8 @@ func TestNetStreamResponseCap(t *testing.T) {
 		fmt.Fprint(w, "0123456789")
 	}))
 	defer srv.Close()
-	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodPost}, MaxResponseBytes: 5, TimeoutMs: defaultTimeoutMs}, allowPrivate: true}
+	cfg := Config{Methods: []types.HTTPMethod{types.MethodPost}, AllowHosts: []string{hostPort2(srv)}, MaxResponseBytes: 5, TimeoutMs: defaultTimeoutMs}
+	c := &client{cfg: cfg, rules: mustRules(t, cfg), allowCIDRs: loopbackCIDRs(t)}
 	c.hc = c.newHTTPClient()
 	gate := capability.NewGate(capability.GateOwner{}, nil, nil)
 	v := c.module(gate)
@@ -372,8 +373,9 @@ func TestNetStreamWholeRequestTimeout(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodPost},
-		TimeoutMs: 200, MaxResponseBytes: defaultMaxResponse}, allowPrivate: true}
+	cfg := Config{Methods: []types.HTTPMethod{types.MethodPost}, AllowHosts: []string{hostPort2(srv)},
+		TimeoutMs: 200, MaxResponseBytes: defaultMaxResponse}
+	c := &client{cfg: cfg, rules: mustRules(t, cfg), allowCIDRs: loopbackCIDRs(t)}
 	c.hc = c.newHTTPClient()
 	gate := capability.NewGate(capability.GateOwner{}, nil, nil)
 	mod := c.module(gate)
@@ -543,8 +545,7 @@ func TestNetStreamPrivateNetworkDenied(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &client{cfg: Config{Methods: []types.HTTPMethod{types.MethodPost},
-		MaxResponseBytes: defaultMaxResponse, TimeoutMs: defaultTimeoutMs},
-		allowPrivate: false}
+		MaxResponseBytes: defaultMaxResponse, TimeoutMs: defaultTimeoutMs}}
 	rules, _ := hostmatch.ParseAll([]string{hostPort2(srv)})
 	c.rules = rules
 	c.hc = c.newHTTPClient()

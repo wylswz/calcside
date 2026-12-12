@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Route, Routes, Navigate, useNavigate, useMatch } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { api, loadAuthConfig, AuthConfig, User, AuthKind } from './api'
+import { api, ApiError, loadAuthConfig, AuthConfig, User, AuthKind } from './api'
 import { ConsoleShell } from './components/ConsoleShell'
 import WorkspaceTabs, { WorkspaceRedirect } from './pages/WorkspaceTabs'
 import Login from './pages/Login'
@@ -61,6 +61,18 @@ export default function App() {
           <Notice tone="warning">
             <div className="mb-1 font-semibold">dev mode — failed to load anonymous session</div>
             {error instanceof Error ? error.message : 'unknown error'}
+          </Notice>
+        </div>
+      </div>
+    )
+  }
+  if (isError && error instanceof ApiError && error.code === 'tenant_suspended') {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-8">
+        <div className="w-full max-w-md">
+          <Notice tone="warning">
+            <div className="mb-1 font-semibold">Account or workspace suspended</div>
+            {error.message || 'Access to this account or workspace has been suspended by an administrator.'}
           </Notice>
         </div>
       </div>

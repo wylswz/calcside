@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path"
@@ -25,14 +26,17 @@ var (
 
 // cgroupTree is the cgroup v2 group that per-instance groups live under.
 type cgroupTree struct {
-	parent string
-	max    int64
+	parent    string
+	lim       cgroupLimits
+	hasMemory bool
+	hasCPU    bool
+	hasPIDs   bool
 }
 
 // instanceCgroup is one instance process's own group.
 type instanceCgroup struct{ m *cgroup2.Manager }
 
-func newCgroupTree(parent string, max int64) (iCgroupTree, error) {
+func newCgroupTree(parent string, lim cgroupLimits) (iCgroupTree, error) {
 	if cgroups.Mode() != cgroups.Unified {
 		return nil, errors.New("no cgroup v2 unified hierarchy at " + cgroupMount)
 	}
@@ -64,25 +68,66 @@ func newCgroupTree(parent string, max int64) (iCgroupTree, error) {
 	}
 	// The supervisor never writes above parent: whoever set it up (root,
 	// or docker/worker-entrypoint.sh for an unprivileged supervisor) must
-	// have handed it the memory controller.
+	// have handed it the required controllers.
 	ctrls, err := m.Controllers()
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(ctrls, "memory") {
-		return nil, fmt.Errorf("memory controller not delegated to %s: enable +memory in its parent's cgroup.subtree_control", parent)
-	}
 	dir := filepath.Join(cgroupMount, parent)
-	if err := os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("+memory"), 0); err != nil {
-		return nil, fmt.Errorf("enable memory controller under %s: %w", parent, err)
+	enableCtrl := func(name string, required bool) (bool, error) {
+		if !slices.Contains(ctrls, name) {
+			if required {
+				return false, fmt.Errorf("%s controller not delegated to %s: enable +%s in its parent's cgroup.subtree_control", name, parent, name)
+			}
+			slog.Warn("cgroup controller not delegated; skipping cap", "controller", name, "parent", parent)
+			return false, nil
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("+"+name), 0); err != nil {
+			if required {
+				return false, fmt.Errorf("enable %s controller under %s: %w", name, parent, err)
+			}
+			slog.Warn("could not enable cgroup controller; skipping cap", "controller", name, "parent", parent, "err", err)
+			return false, nil
+		}
+		return true, nil
 	}
+
+	var hasMem, hasCPU, hasPIDs bool
+	if lim.MemoryMax > 0 {
+		hasMem, err = enableCtrl("memory", true)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if lim.CPUQuotaUS > 0 {
+		hasCPU, err = enableCtrl("cpu", lim.MemoryMax == 0 && lim.PIDsMax == 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if lim.PIDsMax > 0 {
+		hasPIDs, err = enableCtrl("pids", lim.MemoryMax == 0 && lim.CPUQuotaUS == 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !hasMem && !hasCPU && !hasPIDs {
+		return nil, errors.New("no requested cgroup v2 controllers available")
+	}
+
 	// Groups left by a previous supervisor are empty once their children
 	// saw stdin EOF; rmdir only succeeds on empty groups.
 	stale, _ := filepath.Glob(filepath.Join(dir, "cs-inst-*"))
 	for _, d := range stale {
 		_ = os.Remove(d)
 	}
-	return &cgroupTree{parent: parent, max: max}, nil
+	return &cgroupTree{
+		parent:    parent,
+		lim:       lim,
+		hasMemory: hasMem,
+		hasCPU:    hasCPU,
+		hasPIDs:   hasPIDs,
+	}, nil
 }
 
 // loadGroup creates group (relative to the mount) if missing and binds a
@@ -102,16 +147,30 @@ func (t *cgroupTree) create(name string) (iInstanceGroup, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := m.Update(&cgroup2.Resources{Memory: &cgroup2.Memory{Max: &t.max}}); err != nil {
+	res := &cgroup2.Resources{}
+	if t.hasMemory && t.lim.MemoryMax > 0 {
+		maxMem := t.lim.MemoryMax
+		res.Memory = &cgroup2.Memory{Max: &maxMem}
+	}
+	if t.hasCPU && t.lim.CPUQuotaUS > 0 {
+		q, p := t.lim.CPUQuotaUS, t.lim.CPUPeriodUS
+		res.CPU = &cgroup2.CPU{Max: cgroup2.NewCPUMax(&q, &p)}
+	}
+	if t.hasPIDs && t.lim.PIDsMax > 0 {
+		res.Pids = &cgroup2.Pids{Max: t.lim.PIDsMax}
+	}
+	if err := m.Update(res); err != nil {
 		_ = m.Delete()
 		return nil, err
 	}
 	// Without swap.max = 0 a child over memory.max swaps instead of being
 	// OOM-killed. The file is absent only without swap accounting.
-	err = os.WriteFile(filepath.Join(cgroupMount, group, "memory.swap.max"), []byte("0"), 0)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		_ = m.Delete()
-		return nil, err
+	if t.hasMemory && t.lim.MemoryMax > 0 {
+		err = os.WriteFile(filepath.Join(cgroupMount, group, "memory.swap.max"), []byte("0"), 0)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			_ = m.Delete()
+			return nil, err
+		}
 	}
 	return &instanceCgroup{m: m}, nil
 }

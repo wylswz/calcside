@@ -4,10 +4,12 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
 	"calcside/internal/capability"
+	"calcside/internal/cloud"
 	common "calcside/internal/config"
 	"calcside/internal/placement"
 )
@@ -38,7 +40,11 @@ type WorkerConfig struct {
 	ExtCacheDir          string
 	ExtFetchTimeout      time.Duration
 	InstanceMemoryMax    int64
+	InstanceCPUMax       string
+	InstancePIDsMax      int64
 	InstanceCgroupParent string
+	MaxFSFiles           int
+	Cloud                cloud.ProviderConfig
 }
 
 // ParseWorker parses calcside-worker's flags. Everything about limits
@@ -70,8 +76,24 @@ func ParseWorker(args []string) (WorkerConfig, error) {
 	fs.StringVar(&c.ExtCacheDir, "ext-cache-dir", common.EnvOr("EXT_CACHE_DIR", common.DefaultExtCacheDir()), "extension fetch/resolve cache dir")
 	fs.DurationVar(&c.ExtFetchTimeout, "ext-fetch-timeout", common.EnvDur("EXT_FETCH_TIMEOUT", 30*time.Second), "remote ext fetch timeout")
 	fs.Int64Var(&c.InstanceMemoryMax, "instance-memory-max", int64(common.EnvInt("INSTANCE_MEMORY_MAX", 64<<20)), "per-instance memory cap in bytes (Linux cgroup v2; 0 disables)")
+	fs.StringVar(&c.InstanceCPUMax, "instance-cpu-max", common.EnvOr("INSTANCE_CPU_MAX", ""), "per-instance CPU quota '<quota_us> <period_us>' (Linux cgroup v2 cpu.max; empty disables)")
+	fs.Int64Var(&c.InstancePIDsMax, "instance-pids-max", int64(common.EnvInt("INSTANCE_PIDS_MAX", 64)), "per-instance process/thread cap (Linux cgroup v2 pids.max; 0 disables)")
 	fs.StringVar(&c.InstanceCgroupParent, "instance-cgroup-parent", common.EnvOr("INSTANCE_CGROUP_PARENT", ""), "cgroup v2 group (relative to /sys/fs/cgroup) holding per-instance groups; empty uses this process's own group")
+	fs.IntVar(&c.MaxFSFiles, "max-fs-files", common.EnvInt("MAX_FS_FILES", 10000), "server maximum for fs.max_files (files and directories combined)")
+	var secretSource string
+	fs.StringVar(&secretSource, "secret-source", common.EnvOr("SECRET_SOURCE", string(cloud.ProviderLocal)), "operator secret source provider: local or gcp")
+	fs.StringVar(&c.Cloud.LocalOperatorDir, "secret-source-local-dir", common.EnvOr("SECRET_SOURCE_LOCAL_DIR", ""), "directory holding mounted Kubernetes operator secrets")
+	fs.StringVar(&c.Cloud.GCPProject, "gcp-project", common.EnvOr("GCP_PROJECT", ""), "GCP project ID for Secret Manager (uses Workload Identity / ADC)")
+	fs.StringVar(&c.Cloud.GCPSecretPrefix, "gcp-secret-prefix", common.EnvOr("GCP_SECRET_PREFIX", "calcside"), "GCP Secret Manager logical name prefix")
 	if err := fs.Parse(args); err != nil {
+		return c, err
+	}
+	c.Cloud.SecretSource = cloud.ProviderKind(secretSource)
+	c.Cloud.LocalSecretEnvPrefix = "CALCSIDE_"
+	c.Cloud.StaticCredentialsJSON = os.Getenv("CALCSIDE_GCP_CREDENTIALS_JSON")
+	c.Cloud.StaticCredentialsFile = os.Getenv("CALCSIDE_GCP_CREDENTIALS_FILE")
+	c.Cloud.StaticAccessKey = os.Getenv("CALCSIDE_CLOUD_STATIC_KEY")
+	if err := c.Cloud.NormalizeAndValidate(); err != nil {
 		return c, err
 	}
 	for _, s := range strings.Split(netCIDRs, ",") {
@@ -86,7 +108,8 @@ func ParseWorker(args []string) (WorkerConfig, error) {
 	if c.APIAddr == "" {
 		return c, fmt.Errorf("--api-addr is required")
 	}
-	if c.SharedKey == "" {
+	hasSecretBackend := c.Cloud.SecretSource == cloud.ProviderGCP || c.Cloud.LocalOperatorDir != ""
+	if c.SharedKey == "" && !hasSecretBackend {
 		return c, fmt.Errorf("--shared-key is required")
 	}
 	if c.AdvertiseAddr == "" {
@@ -108,6 +131,7 @@ func (c WorkerConfig) ExecLimits() capability.ServerLimits {
 		MaxExecTimeout:      c.MaxExecTimeout,
 		MaxSteps:            c.MaxSteps,
 		MaxFSQuotaBytes:     256 << 20,
+		MaxFSFiles:          c.MaxFSFiles,
 		MaxOutputBytes:      c.MaxOutputBytes,
 		NetAllowCIDRs:       c.NetAllowCIDRs,
 		MaxNetResponseBytes: c.MaxNetResponseBytes,

@@ -198,11 +198,11 @@ type RunStore interface {
 	// StartRun inserts a running run, its first running step and the
 	// step's reserved interrupt slots atomically.
 	StartRun(ctx context.Context, run *Run, step *RunStep, slots []*Interrupt) error
-	GetRun(ctx context.Context, id string) (*Run, error)
+	GetRun(ctx context.Context, workspaceID, id string) (*Run, error)
 	ListRuns(ctx context.Context, f RunFilter) ([]*Run, error)
-	ListRunSteps(ctx context.Context, runID string) ([]*RunStep, error)
+	ListRunSteps(ctx context.Context, workspaceID, runID string) ([]*RunStep, error)
 
-	GetInterrupt(ctx context.Context, id string) (*Interrupt, error)
+	GetInterrupt(ctx context.Context, workspaceID, id string) (*Interrupt, error)
 	ListInterrupts(ctx context.Context, f InterruptFilter) ([]*Interrupt, error)
 
 	// FinishStep commits a step outcome: the step must be running,

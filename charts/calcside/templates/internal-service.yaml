@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "calcside.fullname" . }}-internal
+  labels:
+    {{- include "calcside.api.labels" . | nindent 4 }}
+  {{- with .Values.internalService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "calcside.api.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: internal
+      port: {{ .Values.internalService.port }}
+      targetPort: internal
+      protocol: TCP

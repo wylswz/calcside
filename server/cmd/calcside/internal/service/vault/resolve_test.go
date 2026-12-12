@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	_ "calcside/cmd/calcside/internal/gormstore"
+	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/cmd/calcside/internal/vaultcipher"
+	"calcside/internal/cloud"
 	"calcside/internal/runtime"
 	"calcside/internal/store"
 	"calcside/internal/store/storetest"
@@ -102,15 +104,22 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-// A vault secret with no allowlist is unrestricted, so any narrowing is
-// accepted and becomes the effective allowlist.
-func TestResolveNarrowsUnrestrictedVaultSecret(t *testing.T) {
+// A legacy vault secret with no allowlist cannot be resolved without explicit
+// narrowing, and succeeds when narrowed to explicit allowed_domains.
+func TestResolveLegacyUnrestrictedVaultSecretRequiresNarrowing(t *testing.T) {
 	ctx := context.Background()
 	c := testCipher(t)
 	svc, st, u := testSvc(t, c)
 	addVaultSecret(t, st, c, u, "WIDE", "vault-secret-1", nil)
+	ws := store.PersonalWorkspaceID(u.ID)
 
-	out, sanitized, err := svc.Resolve(ctx, store.PersonalWorkspaceID(u.ID),
+	// Without explicit allowed_domains in spec, legacy empty-domain secret is refused.
+	if _, _, err := svc.Resolve(ctx, ws, parseSecrets(t, `{"secrets":{"T":{"ref":"WIDE"}}}`)); err == nil || !strings.Contains(err.Error(), "allowed_domains") {
+		t.Fatalf("expected allowed_domains requirement for legacy unrestricted secret, got %v", err)
+	}
+
+	// Narrowing in spec to explicit allowed_domains succeeds and opens legacy ciphertext.
+	out, sanitized, err := svc.Resolve(ctx, ws,
 		parseSecrets(t, `{"secrets":{"T":{"ref":"WIDE","allowed_domains":["a.example"]}}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +132,62 @@ func TestResolveNarrowsUnrestrictedVaultSecret(t *testing.T) {
 	}
 	if sanitized["T"].Source != types.SecretVault || sanitized["T"].Ref != "WIDE" {
 		t.Fatalf("sanitized: %+v", sanitized["T"])
+	}
+}
+
+func TestVaultScopedVersionedEncryptionAndExplicitDomains(t *testing.T) {
+	ctx := context.Background()
+	c := testCipher(t)
+	svc, st, u := testSvc(t, c)
+	ws := store.PersonalWorkspaceID(u.ID)
+	scope, err := cloud.NewTenantScope(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := service.Actor{UserID: u.ID, WorkspaceID: ws, ActiveWorkspace: scope, Kind: types.AuthSession}
+
+	// Creating a vault secret without allowed_domains is rejected.
+	if _, err := svc.Create(ctx, actor, "NO_DOMAINS", "val", nil); err == nil || !strings.Contains(err.Error(), "allowed_domains") {
+		t.Fatalf("expected error creating secret without allowed_domains, got %v", err)
+	}
+
+	// Creating with explicit allowed_domains writes a versioned envelope (CSK1).
+	sec, err := svc.Create(ctx, actor, "SCOPED_KEY", "top-secret-val", []string{"api.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyID, versioned, err := cloud.ParseEnvelopeKeyID(sec.Ciphertext)
+	if err != nil || !versioned || keyID != cloud.DefaultLocalKeyID {
+		t.Fatalf("expected versioned envelope, got keyID=%q versioned=%v err=%v", keyID, versioned, err)
+	}
+
+	// Clearing allowed_domains via Update is rejected.
+	empty := []string{}
+	if _, err := svc.Update(ctx, actor, sec.ID, nil, &empty); err == nil || !strings.Contains(err.Error(), "allowed_domains") {
+		t.Fatalf("expected error clearing allowed_domains, got %v", err)
+	}
+
+	// Resolving in the owning workspace decrypts cleanly.
+	out, _, err := svc.Resolve(ctx, ws, parseSecrets(t, `{"secrets":{"K":{"ref":"SCOPED_KEY"}}}`))
+	if err != nil || len(out) != 1 || out[0].Value != "top-secret-val" {
+		t.Fatalf("owning workspace resolve failed: out=%+v err=%v", out, err)
+	}
+
+	// Moving the ciphertext row into another workspace MUST fail decryption
+	// (AAD + workspace scope binding).
+	u2, err := st.UpsertUserByEmail(ctx, "other@x.com", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2 := store.PersonalWorkspaceID(u2.ID)
+	if err := st.CreateSecret(ctx, &store.Secret{
+		UserID: u.ID, WorkspaceID: ws2, Name: "SCOPED_KEY",
+		Ciphertext: sec.Ciphertext, AllowedDomains: []string{"api.example.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.Resolve(ctx, ws2, parseSecrets(t, `{"secrets":{"K":{"ref":"SCOPED_KEY"}}}`)); err == nil {
+		t.Fatal("cross-workspace ciphertext unexpectedly decrypted")
 	}
 }
 

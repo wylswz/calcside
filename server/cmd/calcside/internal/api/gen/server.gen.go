@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,6 +41,7 @@ const (
 	NotFound         APIErrorCode = "not_found"
 	NotRunning       APIErrorCode = "not_running"
 	SecretsDisabled  APIErrorCode = "secrets_disabled"
+	TenantSuspended  APIErrorCode = "tenant_suspended"
 	TooLarge         APIErrorCode = "too_large"
 	TooMany          APIErrorCode = "too_many"
 	Unauthorized     APIErrorCode = "unauthorized"
@@ -88,6 +90,8 @@ func (e APIErrorCode) Valid() bool {
 	case NotRunning:
 		return true
 	case SecretsDisabled:
+		return true
+	case TenantSuspended:
 		return true
 	case TooLarge:
 		return true
@@ -738,6 +742,48 @@ func (e SecretSource) Valid() bool {
 	}
 }
 
+// Defines values for WorkspaceInvitationKind.
+const (
+	WorkspaceInvitationKindShare     WorkspaceInvitationKind = "share"
+	WorkspaceInvitationKindWorkspace WorkspaceInvitationKind = "workspace"
+)
+
+// Valid indicates whether the value is a known member of the WorkspaceInvitationKind enum.
+func (e WorkspaceInvitationKind) Valid() bool {
+	switch e {
+	case WorkspaceInvitationKindShare:
+		return true
+	case WorkspaceInvitationKindWorkspace:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WorkspaceInvitationStatus.
+const (
+	Accepted WorkspaceInvitationStatus = "accepted"
+	Declined WorkspaceInvitationStatus = "declined"
+	Pending  WorkspaceInvitationStatus = "pending"
+	Revoked  WorkspaceInvitationStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the WorkspaceInvitationStatus enum.
+func (e WorkspaceInvitationStatus) Valid() bool {
+	switch e {
+	case Accepted:
+		return true
+	case Declined:
+		return true
+	case Pending:
+		return true
+	case Revoked:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ExportArtifactsJSONBodyFormat.
 const (
 	File ExportArtifactsJSONBodyFormat = "file"
@@ -811,6 +857,79 @@ type APIKey struct {
 
 	// ViewOnly ceiling capped at view — cannot run code
 	ViewOnly *bool `json:"view_only,omitempty"`
+}
+
+// AdminMembershipRecord defines model for AdminMembershipRecord.
+type AdminMembershipRecord struct {
+	Name        string     `json:"name"`
+	Personal    bool       `json:"personal"`
+	Role        MemberRole `json:"role"`
+	Suspended   bool       `json:"suspended"`
+	WorkspaceId string     `json:"workspace_id"`
+}
+
+// AdminRevokeResponse defines model for AdminRevokeResponse.
+type AdminRevokeResponse struct {
+	KeysRevoked     int    `json:"keys_revoked"`
+	SessionsRevoked int    `json:"sessions_revoked"`
+	UserId          string `json:"user_id"`
+}
+
+// AdminSuspendRequest defines model for AdminSuspendRequest.
+type AdminSuspendRequest struct {
+	Reason *string `json:"reason,omitempty"`
+}
+
+// AdminSuspendResponse defines model for AdminSuspendResponse.
+type AdminSuspendResponse struct {
+	InstancesTerminated int       `json:"instances_terminated"`
+	KeysRevoked         int       `json:"keys_revoked"`
+	PersistentDisabled  int       `json:"persistent_disabled"`
+	Reason              *string   `json:"reason,omitempty"`
+	SessionsRevoked     int       `json:"sessions_revoked"`
+	SuspendedAt         time.Time `json:"suspended_at"`
+	TargetId            string    `json:"target_id"`
+}
+
+// AdminTerminateResponse defines model for AdminTerminateResponse.
+type AdminTerminateResponse struct {
+	InstanceId  string `json:"instance_id"`
+	Terminated  bool   `json:"terminated"`
+	WorkspaceId string `json:"workspace_id"`
+}
+
+// AdminUserInspection defines model for AdminUserInspection.
+type AdminUserInspection struct {
+	Applications    int                     `json:"applications"`
+	CreatedAt       time.Time               `json:"created_at"`
+	Email           string                  `json:"email"`
+	Id              string                  `json:"id"`
+	IsAdmin         bool                    `json:"is_admin"`
+	LastLoginAt     time.Time               `json:"last_login_at"`
+	LiveInstances   int                     `json:"live_instances"`
+	Memberships     []AdminMembershipRecord `json:"memberships"`
+	Name            string                  `json:"name"`
+	SuspendedAt     *time.Time              `json:"suspended_at,omitempty"`
+	SuspendedReason *string                 `json:"suspended_reason,omitempty"`
+	Username        *string                 `json:"username,omitempty"`
+	Workspaces      int                     `json:"workspaces"`
+}
+
+// AdminWorkspaceInspection defines model for AdminWorkspaceInspection.
+type AdminWorkspaceInspection struct {
+	ApiKeys         int        `json:"api_keys"`
+	CreatedAt       time.Time  `json:"created_at"`
+	Id              string     `json:"id"`
+	LiveInstances   int        `json:"live_instances"`
+	LlmProviders    int        `json:"llm_providers"`
+	MemberCount     int        `json:"member_count"`
+	Modules         int        `json:"modules"`
+	Name            string     `json:"name"`
+	Personal        bool       `json:"personal"`
+	Policies        int        `json:"policies"`
+	Secrets         int        `json:"secrets"`
+	SuspendedAt     *time.Time `json:"suspended_at,omitempty"`
+	SuspendedReason *string    `json:"suspended_reason,omitempty"`
 }
 
 // Application defines model for Application.
@@ -1605,6 +1724,16 @@ type InterruptsResponse struct {
 	NextBefore *string      `json:"next_before,omitempty"`
 }
 
+// InvitationResponse defines model for InvitationResponse.
+type InvitationResponse struct {
+	Invitation WorkspaceInvitation `json:"invitation"`
+}
+
+// InvitationsResponse defines model for InvitationsResponse.
+type InvitationsResponse struct {
+	Invitations []WorkspaceInvitation `json:"invitations"`
+}
+
 // KeyACL workspace authority of an unbound workspace key
 type KeyACL struct {
 	Applications *KeyApplicationACL `json:"applications,omitempty"`
@@ -1707,11 +1836,6 @@ type Member struct {
 	Name   *string `json:"name,omitempty"`
 	Role   string  `json:"role"`
 	UserId string  `json:"user_id"`
-}
-
-// MemberResponse defines model for MemberResponse.
-type MemberResponse struct {
-	Member *Member `json:"member,omitempty"`
 }
 
 // MemberRole defines model for MemberRole.
@@ -2379,11 +2503,6 @@ type Share struct {
 	UserId     string    `json:"user_id"`
 }
 
-// ShareResponse defines model for ShareResponse.
-type ShareResponse struct {
-	Share *Share `json:"share,omitempty"`
-}
-
 // SharesResponse defines model for SharesResponse.
 type SharesResponse struct {
 	Shares *[]Share `json:"shares,omitempty"`
@@ -2467,6 +2586,26 @@ type WorkspaceChange struct {
 	WorkspaceId string    `json:"workspace_id"`
 }
 
+// WorkspaceInvitation defines model for WorkspaceInvitation.
+type WorkspaceInvitation struct {
+	CreatedAt   time.Time                 `json:"created_at"`
+	Email       string                    `json:"email"`
+	ExpiresAt   time.Time                 `json:"expires_at"`
+	Id          string                    `json:"id"`
+	InstanceId  *string                   `json:"instance_id,omitempty"`
+	Kind        WorkspaceInvitationKind   `json:"kind"`
+	RespondedAt *time.Time                `json:"responded_at,omitempty"`
+	Role        MemberRole                `json:"role"`
+	Status      WorkspaceInvitationStatus `json:"status"`
+	WorkspaceId string                    `json:"workspace_id"`
+}
+
+// WorkspaceInvitationKind defines model for WorkspaceInvitation.Kind.
+type WorkspaceInvitationKind string
+
+// WorkspaceInvitationStatus defines model for WorkspaceInvitation.Status.
+type WorkspaceInvitationStatus string
+
 // WorkspaceResponse defines model for WorkspaceResponse.
 type WorkspaceResponse struct {
 	Workspace *Workspace `json:"workspace,omitempty"`
@@ -2534,6 +2673,8 @@ type ListInstancesParams struct {
 	Status    *InstanceStatus `form:"status,omitempty" json:"status,omitempty"`
 	Workspace *string         `form:"workspace,omitempty" json:"workspace,omitempty"`
 	Shared    *bool           `form:"shared,omitempty" json:"shared,omitempty"`
+	Limit     *int            `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset    *int            `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // CreateInstanceParams defines parameters for CreateInstance.
@@ -2609,11 +2750,6 @@ type ListInterruptsParams struct {
 	Resumable *bool   `form:"resumable,omitempty" json:"resumable,omitempty"`
 	Before    *string `form:"before,omitempty" json:"before,omitempty"`
 	Limit     *int32  `form:"limit,omitempty" json:"limit,omitempty"`
-}
-
-// ResumeInterruptParams defines parameters for ResumeInterrupt.
-type ResumeInterruptParams struct {
-	Token *string `form:"token,omitempty" json:"token,omitempty"`
 }
 
 // ListKeysParams defines parameters for ListKeys.
@@ -2695,6 +2831,12 @@ type UpdateWorkspaceJSONBody struct {
 	Name string `json:"name"`
 }
 
+// CreateWorkspaceInvitationJSONBody defines parameters for CreateWorkspaceInvitation.
+type CreateWorkspaceInvitationJSONBody struct {
+	Email string     `json:"email"`
+	Role  MemberRole `json:"role"`
+}
+
 // AddMemberJSONBody defines parameters for AddMember.
 type AddMemberJSONBody struct {
 	Email string     `json:"email"`
@@ -2705,6 +2847,12 @@ type AddMemberJSONBody struct {
 type SetMemberRoleJSONBody struct {
 	Role MemberRole `json:"role"`
 }
+
+// AdminSuspendUserJSONRequestBody defines body for AdminSuspendUser for application/json ContentType.
+type AdminSuspendUserJSONRequestBody = AdminSuspendRequest
+
+// AdminSuspendWorkspaceJSONRequestBody defines body for AdminSuspendWorkspace for application/json ContentType.
+type AdminSuspendWorkspaceJSONRequestBody = AdminSuspendRequest
 
 // CreateApplicationJSONRequestBody defines body for CreateApplication for application/json ContentType.
 type CreateApplicationJSONRequestBody = ApplicationCreateRequest
@@ -2829,6 +2977,9 @@ type CreateWorkspaceJSONRequestBody CreateWorkspaceJSONBody
 // UpdateWorkspaceJSONRequestBody defines body for UpdateWorkspace for application/json ContentType.
 type UpdateWorkspaceJSONRequestBody UpdateWorkspaceJSONBody
 
+// CreateWorkspaceInvitationJSONRequestBody defines body for CreateWorkspaceInvitation for application/json ContentType.
+type CreateWorkspaceInvitationJSONRequestBody CreateWorkspaceInvitationJSONBody
+
 // AddMemberJSONRequestBody defines body for AddMember for application/json ContentType.
 type AddMemberJSONRequestBody AddMemberJSONBody
 
@@ -2925,6 +3076,30 @@ func (t *RunSectionsRequest_Sections) UnmarshalJSON(b []byte) error {
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+
+	// (POST /api/v1/admin/instances/{id}/terminate)
+	AdminTerminateInstance(c *gin.Context, id IdPath)
+
+	// (GET /api/v1/admin/users/{id})
+	AdminInspectUser(c *gin.Context, id IdPath)
+
+	// (POST /api/v1/admin/users/{id}/restore)
+	AdminRestoreUser(c *gin.Context, id IdPath)
+
+	// (POST /api/v1/admin/users/{id}/revoke-credentials)
+	AdminRevokeUserCredentials(c *gin.Context, id IdPath)
+
+	// (POST /api/v1/admin/users/{id}/suspend)
+	AdminSuspendUser(c *gin.Context, id IdPath)
+
+	// (GET /api/v1/admin/workspaces/{id})
+	AdminInspectWorkspace(c *gin.Context, id IdPath)
+
+	// (POST /api/v1/admin/workspaces/{id}/restore)
+	AdminRestoreWorkspace(c *gin.Context, id IdPath)
+
+	// (POST /api/v1/admin/workspaces/{id}/suspend)
+	AdminSuspendWorkspace(c *gin.Context, id IdPath)
 
 	// (GET /api/v1/applications)
 	ListApplications(c *gin.Context, params ListApplicationsParams)
@@ -3089,7 +3264,16 @@ type ServerInterface interface {
 	GetInterrupt(c *gin.Context, id IdPath)
 
 	// (POST /api/v1/interrupts/{id}/resume)
-	ResumeInterrupt(c *gin.Context, id IdPath, params ResumeInterruptParams)
+	ResumeInterrupt(c *gin.Context, id IdPath)
+
+	// (GET /api/v1/invitations)
+	ListMyInvitations(c *gin.Context)
+
+	// (POST /api/v1/invitations/{id}/accept)
+	AcceptInvitation(c *gin.Context, id IdPath)
+
+	// (POST /api/v1/invitations/{id}/decline)
+	DeclineInvitation(c *gin.Context, id IdPath)
 
 	// (GET /api/v1/keys)
 	ListKeys(c *gin.Context, params ListKeysParams)
@@ -3220,6 +3404,15 @@ type ServerInterface interface {
 	// (GET /api/v1/workspaces/{id}/changes)
 	ListChanges(c *gin.Context, id IdPath)
 
+	// (GET /api/v1/workspaces/{id}/invitations)
+	ListWorkspaceInvitations(c *gin.Context, id IdPath)
+
+	// (POST /api/v1/workspaces/{id}/invitations)
+	CreateWorkspaceInvitation(c *gin.Context, id IdPath)
+
+	// (DELETE /api/v1/workspaces/{id}/invitations/{inv_id})
+	RevokeWorkspaceInvitation(c *gin.Context, id IdPath, invId string)
+
 	// (GET /api/v1/workspaces/{id}/members)
 	ListMembers(c *gin.Context, id IdPath)
 
@@ -3244,6 +3437,206 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(c *gin.Context)
+
+// AdminTerminateInstance operation middleware
+func (siw *ServerInterfaceWrapper) AdminTerminateInstance(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminTerminateInstance(c, id)
+}
+
+// AdminInspectUser operation middleware
+func (siw *ServerInterfaceWrapper) AdminInspectUser(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminInspectUser(c, id)
+}
+
+// AdminRestoreUser operation middleware
+func (siw *ServerInterfaceWrapper) AdminRestoreUser(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminRestoreUser(c, id)
+}
+
+// AdminRevokeUserCredentials operation middleware
+func (siw *ServerInterfaceWrapper) AdminRevokeUserCredentials(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminRevokeUserCredentials(c, id)
+}
+
+// AdminSuspendUser operation middleware
+func (siw *ServerInterfaceWrapper) AdminSuspendUser(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminSuspendUser(c, id)
+}
+
+// AdminInspectWorkspace operation middleware
+func (siw *ServerInterfaceWrapper) AdminInspectWorkspace(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminInspectWorkspace(c, id)
+}
+
+// AdminRestoreWorkspace operation middleware
+func (siw *ServerInterfaceWrapper) AdminRestoreWorkspace(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminRestoreWorkspace(c, id)
+}
+
+// AdminSuspendWorkspace operation middleware
+func (siw *ServerInterfaceWrapper) AdminSuspendWorkspace(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AdminSuspendWorkspace(c, id)
+}
 
 // ListApplications operation middleware
 func (siw *ServerInterfaceWrapper) ListApplications(c *gin.Context) {
@@ -4083,6 +4476,22 @@ func (siw *ServerInterfaceWrapper) ListInstances(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", c.Request.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter limit: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", c.Request.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter offset: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -4829,14 +5238,41 @@ func (siw *ServerInterfaceWrapper) ResumeInterrupt(c *gin.Context) {
 		return
 	}
 
-	// Parameter object where we will unmarshal all parameters from the context
-	var params ResumeInterruptParams
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
 
-	// ------------- Optional query parameter "token" -------------
+	siw.Handler.ResumeInterrupt(c, id)
+}
 
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "token", c.Request.URL.Query(), &params.Token, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+// ListMyInvitations operation middleware
+func (siw *ServerInterfaceWrapper) ListMyInvitations(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListMyInvitations(c)
+}
+
+// AcceptInvitation operation middleware
+func (siw *ServerInterfaceWrapper) AcceptInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
 	if err != nil {
-		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter token: %w", err), http.StatusBadRequest)
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
 		return
 	}
 
@@ -4847,7 +5283,32 @@ func (siw *ServerInterfaceWrapper) ResumeInterrupt(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.ResumeInterrupt(c, id, params)
+	siw.Handler.AcceptInvitation(c, id)
+}
+
+// DeclineInvitation operation middleware
+func (siw *ServerInterfaceWrapper) DeclineInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeclineInvitation(c, id)
 }
 
 // ListKeys operation middleware
@@ -5924,6 +6385,90 @@ func (siw *ServerInterfaceWrapper) ListChanges(c *gin.Context) {
 	siw.Handler.ListChanges(c, id)
 }
 
+// ListWorkspaceInvitations operation middleware
+func (siw *ServerInterfaceWrapper) ListWorkspaceInvitations(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListWorkspaceInvitations(c, id)
+}
+
+// CreateWorkspaceInvitation operation middleware
+func (siw *ServerInterfaceWrapper) CreateWorkspaceInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateWorkspaceInvitation(c, id)
+}
+
+// RevokeWorkspaceInvitation operation middleware
+func (siw *ServerInterfaceWrapper) RevokeWorkspaceInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id IdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "inv_id" -------------
+	var invId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "inv_id", c.Param("inv_id"), &invId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter inv_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RevokeWorkspaceInvitation(c, id, invId)
+}
+
 // ListMembers operation middleware
 func (siw *ServerInterfaceWrapper) ListMembers(c *gin.Context) {
 
@@ -6122,6 +6667,20 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.PATCH(options.BaseURL+"/api/v1/workspaces/:id", wrapper.UpdateWorkspace)
 	router.GET(options.BaseURL+"/api/v1/workspaces/:id/members", wrapper.ListMembers)
 	router.POST(options.BaseURL+"/api/v1/workspaces/:id/members", wrapper.AddMember)
+	router.GET(options.BaseURL+"/api/v1/workspaces/:id/invitations", wrapper.ListWorkspaceInvitations)
+	router.POST(options.BaseURL+"/api/v1/workspaces/:id/invitations", wrapper.CreateWorkspaceInvitation)
+	router.DELETE(options.BaseURL+"/api/v1/workspaces/:id/invitations/:inv_id", wrapper.RevokeWorkspaceInvitation)
+	router.GET(options.BaseURL+"/api/v1/invitations", wrapper.ListMyInvitations)
+	router.POST(options.BaseURL+"/api/v1/invitations/:id/accept", wrapper.AcceptInvitation)
+	router.POST(options.BaseURL+"/api/v1/invitations/:id/decline", wrapper.DeclineInvitation)
+	router.GET(options.BaseURL+"/api/v1/admin/users/:id", wrapper.AdminInspectUser)
+	router.POST(options.BaseURL+"/api/v1/admin/users/:id/suspend", wrapper.AdminSuspendUser)
+	router.POST(options.BaseURL+"/api/v1/admin/users/:id/restore", wrapper.AdminRestoreUser)
+	router.POST(options.BaseURL+"/api/v1/admin/users/:id/revoke-credentials", wrapper.AdminRevokeUserCredentials)
+	router.GET(options.BaseURL+"/api/v1/admin/workspaces/:id", wrapper.AdminInspectWorkspace)
+	router.POST(options.BaseURL+"/api/v1/admin/workspaces/:id/suspend", wrapper.AdminSuspendWorkspace)
+	router.POST(options.BaseURL+"/api/v1/admin/workspaces/:id/restore", wrapper.AdminRestoreWorkspace)
+	router.POST(options.BaseURL+"/api/v1/admin/instances/:id/terminate", wrapper.AdminTerminateInstance)
 	router.DELETE(options.BaseURL+"/api/v1/workspaces/:id/members/:user_id", wrapper.RemoveMember)
 	router.PUT(options.BaseURL+"/api/v1/workspaces/:id/members/:user_id", wrapper.SetMemberRole)
 	router.GET(options.BaseURL+"/api/v1/workspaces/:id/changes", wrapper.ListChanges)
@@ -6188,6 +6747,520 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 }
 
 type ErrorJSONResponse ErrorEnvelope
+
+type AdminTerminateInstanceRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type AdminTerminateInstanceResponseObject interface {
+	VisitAdminTerminateInstanceResponse(w http.ResponseWriter) error
+}
+
+type AdminTerminateInstance200JSONResponse AdminTerminateResponse
+
+func (response AdminTerminateInstance200JSONResponse) VisitAdminTerminateInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminTerminateInstance401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminTerminateInstance401JSONResponse) VisitAdminTerminateInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminTerminateInstance403JSONResponse ErrorEnvelope
+
+func (response AdminTerminateInstance403JSONResponse) VisitAdminTerminateInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminTerminateInstance404JSONResponse ErrorEnvelope
+
+func (response AdminTerminateInstance404JSONResponse) VisitAdminTerminateInstanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectUserRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type AdminInspectUserResponseObject interface {
+	VisitAdminInspectUserResponse(w http.ResponseWriter) error
+}
+
+type AdminInspectUser200JSONResponse AdminUserInspection
+
+func (response AdminInspectUser200JSONResponse) VisitAdminInspectUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectUser401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminInspectUser401JSONResponse) VisitAdminInspectUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectUser403JSONResponse ErrorEnvelope
+
+func (response AdminInspectUser403JSONResponse) VisitAdminInspectUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectUser404JSONResponse ErrorEnvelope
+
+func (response AdminInspectUser404JSONResponse) VisitAdminInspectUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreUserRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type AdminRestoreUserResponseObject interface {
+	VisitAdminRestoreUserResponse(w http.ResponseWriter) error
+}
+
+type AdminRestoreUser200JSONResponse OkResponse
+
+func (response AdminRestoreUser200JSONResponse) VisitAdminRestoreUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreUser401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminRestoreUser401JSONResponse) VisitAdminRestoreUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreUser403JSONResponse ErrorEnvelope
+
+func (response AdminRestoreUser403JSONResponse) VisitAdminRestoreUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreUser404JSONResponse ErrorEnvelope
+
+func (response AdminRestoreUser404JSONResponse) VisitAdminRestoreUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRevokeUserCredentialsRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type AdminRevokeUserCredentialsResponseObject interface {
+	VisitAdminRevokeUserCredentialsResponse(w http.ResponseWriter) error
+}
+
+type AdminRevokeUserCredentials200JSONResponse AdminRevokeResponse
+
+func (response AdminRevokeUserCredentials200JSONResponse) VisitAdminRevokeUserCredentialsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRevokeUserCredentials401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminRevokeUserCredentials401JSONResponse) VisitAdminRevokeUserCredentialsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRevokeUserCredentials403JSONResponse ErrorEnvelope
+
+func (response AdminRevokeUserCredentials403JSONResponse) VisitAdminRevokeUserCredentialsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRevokeUserCredentials404JSONResponse ErrorEnvelope
+
+func (response AdminRevokeUserCredentials404JSONResponse) VisitAdminRevokeUserCredentialsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendUserRequestObject struct {
+	Id   IdPath `json:"id"`
+	Body *AdminSuspendUserJSONRequestBody
+}
+
+type AdminSuspendUserResponseObject interface {
+	VisitAdminSuspendUserResponse(w http.ResponseWriter) error
+}
+
+type AdminSuspendUser200JSONResponse AdminSuspendResponse
+
+func (response AdminSuspendUser200JSONResponse) VisitAdminSuspendUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendUser401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminSuspendUser401JSONResponse) VisitAdminSuspendUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendUser403JSONResponse ErrorEnvelope
+
+func (response AdminSuspendUser403JSONResponse) VisitAdminSuspendUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendUser404JSONResponse ErrorEnvelope
+
+func (response AdminSuspendUser404JSONResponse) VisitAdminSuspendUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectWorkspaceRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type AdminInspectWorkspaceResponseObject interface {
+	VisitAdminInspectWorkspaceResponse(w http.ResponseWriter) error
+}
+
+type AdminInspectWorkspace200JSONResponse AdminWorkspaceInspection
+
+func (response AdminInspectWorkspace200JSONResponse) VisitAdminInspectWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectWorkspace401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminInspectWorkspace401JSONResponse) VisitAdminInspectWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectWorkspace403JSONResponse ErrorEnvelope
+
+func (response AdminInspectWorkspace403JSONResponse) VisitAdminInspectWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminInspectWorkspace404JSONResponse ErrorEnvelope
+
+func (response AdminInspectWorkspace404JSONResponse) VisitAdminInspectWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreWorkspaceRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type AdminRestoreWorkspaceResponseObject interface {
+	VisitAdminRestoreWorkspaceResponse(w http.ResponseWriter) error
+}
+
+type AdminRestoreWorkspace200JSONResponse OkResponse
+
+func (response AdminRestoreWorkspace200JSONResponse) VisitAdminRestoreWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreWorkspace401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminRestoreWorkspace401JSONResponse) VisitAdminRestoreWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreWorkspace403JSONResponse ErrorEnvelope
+
+func (response AdminRestoreWorkspace403JSONResponse) VisitAdminRestoreWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminRestoreWorkspace404JSONResponse ErrorEnvelope
+
+func (response AdminRestoreWorkspace404JSONResponse) VisitAdminRestoreWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendWorkspaceRequestObject struct {
+	Id   IdPath `json:"id"`
+	Body *AdminSuspendWorkspaceJSONRequestBody
+}
+
+type AdminSuspendWorkspaceResponseObject interface {
+	VisitAdminSuspendWorkspaceResponse(w http.ResponseWriter) error
+}
+
+type AdminSuspendWorkspace200JSONResponse AdminSuspendResponse
+
+func (response AdminSuspendWorkspace200JSONResponse) VisitAdminSuspendWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendWorkspace401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AdminSuspendWorkspace401JSONResponse) VisitAdminSuspendWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendWorkspace403JSONResponse ErrorEnvelope
+
+func (response AdminSuspendWorkspace403JSONResponse) VisitAdminSuspendWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AdminSuspendWorkspace404JSONResponse ErrorEnvelope
+
+func (response AdminSuspendWorkspace404JSONResponse) VisitAdminSuspendWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type ListApplicationsRequestObject struct {
 	Params ListApplicationsParams
@@ -9832,16 +10905,16 @@ type PutShareResponseObject interface {
 	VisitPutShareResponse(w http.ResponseWriter) error
 }
 
-type PutShare200JSONResponse ShareResponse
+type PutShare202JSONResponse InvitationResponse
 
-func (response PutShare200JSONResponse) VisitPutShareResponse(w http.ResponseWriter) error {
+func (response PutShare202JSONResponse) VisitPutShareResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
+	w.WriteHeader(202)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -10068,9 +11141,8 @@ func (response GetInterrupt404JSONResponse) VisitGetInterruptResponse(w http.Res
 }
 
 type ResumeInterruptRequestObject struct {
-	Id     IdPath `json:"id"`
-	Params ResumeInterruptParams
-	Body   *ResumeInterruptJSONRequestBody
+	Id   IdPath `json:"id"`
+	Body *ResumeInterruptJSONRequestBody
 }
 
 type ResumeInterruptResponseObject interface {
@@ -10171,6 +11243,169 @@ func (response ResumeInterrupt413JSONResponse) VisitResumeInterruptResponse(w ht
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyInvitationsRequestObject struct {
+}
+
+type ListMyInvitationsResponseObject interface {
+	VisitListMyInvitationsResponse(w http.ResponseWriter) error
+}
+
+type ListMyInvitations200JSONResponse InvitationsResponse
+
+func (response ListMyInvitations200JSONResponse) VisitListMyInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyInvitations401JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListMyInvitations401JSONResponse) VisitListMyInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitationRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type AcceptInvitationResponseObject interface {
+	VisitAcceptInvitationResponse(w http.ResponseWriter) error
+}
+
+type AcceptInvitation200JSONResponse InvitationResponse
+
+func (response AcceptInvitation200JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation401JSONResponse struct{ ErrorJSONResponse }
+
+func (response AcceptInvitation401JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation404JSONResponse ErrorEnvelope
+
+func (response AcceptInvitation404JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation409JSONResponse ErrorEnvelope
+
+func (response AcceptInvitation409JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitationRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type DeclineInvitationResponseObject interface {
+	VisitDeclineInvitationResponse(w http.ResponseWriter) error
+}
+
+type DeclineInvitation200JSONResponse InvitationResponse
+
+func (response DeclineInvitation200JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation401JSONResponse struct{ ErrorJSONResponse }
+
+func (response DeclineInvitation401JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation404JSONResponse ErrorEnvelope
+
+func (response DeclineInvitation404JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation409JSONResponse ErrorEnvelope
+
+func (response DeclineInvitation409JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -13130,6 +14365,214 @@ func (response ListChanges404JSONResponse) VisitListChangesResponse(w http.Respo
 	return err
 }
 
+type ListWorkspaceInvitationsRequestObject struct {
+	Id IdPath `json:"id"`
+}
+
+type ListWorkspaceInvitationsResponseObject interface {
+	VisitListWorkspaceInvitationsResponse(w http.ResponseWriter) error
+}
+
+type ListWorkspaceInvitations200JSONResponse InvitationsResponse
+
+func (response ListWorkspaceInvitations200JSONResponse) VisitListWorkspaceInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListWorkspaceInvitations401JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListWorkspaceInvitations401JSONResponse) VisitListWorkspaceInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListWorkspaceInvitations403JSONResponse ErrorEnvelope
+
+func (response ListWorkspaceInvitations403JSONResponse) VisitListWorkspaceInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListWorkspaceInvitations404JSONResponse ErrorEnvelope
+
+func (response ListWorkspaceInvitations404JSONResponse) VisitListWorkspaceInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateWorkspaceInvitationRequestObject struct {
+	Id   IdPath `json:"id"`
+	Body *CreateWorkspaceInvitationJSONRequestBody
+}
+
+type CreateWorkspaceInvitationResponseObject interface {
+	VisitCreateWorkspaceInvitationResponse(w http.ResponseWriter) error
+}
+
+type CreateWorkspaceInvitation202JSONResponse InvitationResponse
+
+func (response CreateWorkspaceInvitation202JSONResponse) VisitCreateWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateWorkspaceInvitation400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateWorkspaceInvitation400JSONResponse) VisitCreateWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateWorkspaceInvitation401JSONResponse ErrorEnvelope
+
+func (response CreateWorkspaceInvitation401JSONResponse) VisitCreateWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateWorkspaceInvitation403JSONResponse ErrorEnvelope
+
+func (response CreateWorkspaceInvitation403JSONResponse) VisitCreateWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateWorkspaceInvitation404JSONResponse ErrorEnvelope
+
+func (response CreateWorkspaceInvitation404JSONResponse) VisitCreateWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeWorkspaceInvitationRequestObject struct {
+	Id    IdPath `json:"id"`
+	InvId string `json:"inv_id"`
+}
+
+type RevokeWorkspaceInvitationResponseObject interface {
+	VisitRevokeWorkspaceInvitationResponse(w http.ResponseWriter) error
+}
+
+type RevokeWorkspaceInvitation200JSONResponse OkResponse
+
+func (response RevokeWorkspaceInvitation200JSONResponse) VisitRevokeWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeWorkspaceInvitation401JSONResponse struct{ ErrorJSONResponse }
+
+func (response RevokeWorkspaceInvitation401JSONResponse) VisitRevokeWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeWorkspaceInvitation403JSONResponse ErrorEnvelope
+
+func (response RevokeWorkspaceInvitation403JSONResponse) VisitRevokeWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeWorkspaceInvitation404JSONResponse ErrorEnvelope
+
+func (response RevokeWorkspaceInvitation404JSONResponse) VisitRevokeWorkspaceInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListMembersRequestObject struct {
 	Id IdPath `json:"id"`
 }
@@ -13203,16 +14646,16 @@ type AddMemberResponseObject interface {
 	VisitAddMemberResponse(w http.ResponseWriter) error
 }
 
-type AddMember201JSONResponse MemberResponse
+type AddMember202JSONResponse InvitationResponse
 
-func (response AddMember201JSONResponse) VisitAddMemberResponse(w http.ResponseWriter) error {
+func (response AddMember202JSONResponse) VisitAddMemberResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(201)
+	w.WriteHeader(202)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -13269,20 +14712,6 @@ func (response AddMember404JSONResponse) VisitAddMemberResponse(w http.ResponseW
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type AddMember409JSONResponse ErrorEnvelope
-
-func (response AddMember409JSONResponse) VisitAddMemberResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -13484,6 +14913,30 @@ func (response Healthz200JSONResponse) VisitHealthzResponse(w http.ResponseWrite
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 
+	// (POST /api/v1/admin/instances/{id}/terminate)
+	AdminTerminateInstance(ctx context.Context, request AdminTerminateInstanceRequestObject) (AdminTerminateInstanceResponseObject, error)
+
+	// (GET /api/v1/admin/users/{id})
+	AdminInspectUser(ctx context.Context, request AdminInspectUserRequestObject) (AdminInspectUserResponseObject, error)
+
+	// (POST /api/v1/admin/users/{id}/restore)
+	AdminRestoreUser(ctx context.Context, request AdminRestoreUserRequestObject) (AdminRestoreUserResponseObject, error)
+
+	// (POST /api/v1/admin/users/{id}/revoke-credentials)
+	AdminRevokeUserCredentials(ctx context.Context, request AdminRevokeUserCredentialsRequestObject) (AdminRevokeUserCredentialsResponseObject, error)
+
+	// (POST /api/v1/admin/users/{id}/suspend)
+	AdminSuspendUser(ctx context.Context, request AdminSuspendUserRequestObject) (AdminSuspendUserResponseObject, error)
+
+	// (GET /api/v1/admin/workspaces/{id})
+	AdminInspectWorkspace(ctx context.Context, request AdminInspectWorkspaceRequestObject) (AdminInspectWorkspaceResponseObject, error)
+
+	// (POST /api/v1/admin/workspaces/{id}/restore)
+	AdminRestoreWorkspace(ctx context.Context, request AdminRestoreWorkspaceRequestObject) (AdminRestoreWorkspaceResponseObject, error)
+
+	// (POST /api/v1/admin/workspaces/{id}/suspend)
+	AdminSuspendWorkspace(ctx context.Context, request AdminSuspendWorkspaceRequestObject) (AdminSuspendWorkspaceResponseObject, error)
+
 	// (GET /api/v1/applications)
 	ListApplications(ctx context.Context, request ListApplicationsRequestObject) (ListApplicationsResponseObject, error)
 
@@ -13649,6 +15102,15 @@ type StrictServerInterface interface {
 	// (POST /api/v1/interrupts/{id}/resume)
 	ResumeInterrupt(ctx context.Context, request ResumeInterruptRequestObject) (ResumeInterruptResponseObject, error)
 
+	// (GET /api/v1/invitations)
+	ListMyInvitations(ctx context.Context, request ListMyInvitationsRequestObject) (ListMyInvitationsResponseObject, error)
+
+	// (POST /api/v1/invitations/{id}/accept)
+	AcceptInvitation(ctx context.Context, request AcceptInvitationRequestObject) (AcceptInvitationResponseObject, error)
+
+	// (POST /api/v1/invitations/{id}/decline)
+	DeclineInvitation(ctx context.Context, request DeclineInvitationRequestObject) (DeclineInvitationResponseObject, error)
+
 	// (GET /api/v1/keys)
 	ListKeys(ctx context.Context, request ListKeysRequestObject) (ListKeysResponseObject, error)
 
@@ -13778,6 +15240,15 @@ type StrictServerInterface interface {
 	// (GET /api/v1/workspaces/{id}/changes)
 	ListChanges(ctx context.Context, request ListChangesRequestObject) (ListChangesResponseObject, error)
 
+	// (GET /api/v1/workspaces/{id}/invitations)
+	ListWorkspaceInvitations(ctx context.Context, request ListWorkspaceInvitationsRequestObject) (ListWorkspaceInvitationsResponseObject, error)
+
+	// (POST /api/v1/workspaces/{id}/invitations)
+	CreateWorkspaceInvitation(ctx context.Context, request CreateWorkspaceInvitationRequestObject) (CreateWorkspaceInvitationResponseObject, error)
+
+	// (DELETE /api/v1/workspaces/{id}/invitations/{inv_id})
+	RevokeWorkspaceInvitation(ctx context.Context, request RevokeWorkspaceInvitationRequestObject) (RevokeWorkspaceInvitationResponseObject, error)
+
 	// (GET /api/v1/workspaces/{id}/members)
 	ListMembers(ctx context.Context, request ListMembersRequestObject) (ListMembersResponseObject, error)
 
@@ -13849,6 +15320,234 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictGinServerOptions
+}
+
+// AdminTerminateInstance operation middleware
+func (sh *strictHandler) AdminTerminateInstance(ctx *gin.Context, id IdPath) {
+	var request AdminTerminateInstanceRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminTerminateInstance(ctx, request.(AdminTerminateInstanceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminTerminateInstance")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminTerminateInstanceResponseObject); ok {
+		if err := validResponse.VisitAdminTerminateInstanceResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminInspectUser operation middleware
+func (sh *strictHandler) AdminInspectUser(ctx *gin.Context, id IdPath) {
+	var request AdminInspectUserRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminInspectUser(ctx, request.(AdminInspectUserRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminInspectUser")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminInspectUserResponseObject); ok {
+		if err := validResponse.VisitAdminInspectUserResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminRestoreUser operation middleware
+func (sh *strictHandler) AdminRestoreUser(ctx *gin.Context, id IdPath) {
+	var request AdminRestoreUserRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminRestoreUser(ctx, request.(AdminRestoreUserRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminRestoreUser")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminRestoreUserResponseObject); ok {
+		if err := validResponse.VisitAdminRestoreUserResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminRevokeUserCredentials operation middleware
+func (sh *strictHandler) AdminRevokeUserCredentials(ctx *gin.Context, id IdPath) {
+	var request AdminRevokeUserCredentialsRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminRevokeUserCredentials(ctx, request.(AdminRevokeUserCredentialsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminRevokeUserCredentials")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminRevokeUserCredentialsResponseObject); ok {
+		if err := validResponse.VisitAdminRevokeUserCredentialsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminSuspendUser operation middleware
+func (sh *strictHandler) AdminSuspendUser(ctx *gin.Context, id IdPath) {
+	var request AdminSuspendUserRequestObject
+
+	request.Id = id
+
+	var body AdminSuspendUserJSONRequestBody
+	if err := ctx.ShouldBindJSON(&body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(ctx, err)
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminSuspendUser(ctx, request.(AdminSuspendUserRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminSuspendUser")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminSuspendUserResponseObject); ok {
+		if err := validResponse.VisitAdminSuspendUserResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminInspectWorkspace operation middleware
+func (sh *strictHandler) AdminInspectWorkspace(ctx *gin.Context, id IdPath) {
+	var request AdminInspectWorkspaceRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminInspectWorkspace(ctx, request.(AdminInspectWorkspaceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminInspectWorkspace")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminInspectWorkspaceResponseObject); ok {
+		if err := validResponse.VisitAdminInspectWorkspaceResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminRestoreWorkspace operation middleware
+func (sh *strictHandler) AdminRestoreWorkspace(ctx *gin.Context, id IdPath) {
+	var request AdminRestoreWorkspaceRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminRestoreWorkspace(ctx, request.(AdminRestoreWorkspaceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminRestoreWorkspace")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminRestoreWorkspaceResponseObject); ok {
+		if err := validResponse.VisitAdminRestoreWorkspaceResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AdminSuspendWorkspace operation middleware
+func (sh *strictHandler) AdminSuspendWorkspace(ctx *gin.Context, id IdPath) {
+	var request AdminSuspendWorkspaceRequestObject
+
+	request.Id = id
+
+	var body AdminSuspendWorkspaceJSONRequestBody
+	if err := ctx.ShouldBindJSON(&body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(ctx, err)
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AdminSuspendWorkspace(ctx, request.(AdminSuspendWorkspaceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AdminSuspendWorkspace")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AdminSuspendWorkspaceResponseObject); ok {
+		if err := validResponse.VisitAdminSuspendWorkspaceResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // ListApplications operation middleware
@@ -15408,11 +17107,10 @@ func (sh *strictHandler) GetInterrupt(ctx *gin.Context, id IdPath) {
 }
 
 // ResumeInterrupt operation middleware
-func (sh *strictHandler) ResumeInterrupt(ctx *gin.Context, id IdPath, params ResumeInterruptParams) {
+func (sh *strictHandler) ResumeInterrupt(ctx *gin.Context, id IdPath) {
 	var request ResumeInterruptRequestObject
 
 	request.Id = id
-	request.Params = params
 
 	var body ResumeInterruptJSONRequestBody
 	if err := ctx.ShouldBindJSON(&body); err != nil {
@@ -15434,6 +17132,82 @@ func (sh *strictHandler) ResumeInterrupt(ctx *gin.Context, id IdPath, params Res
 		sh.options.HandlerErrorFunc(ctx, err)
 	} else if validResponse, ok := response.(ResumeInterruptResponseObject); ok {
 		if err := validResponse.VisitResumeInterruptResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListMyInvitations operation middleware
+func (sh *strictHandler) ListMyInvitations(ctx *gin.Context) {
+	var request ListMyInvitationsRequestObject
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.ListMyInvitations(ctx, request.(ListMyInvitationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMyInvitations")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListMyInvitationsResponseObject); ok {
+		if err := validResponse.VisitListMyInvitationsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AcceptInvitation operation middleware
+func (sh *strictHandler) AcceptInvitation(ctx *gin.Context, id IdPath) {
+	var request AcceptInvitationRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.AcceptInvitation(ctx, request.(AcceptInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AcceptInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AcceptInvitationResponseObject); ok {
+		if err := validResponse.VisitAcceptInvitationResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeclineInvitation operation middleware
+func (sh *strictHandler) DeclineInvitation(ctx *gin.Context, id IdPath) {
+	var request DeclineInvitationRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.DeclineInvitation(ctx, request.(DeclineInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeclineInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(DeclineInvitationResponseObject); ok {
+		if err := validResponse.VisitDeclineInvitationResponse(ctx.Writer); err != nil {
 			sh.options.ResponseErrorHandlerFunc(ctx, err)
 		}
 	} else if response != nil {
@@ -16678,6 +18452,92 @@ func (sh *strictHandler) ListChanges(ctx *gin.Context, id IdPath) {
 		sh.options.HandlerErrorFunc(ctx, err)
 	} else if validResponse, ok := response.(ListChangesResponseObject); ok {
 		if err := validResponse.VisitListChangesResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListWorkspaceInvitations operation middleware
+func (sh *strictHandler) ListWorkspaceInvitations(ctx *gin.Context, id IdPath) {
+	var request ListWorkspaceInvitationsRequestObject
+
+	request.Id = id
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.ListWorkspaceInvitations(ctx, request.(ListWorkspaceInvitationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListWorkspaceInvitations")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListWorkspaceInvitationsResponseObject); ok {
+		if err := validResponse.VisitListWorkspaceInvitationsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateWorkspaceInvitation operation middleware
+func (sh *strictHandler) CreateWorkspaceInvitation(ctx *gin.Context, id IdPath) {
+	var request CreateWorkspaceInvitationRequestObject
+
+	request.Id = id
+
+	var body CreateWorkspaceInvitationJSONRequestBody
+	if err := ctx.ShouldBindJSON(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateWorkspaceInvitation(ctx, request.(CreateWorkspaceInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateWorkspaceInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CreateWorkspaceInvitationResponseObject); ok {
+		if err := validResponse.VisitCreateWorkspaceInvitationResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeWorkspaceInvitation operation middleware
+func (sh *strictHandler) RevokeWorkspaceInvitation(ctx *gin.Context, id IdPath, invId string) {
+	var request RevokeWorkspaceInvitationRequestObject
+
+	request.Id = id
+	request.InvId = invId
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.RevokeWorkspaceInvitation(ctx, request.(RevokeWorkspaceInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeWorkspaceInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(RevokeWorkspaceInvitationResponseObject); ok {
+		if err := validResponse.VisitRevokeWorkspaceInvitationResponse(ctx.Writer); err != nil {
 			sh.options.ResponseErrorHandlerFunc(ctx, err)
 		}
 	} else if response != nil {

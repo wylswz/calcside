@@ -256,7 +256,11 @@ func TestMCPTools(t *testing.T) {
 	}
 
 	// exec recorded via api_key and audited
-	exs, _ := st.ListExecutions(context.Background(), created.InstanceID, 50)
+	loc, err := st.LocateTenantResource(context.Background(), store.ResourceInstance, created.InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exs, _ := st.ListExecutions(context.Background(), loc.WorkspaceID, created.InstanceID, 50)
 	var sawVia bool
 	for _, ex := range exs {
 		if ex.Via == types.AuthAPIKey {

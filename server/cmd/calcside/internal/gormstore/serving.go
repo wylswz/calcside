@@ -44,6 +44,10 @@ type persistentInstanceRow struct {
 	Generation          int64      `gorm:"column:generation"`
 	LastEpoch           int64      `gorm:"column:last_epoch"`
 	ActiveReplicaID     string     `gorm:"column:active_replica_id"`
+	MinReplicas         int        `gorm:"column:min_replicas"`
+	MaxReplicas         int        `gorm:"column:max_replicas"`
+	SchedulingState     string     `gorm:"column:scheduling_state"`
+	LastScheduledAt     *time.Time `gorm:"column:last_scheduled_at"`
 	ConsecutiveFailures int        `gorm:"column:consecutive_failures"`
 	RetryAfter          *time.Time `gorm:"column:retry_after"`
 	CreatedAt           time.Time  `gorm:"column:created_at"`
@@ -58,6 +62,7 @@ type servingNodeRow struct {
 	Addr           string    `gorm:"column:addr"`
 	Incarnation    int64     `gorm:"column:incarnation"`
 	Capacity       int       `gorm:"column:capacity"`
+	Draining       bool      `gorm:"column:draining"`
 	HeartbeatUntil time.Time `gorm:"column:heartbeat_until"`
 	UpdatedAt      time.Time `gorm:"column:updated_at"`
 }
@@ -83,6 +88,7 @@ type servingReplicaRow struct {
 	Generation      int64     `gorm:"column:generation"`
 	Epoch           int64     `gorm:"column:epoch"`
 	State           string    `gorm:"column:state"`
+	Retiring        bool      `gorm:"column:retiring"`
 	LeaseUntil      time.Time `gorm:"column:lease_until"`
 	ErrorCode       string    `gorm:"column:error_code"`
 	CreatedAt       time.Time `gorm:"column:created_at"`
@@ -143,11 +149,30 @@ func instanceToRow(in *store.PersistentInstance) (*persistentInstanceRow, error)
 	if err != nil {
 		return nil, err
 	}
+	minR := in.MinReplicas
+	if minR <= 0 {
+		minR = store.DefaultMinReplicas
+	}
+	maxR := in.MaxReplicas
+	if maxR <= 0 {
+		maxR = store.DefaultMaxReplicas
+	}
+	if maxR < minR {
+		maxR = minR
+	}
+	schedState := in.SchedulingState
+	if schedState == "" {
+		schedState = "idle"
+	}
 	return &persistentInstanceRow{
 		ID: in.ID, WorkspaceID: in.WorkspaceID, UserID: in.UserID,
 		ReleaseID: in.ReleaseID, Labels: string(labels), Enabled: in.Enabled,
 		Generation: in.Generation, LastEpoch: in.LastEpoch,
 		ActiveReplicaID:     in.ActiveReplicaID,
+		MinReplicas:         minR,
+		MaxReplicas:         maxR,
+		SchedulingState:     schedState,
+		LastScheduledAt:     in.LastScheduledAt,
 		ConsecutiveFailures: in.ConsecutiveFailures, RetryAfter: in.RetryAfter,
 		CreatedAt: in.CreatedAt.UTC(), UpdatedAt: in.UpdatedAt.UTC(),
 	}, nil
@@ -158,6 +183,8 @@ func (r *persistentInstanceRow) toDomain() *store.PersistentInstance {
 		ID: r.ID, WorkspaceID: r.WorkspaceID, UserID: r.UserID,
 		ReleaseID: r.ReleaseID, Enabled: r.Enabled, Generation: r.Generation,
 		LastEpoch: r.LastEpoch, ActiveReplicaID: r.ActiveReplicaID,
+		MinReplicas: r.MinReplicas, MaxReplicas: r.MaxReplicas,
+		SchedulingState: r.SchedulingState, LastScheduledAt: r.LastScheduledAt,
 		ConsecutiveFailures: r.ConsecutiveFailures, RetryAfter: r.RetryAfter,
 		CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
 	}
@@ -169,7 +196,7 @@ func (r *persistentInstanceRow) toDomain() *store.PersistentInstance {
 func nodeToRow(n *store.ServingNode) *servingNodeRow {
 	return &servingNodeRow{
 		NodeID: n.NodeID, BootID: n.BootID, Addr: n.Addr,
-		Incarnation: n.Incarnation, Capacity: n.Capacity,
+		Incarnation: n.Incarnation, Capacity: n.Capacity, Draining: n.Draining,
 		HeartbeatUntil: n.HeartbeatUntil.UTC(), UpdatedAt: n.UpdatedAt.UTC(),
 	}
 }
@@ -177,7 +204,7 @@ func nodeToRow(n *store.ServingNode) *servingNodeRow {
 func (r *servingNodeRow) toDomain() *store.ServingNode {
 	return &store.ServingNode{
 		NodeID: r.NodeID, BootID: r.BootID, Addr: r.Addr,
-		Incarnation: r.Incarnation, Capacity: r.Capacity,
+		Incarnation: r.Incarnation, Capacity: r.Capacity, Draining: r.Draining,
 		HeartbeatUntil: r.HeartbeatUntil.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
 	}
 }
@@ -186,7 +213,7 @@ func replicaToRow(r *store.ServingReplica) *servingReplicaRow {
 	return &servingReplicaRow{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, InstanceID: r.InstanceID, ReleaseID: r.ReleaseID,
 		NodeID: r.NodeID, BootID: r.BootID, NodeIncarnation: r.NodeIncarnation,
-		Generation: r.Generation, Epoch: r.Epoch, State: r.State,
+		Generation: r.Generation, Epoch: r.Epoch, State: r.State, Retiring: r.Retiring,
 		LeaseUntil: r.LeaseUntil.UTC(), ErrorCode: r.ErrorCode,
 		CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
 	}
@@ -196,7 +223,7 @@ func (r *servingReplicaRow) toDomain() *store.ServingReplica {
 	return &store.ServingReplica{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, InstanceID: r.InstanceID, ReleaseID: r.ReleaseID,
 		NodeID: r.NodeID, BootID: r.BootID, NodeIncarnation: r.NodeIncarnation,
-		Generation: r.Generation, Epoch: r.Epoch, State: r.State,
+		Generation: r.Generation, Epoch: r.Epoch, State: r.State, Retiring: r.Retiring,
 		LeaseUntil: r.LeaseUntil.UTC(), ErrorCode: r.ErrorCode,
 		CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(),
 	}
@@ -294,10 +321,12 @@ func (d *sqlDB) SetPersistentEnabled(ctx context.Context, workspaceID, id string
 	var ok bool
 	err := d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ok = false
-		// Lock the row: a no-op write first so SQLite takes the
-		// writer lock before the read.
-		if err := tx.Exec("UPDATE persistent_instances SET last_epoch = last_epoch WHERE id = ?", id).Error; err != nil {
-			return err
+		// Lock the row: SQLite needs a no-op write before reading to
+		// upgrade to a writer lock; PostgreSQL uses SELECT FOR UPDATE.
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE persistent_instances SET last_epoch = last_epoch WHERE id = ?", id).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[persistentInstanceRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND workspace_id = ?", id, workspaceID).Take(ctx)
@@ -339,7 +368,7 @@ func validNode(n *store.ServingNode) error {
 		len(n.NodeID) > 128 || len(n.BootID) > 128 {
 		return fmt.Errorf("%w: node/boot/addr required", store.ErrInvalidServingRecord)
 	}
-	if n.Capacity < 1 || n.Capacity > 128 {
+	if n.Capacity < 1 || n.Capacity > store.MaxNodeCapacity {
 		return fmt.Errorf("%w: capacity out of bounds", store.ErrInvalidServingRecord)
 	}
 	return nil
@@ -359,8 +388,10 @@ func (d *sqlDB) RegisterServingNode(ctx context.Context, n *store.ServingNode, n
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&ph).Error; err != nil {
 			return mapWriteErr(err)
 		}
-		if err := tx.Exec("UPDATE serving_nodes SET incarnation = incarnation WHERE node_id = ?", n.NodeID).Error; err != nil {
-			return err
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE serving_nodes SET incarnation = incarnation WHERE node_id = ?", n.NodeID).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[servingNodeRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("node_id = ?", n.NodeID).Take(ctx)
@@ -406,13 +437,13 @@ func (d *sqlDB) RegisterServingNode(ctx context.Context, n *store.ServingNode, n
 		if err := tx.Model(&servingNodeRow{}).Where("node_id = ?", n.NodeID).
 			Updates(map[string]any{
 				"boot_id": n.BootID, "addr": n.Addr, "incarnation": inc,
-				"capacity": n.Capacity, "heartbeat_until": n.HeartbeatUntil.UTC(),
+				"capacity": n.Capacity, "draining": false, "heartbeat_until": n.HeartbeatUntil.UTC(),
 				"updated_at": now.UTC(),
 			}).Error; err != nil {
 			return err
 		}
 		row.BootID, row.Addr, row.Incarnation = n.BootID, n.Addr, inc
-		row.Capacity, row.HeartbeatUntil, row.UpdatedAt = n.Capacity, n.HeartbeatUntil.UTC(), now.UTC()
+		row.Capacity, row.Draining, row.HeartbeatUntil, row.UpdatedAt = n.Capacity, false, n.HeartbeatUntil.UTC(), now.UTC()
 		out = row.toDomain()
 		return nil
 	})
@@ -426,18 +457,27 @@ func (d *sqlDB) HeartbeatServingNode(ctx context.Context, f store.ServingNodeFen
 	if !until.After(now) {
 		return false, fmt.Errorf("%w: heartbeat must be in the future", store.ErrInvalidServingRecord)
 	}
-	if capacity < 1 || capacity > 128 {
+	if capacity < 1 || capacity > store.MaxNodeCapacity {
 		return false, fmt.Errorf("%w: capacity out of bounds", store.ErrInvalidServingRecord)
 	}
-	// Exact current tuple only: an old boot or stale incarnation
-	// cannot refresh, but a still-current boot may return after a
-	// liveness gap.
+	// Exact current tuple only and never refresh a draining worker as eligible.
 	res := d.g.WithContext(ctx).Exec(
 		"UPDATE serving_nodes SET "+
 			"heartbeat_until = CASE WHEN heartbeat_until < ? THEN ? ELSE heartbeat_until END, "+
 			"capacity = ?, updated_at = ? "+
+			"WHERE node_id = ? AND boot_id = ? AND incarnation = ? AND draining = ?",
+		until.UTC(), until.UTC(), capacity, now.UTC(), f.NodeID, f.BootID, f.Incarnation, false)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
+func (d *sqlDB) DrainServingNode(ctx context.Context, f store.ServingNodeFence, now time.Time) (bool, error) {
+	res := d.g.WithContext(ctx).Exec(
+		"UPDATE serving_nodes SET draining = ?, updated_at = ? "+
 			"WHERE node_id = ? AND boot_id = ? AND incarnation = ?",
-		until.UTC(), until.UTC(), capacity, now.UTC(), f.NodeID, f.BootID, f.Incarnation)
+		true, now.UTC(), f.NodeID, f.BootID, f.Incarnation)
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -446,7 +486,7 @@ func (d *sqlDB) HeartbeatServingNode(ctx context.Context, f store.ServingNodeFen
 
 func (d *sqlDB) ListServingNodes(ctx context.Context, now time.Time) ([]*store.ServingNode, error) {
 	rows, err := gorm.G[servingNodeRow](d.g).
-		Where("heartbeat_until > ?", now.UTC()).Order("node_id ASC").Find(ctx)
+		Where("heartbeat_until > ? AND draining = ?", now.UTC(), false).Order("node_id ASC").Find(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -457,13 +497,35 @@ func (d *sqlDB) ListServingNodes(ctx context.Context, now time.Time) ([]*store.S
 	return out, nil
 }
 
+func (d *sqlDB) CountNodeServingReplicas(ctx context.Context, now time.Time) (map[string]int, error) {
+	type row struct {
+		NodeID string `gorm:"column:node_id"`
+		Cnt    int    `gorm:"column:cnt"`
+	}
+	var rows []row
+	err := d.g.WithContext(ctx).Raw(
+		"SELECT node_id, COUNT(*) AS cnt FROM serving_replicas "+
+			"WHERE lease_until > ? AND state IN (?, ?) GROUP BY node_id",
+		now.UTC(), store.ServingReplicaPreparing, store.ServingReplicaReady).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(rows))
+	for _, r := range rows {
+		out[r.NodeID] = r.Cnt
+	}
+	return out, nil
+}
+
 // --- replicas ---
 
 // lockNode locks the node row and returns its current domain value.
 // The caller supplies the tx.
 func lockNode(ctx context.Context, tx *gorm.DB, nodeID string) (*servingNodeRow, error) {
-	if err := tx.Exec("UPDATE serving_nodes SET incarnation = incarnation WHERE node_id = ?", nodeID).Error; err != nil {
-		return nil, err
+	if isSQLiteDB(tx) {
+		if err := tx.Exec("UPDATE serving_nodes SET incarnation = incarnation WHERE node_id = ?", nodeID).Error; err != nil {
+			return nil, err
+		}
 	}
 	row, err := gorm.G[servingNodeRow](tx, clause.Locking{Strength: "UPDATE"}).
 		Where("node_id = ?", nodeID).Take(ctx)
@@ -474,8 +536,10 @@ func lockNode(ctx context.Context, tx *gorm.DB, nodeID string) (*servingNodeRow,
 }
 
 func lockInstance(ctx context.Context, tx *gorm.DB, id string) (*persistentInstanceRow, error) {
-	if err := tx.Exec("UPDATE persistent_instances SET last_epoch = last_epoch WHERE id = ?", id).Error; err != nil {
-		return nil, err
+	if isSQLiteDB(tx) {
+		if err := tx.Exec("UPDATE persistent_instances SET last_epoch = last_epoch WHERE id = ?", id).Error; err != nil {
+			return nil, err
+		}
 	}
 	row, err := gorm.G[persistentInstanceRow](tx, clause.Locking{Strength: "UPDATE"}).
 		Where("id = ?", id).Take(ctx)
@@ -501,6 +565,9 @@ func (d *sqlDB) ClaimServingReplica(ctx context.Context, c store.ServingReplicaC
 			return err
 		}
 		if node.BootID != c.BootID || node.Incarnation != c.NodeIncarnation {
+			return store.ErrConflict
+		}
+		if node.Draining {
 			return store.ErrConflict
 		}
 		if !node.HeartbeatUntil.After(c.Now) {
@@ -564,7 +631,8 @@ func (d *sqlDB) ClaimServingReplica(ctx context.Context, c store.ServingReplicaC
 		}
 		if err := tx.Model(&persistentInstanceRow{}).Where("id = ?", c.InstanceID).
 			Updates(map[string]any{
-				"last_epoch": inst.LastEpoch + 1, "updated_at": c.Now.UTC(),
+				"last_epoch": inst.LastEpoch + 1, "scheduling_state": "scheduled",
+				"last_scheduled_at": c.Now.UTC(), "updated_at": c.Now.UTC(),
 			}).Error; err != nil {
 			return err
 		}
@@ -605,11 +673,11 @@ func (d *sqlDB) ListNodeServingReplicas(ctx context.Context, f store.ServingNode
 			"WHERE r.node_id = ? AND r.boot_id = ? AND r.node_incarnation = ? "+
 			"AND r.lease_until > ? AND r.state IN (?, ?) "+
 			"AND i.enabled = ? AND i.generation = r.generation AND i.release_id = r.release_id "+
-			"AND n.boot_id = ? AND n.incarnation = ? AND n.heartbeat_until > ? "+
-			"ORDER BY r.id ASC LIMIT 128",
+			"AND n.boot_id = ? AND n.incarnation = ? AND n.heartbeat_until > ? AND n.draining = ? "+
+			"ORDER BY r.id ASC LIMIT 4096",
 		f.NodeID, f.BootID, f.Incarnation, now.UTC(),
 		store.ServingReplicaPreparing, store.ServingReplicaReady, true,
-		f.BootID, f.Incarnation, now.UTC()).Scan(&rows).Error
+		f.BootID, f.Incarnation, now.UTC(), false).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -689,6 +757,110 @@ func (d *sqlDB) RenewServingReplica(ctx context.Context, f store.ServingReplicaF
 		return nil
 	})
 	return ok, err
+}
+
+// RenewServingReplicasBatch renews a worker's live replicas in a single
+// transaction with O(1) SQL statements regardless of replica count.
+func (d *sqlDB) RenewServingReplicasBatch(ctx context.Context, nodeFence store.ServingNodeFence, fences []store.ServingReplicaFence, now, until time.Time) (map[string]bool, error) {
+	if !until.After(now) {
+		return nil, fmt.Errorf("%w: until must be in the future", store.ErrInvalidServingRecord)
+	}
+	renewed := map[string]bool{}
+	if len(fences) == 0 {
+		return renewed, nil
+	}
+	byID := make(map[string]store.ServingReplicaFence, len(fences))
+	ids := make([]string, 0, len(fences))
+	for _, f := range fences {
+		if f.NodeID != nodeFence.NodeID || f.BootID != nodeFence.BootID || f.NodeIncarnation != nodeFence.Incarnation {
+			continue
+		}
+		if _, dup := byID[f.ReplicaID]; !dup {
+			byID[f.ReplicaID] = f
+			ids = append(ids, f.ReplicaID)
+		}
+	}
+	if len(ids) == 0 {
+		return renewed, nil
+	}
+	err := d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		node, err := lockNode(ctx, tx, nodeFence.NodeID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if node.BootID != nodeFence.BootID || node.Incarnation != nodeFence.Incarnation ||
+			node.Draining || !node.HeartbeatUntil.After(now) {
+			return nil
+		}
+		if until.After(node.HeartbeatUntil) {
+			return fmt.Errorf("%w: until exceeds node heartbeat", store.ErrInvalidServingRecord)
+		}
+		var rows []servingReplicaRow
+		if err := tx.Where("id IN ?", ids).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		instIDSet := map[string]bool{}
+		instIDs := make([]string, 0, len(rows))
+		for _, r := range rows {
+			if !instIDSet[r.InstanceID] {
+				instIDSet[r.InstanceID] = true
+				instIDs = append(instIDs, r.InstanceID)
+			}
+		}
+		var instRows []persistentInstanceRow
+		if err := tx.Where("id IN ?", instIDs).Find(&instRows).Error; err != nil {
+			return err
+		}
+		instByID := make(map[string]*persistentInstanceRow, len(instRows))
+		for i := range instRows {
+			instByID[instRows[i].ID] = &instRows[i]
+		}
+		var extendIDs []string
+		for _, r := range rows {
+			f, ok := byID[r.ID]
+			if !ok {
+				continue
+			}
+			if r.InstanceID != f.InstanceID || r.NodeID != f.NodeID || r.BootID != f.BootID ||
+				r.NodeIncarnation != f.NodeIncarnation || r.Epoch != f.Epoch ||
+				r.Generation != f.Generation || r.ReleaseID != f.ReleaseID {
+				continue
+			}
+			if r.State != store.ServingReplicaPreparing && r.State != store.ServingReplicaReady {
+				continue
+			}
+			if r.Retiring || !r.LeaseUntil.After(now) {
+				continue
+			}
+			inst := instByID[r.InstanceID]
+			if inst == nil || !inst.Enabled || inst.Generation != f.Generation || inst.ReleaseID != f.ReleaseID {
+				continue
+			}
+			renewed[r.ID] = true
+			if until.After(r.LeaseUntil) {
+				extendIDs = append(extendIDs, r.ID)
+			}
+		}
+		if len(extendIDs) > 0 {
+			if err := tx.Model(&servingReplicaRow{}).Where("id IN ?", extendIDs).
+				Updates(map[string]any{
+					"lease_until": until.UTC(), "updated_at": now.UTC(),
+				}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return renewed, nil
 }
 
 func (d *sqlDB) ReportServingReplica(ctx context.Context, f store.ServingReplicaFence, state, errorCode string, now time.Time) (bool, error) {
@@ -865,29 +1037,27 @@ func (d *sqlDB) InsertServingAuditEvents(ctx context.Context, evs []store.AuditE
 	if len(evs) == 0 {
 		return nil
 	}
-	return d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, e := range evs {
-			if !e.Decision.Valid() || !e.Phase.Valid() || !e.Capability.Valid() {
-				return fmt.Errorf("gormstore: invalid audit decision/phase/capability %q/%q/%q",
-					e.Decision, e.Phase, e.Capability)
-			}
-			if e.ID == "" {
-				return fmt.Errorf("gormstore: audit event id required")
-			}
-			if e.WorkspaceID == "" {
-				return fmt.Errorf("gormstore: audit event %s workspace_id required", e.ID)
-			}
-			row := auditRow{
-				ID: e.ID, Ts: e.Ts.UTC(), UserID: e.UserID,
-				InstanceID: e.InstanceID, WorkspaceID: e.WorkspaceID, ExecID: e.ExecID,
-				Capability: string(e.Capability), Op: string(e.Op),
-				Args: e.Args, Phase: string(e.Phase), Decision: string(e.Decision),
-				Reason: e.Reason, Error: e.Error, DurationMs: e.DurationMs,
-			}
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
-				return err
-			}
+	rows := make([]auditRow, 0, len(evs))
+	for _, e := range evs {
+		if !e.Decision.Valid() || !e.Phase.Valid() || !e.Capability.Valid() {
+			return fmt.Errorf("gormstore: invalid audit decision/phase/capability %q/%q/%q",
+				e.Decision, e.Phase, e.Capability)
 		}
-		return nil
+		if e.ID == "" {
+			return fmt.Errorf("gormstore: audit event id required")
+		}
+		if e.WorkspaceID == "" {
+			return fmt.Errorf("gormstore: audit event %s workspace_id required", e.ID)
+		}
+		rows = append(rows, auditRow{
+			ID: e.ID, Ts: e.Ts.UTC(), UserID: e.UserID,
+			InstanceID: e.InstanceID, WorkspaceID: e.WorkspaceID, ExecID: e.ExecID,
+			Capability: string(e.Capability), Op: string(e.Op),
+			Args: e.Args, Phase: string(e.Phase), Decision: string(e.Decision),
+			Reason: e.Reason, Error: e.Error, DurationMs: e.DurationMs,
+		})
+	}
+	return d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, auditInsertBatchSize).Error
 	})
 }

@@ -265,8 +265,8 @@ func TestReconcilePoolFillsNodes(t *testing.T) {
 		t.Fatalf("pool grew: %d", len(rows))
 	}
 
-	// A third worker joins: only its replica is added; existing ids
-	// and leases are untouched.
+	// A third worker joins: existing app already meets default max_replicas=2,
+	// so w3 is NOT turned into a full-mesh member and existing leases stay untouched.
 	registerNode(t, st, clk, "w3", "b1", "10.0.0.3:8090", 30*time.Second)
 	before := map[string]time.Time{}
 	for _, r := range poolRows(t, st, inst.ID, clk) {
@@ -276,27 +276,18 @@ func TestReconcilePoolFillsNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = poolRows(t, st, inst.ID, clk)
-	if len(rows) != 3 {
-		t.Fatalf("pool after join: %d", len(rows))
+	if len(rows) != 2 {
+		t.Fatalf("bounded pool grew beyond max_replicas=2 after join: %d", len(rows))
 	}
 	for _, r := range rows {
-		if old, ok := before[r.ID]; ok && !r.LeaseUntil.Equal(old) {
-			t.Fatalf("existing lease moved: %+v", r)
+		if old, ok := before[r.ID]; !ok || !r.LeaseUntil.Equal(old) {
+			t.Fatalf("existing lease changed: %+v", r)
 		}
-	}
-	var w3 *store.ServingReplica
-	for _, r := range rows {
-		if r.NodeID == "w3" {
-			w3 = r
-		}
-	}
-	if w3 == nil || w3.Epoch != 3 {
-		t.Fatalf("w3 replica: %+v", w3)
 	}
 
 	// Node loss removes only eligibility: w2's heartbeat dies, its
 	// replica row stays exactly as claimed in the store, and a NEW
-	// instance never gets a w2 replica.
+	// instance never gets a w2 replica (it lands on live w1 and w3).
 	var w2rep *store.ServingReplica
 	for _, r := range poolRows(t, st, inst.ID, clk) {
 		if r.NodeID == "w2" {
@@ -346,7 +337,7 @@ func TestReconcilePoolConcurrentSchedulers(t *testing.T) {
 	registerNode(t, st, clk, "w3", "b1", "10.0.0.3:8090", 30*time.Second)
 
 	// Two independent scheduler objects reconcile the same store —
-	// CAS converges them to exactly one replica per node.
+	// CAS converges them to bounded max_replicas=2 with at most one per node.
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
@@ -363,8 +354,8 @@ func TestReconcilePoolConcurrentSchedulers(t *testing.T) {
 	}
 	wg.Wait()
 	rows := poolRows(t, st, inst.ID, clk)
-	if len(rows) != 3 {
-		t.Fatalf("converged pool: %d", len(rows))
+	if len(rows) != 2 {
+		t.Fatalf("converged bounded pool: %d want 2", len(rows))
 	}
 	perNode := map[string]int{}
 	for _, r := range rows {
@@ -373,6 +364,89 @@ func TestReconcilePoolConcurrentSchedulers(t *testing.T) {
 	for node, n := range perNode {
 		if n != 1 {
 			t.Fatalf("node %s has %d replicas", node, n)
+		}
+	}
+}
+
+func TestBoundedPlacementScalesCapacityWithWorkersAndDraining(t *testing.T) {
+	st := openStore(t)
+	clk := newClock()
+	sch := newSched(t, st, clk)
+	rel := seedRelease(t, st)
+	ctx := context.Background()
+
+	// Capacity > 128 is accepted (fixed 128 schema ceiling removed).
+	if _, err := st.RegisterServingNode(ctx, &store.ServingNode{
+		NodeID: "big", BootID: "b1", Addr: "10.0.9.1:8090", Capacity: 512,
+		HeartbeatUntil: clk.Now().Add(30 * time.Second),
+	}, clk.Now()); err != nil {
+		t.Fatalf("capacity 512 rejected: %v", err)
+	}
+	// Mark "big" draining immediately: it must never receive any replica even before heartbeat expiry.
+	if ok, err := st.DrainServingNode(ctx, store.ServingNodeFence{NodeID: "big", BootID: "b1", Incarnation: 1}, clk.Now()); !ok || err != nil {
+		t.Fatalf("drain big: ok=%v err=%v", ok, err)
+	}
+
+	// Two workers with capacity 2 each -> total 4 slots. Create 4 apps with max_replicas=1.
+	for i := 1; i <= 2; i++ {
+		if _, err := st.RegisterServingNode(ctx, &store.ServingNode{
+			NodeID: fmt.Sprintf("w%d", i), BootID: "b1", Addr: fmt.Sprintf("10.0.1.%d:8090", i), Capacity: 2,
+			HeartbeatUntil: clk.Now().Add(30 * time.Second),
+		}, clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var apps []*store.PersistentInstance
+	for i := 0; i < 4; i++ {
+		in := &store.PersistentInstance{
+			WorkspaceID: "ws_1", UserID: "usr_1", ReleaseID: rel.ID,
+			Enabled: true, MinReplicas: 1, MaxReplicas: 1,
+			CreatedAt: clk.Now(), UpdatedAt: clk.Now(),
+		}
+		if err := st.CreatePersistentInstance(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		apps = append(apps, in)
+	}
+	if err := sch.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range apps {
+		rows := poolRows(t, st, a.ID, clk)
+		if len(rows) != 1 || rows[0].NodeID == "big" {
+			t.Fatalf("app %s rows: %+v", a.ID, rows)
+		}
+	}
+
+	// Add worker 3 (capacity 2) and 2 more apps: total distinct running apps grows to 6
+	// without disturbing the original 4 apps!
+	if _, err := st.RegisterServingNode(ctx, &store.ServingNode{
+		NodeID: "w3", BootID: "b1", Addr: "10.0.1.3:8090", Capacity: 2,
+		HeartbeatUntil: clk.Now().Add(30 * time.Second),
+	}, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 4; i < 6; i++ {
+		in := &store.PersistentInstance{
+			WorkspaceID: "ws_1", UserID: "usr_1", ReleaseID: rel.ID,
+			Enabled: true, MinReplicas: 1, MaxReplicas: 1,
+			CreatedAt: clk.Now(), UpdatedAt: clk.Now(),
+		}
+		if err := st.CreatePersistentInstance(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		apps = append(apps, in)
+	}
+	if err := sch.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range apps {
+		rows := poolRows(t, st, a.ID, clk)
+		if len(rows) != 1 {
+			t.Fatalf("app %d (%s) expected 1 replica, got %d", i, a.ID, len(rows))
+		}
+		if i >= 4 && rows[0].NodeID != "w3" {
+			t.Fatalf("new app %d expected placement on new worker w3, got %s", i, rows[0].NodeID)
 		}
 	}
 }
@@ -420,6 +494,10 @@ func (f *poolFakeStore) ListServingNodes(context.Context, time.Time) ([]*store.S
 	return f.nodes, nil
 }
 
+func (f *poolFakeStore) CountNodeServingReplicas(context.Context, time.Time) (map[string]int, error) {
+	return map[string]int{}, nil
+}
+
 func (f *poolFakeStore) ListPersistentInstances(_ context.Context, after string, limit int) ([]*store.PersistentInstance, error) {
 	out := []*store.PersistentInstance{}
 	for _, in := range f.insts {
@@ -461,6 +539,14 @@ func (f *poolFakeStore) ClaimServingReplica(_ context.Context, c store.ServingRe
 		NodeID: c.NodeID, Epoch: c.ExpectedEpoch + 1,
 		State: store.ServingReplicaPreparing, LeaseUntil: c.LeaseUntil,
 	}, nil
+}
+
+func (f *poolFakeStore) GetWorkspace(context.Context, string) (*store.Workspace, error) {
+	return &store.Workspace{}, nil
+}
+
+func (f *poolFakeStore) GetUser(context.Context, string) (*store.User, error) {
+	return &store.User{}, nil
 }
 
 func fakeNode(clk *testClock, id string, ip int) *store.ServingNode {

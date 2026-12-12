@@ -93,7 +93,12 @@ def test_secrets(server):
         assert any(s["id"] == sec["id"] for s in c.list_secrets())
 
         with pytest.raises(CalcsideError) as ei:
-            c.create_secret("SDK_TEST_TOKEN", "x")
+            c.create_secret("SDK_TEST_NO_DOMAIN", "x")
+        assert ei.value.status == 400
+        assert ei.value.code == "bad_secret"
+
+        with pytest.raises(CalcsideError) as ei:
+            c.create_secret("SDK_TEST_TOKEN", "x", allowed_domains=["api.example.com"])
         assert ei.value.status == 409
 
         upd = c.update_secret(sec["id"], allowed_domains=["*.example.com"])
@@ -142,22 +147,34 @@ def test_client_paths_in_openapi(server):
 
 @pytest.mark.parametrize("selection", [None, [], ["builtin.block_private_network"]])
 def test_network_policy_selection(server, selection):
+    host_port = server.removeprefix("http://")
     with Client(base_url=server) as c:
-        spec = {"capabilities": {"net": {}}}
+        spec = {
+            "capabilities": {"net": {"allow_hosts": [host_port, "169.254.169.254"]}}
+        }
         if selection is not None:
             spec["policies"] = selection
         inst = c.create_instance(spec)
         try:
-            expected = [] if selection is None else selection
+            expected = (
+                ["builtin.block_private_network"] if selection is None else selection
+            )
             assert inst["spec"]["policies"] == expected
-            r = c.exec(inst["id"], f'print(net.get("{server}/healthz")["status"])')
-            if expected:
-                assert r.error is not None
-                assert r.error.type == "policy_denied"
-                assert "builtin.block_private_network" in r.error.message
-            else:
-                assert r.error is None
-                assert r.output == "200\n"
+            # Non-exempt metadata/link-local addresses are always blocked at dial time.
+            blocked = c.exec(
+                inst["id"],
+                'print(net.get("http://169.254.169.254/latest/meta-data/")["status"])',
+            )
+            assert blocked.error is not None
+            assert blocked.error.type == "policy_denied"
+            assert "builtin.block_private_network" in blocked.error.message
+
+            # Operator-exempted 127.0.0.1/32 with explicit host:port succeeds.
+            allowed = c.exec(
+                inst["id"], f'print(net.get("{server}/healthz")["status"])'
+            )
+            assert allowed.error is None
+            assert allowed.output == "200\n"
         finally:
             c.delete_instance(inst["id"])
 
@@ -270,8 +287,7 @@ def test_application_release_lifecycle(server):
             app_id,
             {
                 "name": "Greet hex",
-                "input": {"who": "hex"},
-                "expected_output": {"greet": "hex"},
+                "code": 'if main({"who": "hex"}) != {"greet": "hex"}:\n    fail("unexpected greeting")\n',
             },
         )
         listed = c.list_test_cases(app_id)

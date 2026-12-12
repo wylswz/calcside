@@ -36,13 +36,17 @@ func builtinPolicy(name string) *Policy {
 }
 
 type Service struct {
-	st     store.Store
-	access *access.Checker
+	st                      store.Store
+	access                  *access.Checker
+	maxPoliciesPerWorkspace int
 }
 
 func New(st store.Store, ac *access.Checker) *Service {
-	return &Service{st: st, access: ac}
+	return &Service{st: st, access: ac, maxPoliciesPerWorkspace: store.DefaultMaxPoliciesPerWorkspace}
 }
+
+// SetMaxPoliciesPerWorkspace overrides the workspace policy count limit.
+func (s *Service) SetMaxPoliciesPerWorkspace(n int) { s.maxPoliciesPerWorkspace = n }
 
 func (s *Service) List(ctx context.Context, a service.Actor) ([]*Policy, error) {
 	if err := s.access.Workspace(ctx, a, a.WorkspaceID, access.View); err != nil {
@@ -91,6 +95,15 @@ func (s *Service) Create(ctx context.Context, a service.Actor, name, src string)
 	}
 	if err := rego.Validate(src); err != nil {
 		return nil, service.Errf(types.ErrCodeBadPolicy, "%s", err.Error())
+	}
+	if s.maxPoliciesPerWorkspace > 0 {
+		n, err := s.st.CountWorkspacePolicies(ctx, a.WorkspaceID)
+		if err != nil {
+			return nil, service.Internal(err)
+		}
+		if n >= s.maxPoliciesPerWorkspace {
+			return nil, service.Errf(types.ErrCodeTooMany, "workspace policy limit reached")
+		}
 	}
 	pol := &store.Policy{UserID: a.UserID, WorkspaceID: a.WorkspaceID, Name: name, Rego: src}
 	if err := s.st.CreatePolicy(ctx, pol); err != nil {
@@ -157,7 +170,7 @@ func (s *Service) Delete(ctx context.Context, a service.Actor, id string) error 
 	if err != nil {
 		return err
 	}
-	if err := s.st.DeletePolicy(ctx, pol.ID); err != nil {
+	if err := s.st.DeletePolicy(ctx, pol.WorkspaceID, pol.ID); err != nil {
 		return service.Internal(err)
 	}
 	return nil

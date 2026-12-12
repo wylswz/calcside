@@ -16,6 +16,7 @@ import (
 	"calcside/internal/capability"
 	"calcside/internal/node"
 	"calcside/internal/runtime"
+	"calcside/internal/types"
 )
 
 const childEnv = "CALCSIDE_SUBPROC_TEST_CHILD"
@@ -252,14 +253,14 @@ func TestBadSpecKillsChild(t *testing.T) {
 func TestNetworkPolicyThroughChild(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "ok") }))
 	defer target.Close()
+	authority := strings.TrimPrefix(target.URL, "http://")
 	s := newSupervisor(t, nil)
 	for _, tc := range []struct {
 		id, spec string
-		blocked  bool
 	}{
-		{"default", `{"capabilities":{"net":{}}}`, false},
-		{"selected", `{"capabilities":{"net":{}},"policies":["builtin.block_private_network"]}`, true},
-		{"none", `{"capabilities":{"net":{}},"policies":[]}`, false},
+		{"default", fmt.Sprintf(`{"capabilities":{"net":{"allow_hosts":[%q]}}}`, authority)},
+		{"selected", fmt.Sprintf(`{"capabilities":{"net":{"allow_hosts":[%q]}},"policies":["builtin.block_private_network"]}`, authority)},
+		{"none", fmt.Sprintf(`{"capabilities":{"net":{"allow_hosts":[%q]}},"policies":[]}`, authority)},
 	} {
 		_, err := s.Create(context.Background(), &runtime.CreateRequest{InstanceID: tc.id, Owner: owner, Spec: []byte(tc.spec), ExpiresAt: time.Now().Add(time.Hour)})
 		if err != nil {
@@ -269,12 +270,8 @@ func TestNetworkPolicyThroughChild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tc.blocked {
-			if resp.Result.Error == nil || !strings.Contains(resp.Result.Error.Message, runtime.BlockPrivateNetworkPolicy) {
-				t.Fatalf("expected child policy denial: %+v", resp)
-			}
-		} else if resp.Result.Error != nil || resp.Result.Output != "ok\n" {
-			t.Fatalf("explicit empty list lost through child: %+v", resp)
+		if resp.Result.Error == nil || !strings.Contains(resp.Result.Error.Message, runtime.BlockPrivateNetworkPolicy) {
+			t.Fatalf("%s: expected mandatory child policy denial: %+v", tc.id, resp)
 		}
 	}
 }
@@ -377,31 +374,102 @@ func TestCreateCloseRace(t *testing.T) {
 	}
 }
 
-// instanceEnvironment must strip every control credential key — never
-// pass them to a child even when they arrive via Options.Env.
-func TestInstanceEnvironmentStripsCredentials(t *testing.T) {
-	in := []string{
-		"PATH=/bin",
+// instanceEnvironment must apply a strict allowlist to parent env, drop
+// control-plane/cloud/Kubernetes variables even from Options.Env, and
+// always inject bounded GOMEMLIMIT and GOMAXPROCS.
+func TestInstanceEnvironmentAllowlistAndBounds(t *testing.T) {
+	parent := []string{
+		"PATH=/usr/bin:/bin",
+		"TZ=UTC",
+		"GORACE=atexit_sleep_ms=0",
+		"KUBERNETES_SERVICE_HOST=10.96.0.1",
+		"KUBERNETES_SERVICE_PORT=443",
+		"GOOGLE_APPLICATION_CREDENTIALS=/var/run/secrets/gcp.json",
+		"AWS_SECRET_ACCESS_KEY=do-not-leak",
 		"CALCSIDE_WORKER_SHARED_KEY=do-not-leak",
-		"GORACE=x",
-		"CALCSIDE_API_ADDR=do-not-leak",
-		"CALCSIDE_SUBPROC_TEST_CHILD=1",
-		"CALCSIDE_SECRET_KEY=do-not-leak",
-		"CALCSIDE_NODE_ID=do-not-leak",
-		"CALCSIDE_NODE_ID_FILE=do-not-leak",
-		"CALCSIDE_WORKER_SHARED_KEY=dupe",
+		"CALCSIDE_API_ADDR=http://internal:8081",
+		"CALCSIDE_DATABASE_URL=postgres://secret",
+		"UNEXPECTED_OPERATOR_VAR=do-not-leak",
 	}
-	out := instanceEnvironment(in)
-	var names []string
+	extra := []string{
+		"CALCSIDE_SUBPROC_TEST_CHILD=1",
+		"CALCSIDE_WORKER_SHARED_KEY=do-not-leak-extra",
+		"KUBERNETES_TOKEN=do-not-leak-extra",
+		"GOOGLE_CLOUD_PROJECT=do-not-leak-extra",
+	}
+	out := instanceEnvironment(parent, extra, 128<<20, 1)
+	got := map[string]string{}
 	for _, e := range out {
-		name, _, _ := strings.Cut(e, "=")
-		names = append(names, name)
-		if strings.Contains(e, "do-not-leak") {
-			t.Fatalf("credential leaked into child env: %s", e)
+		k, v, ok := strings.Cut(e, "=")
+		if !ok {
+			t.Fatalf("malformed env entry %q", e)
+		}
+		if strings.Contains(v, "do-not-leak") {
+			t.Fatalf("sensitive value leaked into child env: %s", e)
+		}
+		got[k] = v
+	}
+	for _, forbidden := range []string{
+		"KUBERNETES_SERVICE_HOST",
+		"KUBERNETES_SERVICE_PORT",
+		"KUBERNETES_TOKEN",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GOOGLE_CLOUD_PROJECT",
+		"AWS_SECRET_ACCESS_KEY",
+		"CALCSIDE_WORKER_SHARED_KEY",
+		"CALCSIDE_API_ADDR",
+		"CALCSIDE_DATABASE_URL",
+		"UNEXPECTED_OPERATOR_VAR",
+	} {
+		if _, exists := got[forbidden]; exists {
+			t.Fatalf("forbidden env %q present in child env: %v", forbidden, got)
 		}
 	}
-	want := []string{"PATH", "GORACE", "CALCSIDE_SUBPROC_TEST_CHILD"}
-	if fmt.Sprintf("%v", names) != fmt.Sprintf("%v", want) {
-		t.Fatalf("env order/set: %v", names)
+	if got["PATH"] != "/usr/bin:/bin" || got["TZ"] != "UTC" || got["GORACE"] != "atexit_sleep_ms=0" || got["CALCSIDE_SUBPROC_TEST_CHILD"] != "1" {
+		t.Fatalf("expected allowlisted vars missing: %v", got)
+	}
+	if got["GOMEMLIMIT"] != fmt.Sprintf("%d", 128<<20) {
+		t.Fatalf("GOMEMLIMIT=%q want %d", got["GOMEMLIMIT"], 128<<20)
+	}
+	if got["GOMAXPROCS"] != "1" {
+		t.Fatalf("GOMAXPROCS=%q want 1", got["GOMAXPROCS"])
+	}
+}
+
+func TestExecMemoryLimitIsolatedPerChild(t *testing.T) {
+	s := newSupervisor(t, func(o *Options) {
+		o.Child.Node.ExecMemoryLimit = 48 << 20
+	})
+	create(t, s, "hog")
+	create(t, s, "neighbor")
+
+	// Neighbor runs well below the heap limit.
+	resp, err := run(t, s, "neighbor", "n1", "print(1 + 2)")
+	if err != nil || resp.Result.Error != nil || resp.Result.Output != "3\n" {
+		t.Fatalf("neighbor pre-exec: err=%v res=%+v", err, resp)
+	}
+
+	// Hog allocates past 48 MiB and keeps spinning briefly so the 100ms
+	// heap watchdog fires and classifies the exec as memory_limit.
+	hogCode := `
+buf = []
+for i in range(16):
+  buf.append("x" * (4 << 20))
+s = 0
+for i in range(5000000):
+  s += i
+`
+	resp, err = run(t, s, "hog", "h1", hogCode)
+	if err != nil {
+		t.Fatalf("hog rpc error (expected classified memory_limit): %v", err)
+	}
+	if resp.Result.Error == nil || resp.Result.Error.Type != types.ErrMemoryLimit {
+		t.Fatalf("expected memory_limit for hog, got %+v", resp.Result)
+	}
+
+	// Neighboring instance process is completely unaffected.
+	resp, err = run(t, s, "neighbor", "n2", "print('still-alive')")
+	if err != nil || resp.Result.Error != nil || resp.Result.Output != "still-alive\n" {
+		t.Fatalf("neighbor post-hog: err=%v res=%+v", err, resp)
 	}
 }

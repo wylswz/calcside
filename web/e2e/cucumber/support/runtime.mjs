@@ -42,8 +42,10 @@ export async function startRuntime() {
   })
 
   const apiPort = await freePort()
+  const internalPort = await freePort()
   const workerPort = await freePort()
   const apiURL = `http://127.0.0.1:${apiPort}`
+  const internalURL = `http://127.0.0.1:${internalPort}`
   const workerAddr = `127.0.0.1:${workerPort}`
 
   let log = ''
@@ -87,6 +89,8 @@ export async function startRuntime() {
       db,
       '--addr',
       `127.0.0.1:${apiPort}`,
+      '--internal-addr',
+      `127.0.0.1:${internalPort}`,
       '--console-origin',
       apiURL,
       '--max-instances-per-user',
@@ -103,7 +107,7 @@ export async function startRuntime() {
       '--listen',
       workerAddr,
       '--api-addr',
-      apiURL,
+      internalURL,
       '--shared-key',
       key,
       '--node-id',

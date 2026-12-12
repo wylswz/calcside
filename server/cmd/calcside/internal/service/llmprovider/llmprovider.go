@@ -27,14 +27,18 @@ type ExtPinner interface {
 }
 
 type Service struct {
-	st     store.Store
-	access *access.Checker
-	pinner ExtPinner
+	st                       store.Store
+	access                   *access.Checker
+	pinner                   ExtPinner
+	maxProvidersPerWorkspace int
 }
 
 func New(st store.Store, ac *access.Checker, pinner ExtPinner) *Service {
-	return &Service{st: st, access: ac, pinner: pinner}
+	return &Service{st: st, access: ac, pinner: pinner, maxProvidersPerWorkspace: store.DefaultMaxLLMProvidersPerWorkspace}
 }
+
+// SetMaxProvidersPerWorkspace overrides the workspace LLM provider count limit.
+func (s *Service) SetMaxProvidersPerWorkspace(n int) { s.maxProvidersPerWorkspace = n }
 
 func (s *Service) List(ctx context.Context, a service.Actor) ([]*store.LLMProvider, error) {
 	lst, err := s.st.ListLLMProviders(ctx, a.WorkspaceID)
@@ -119,6 +123,15 @@ func (s *Service) Create(ctx context.Context, a service.Actor, name, source, sum
 	if err != nil {
 		return nil, err
 	}
+	if s.maxProvidersPerWorkspace > 0 {
+		n, err := s.st.CountWorkspaceLLMProviders(ctx, a.WorkspaceID)
+		if err != nil {
+			return nil, service.Internal(err)
+		}
+		if n >= s.maxProvidersPerWorkspace {
+			return nil, service.Errf(types.ErrCodeTooMany, "workspace llm provider limit reached")
+		}
+	}
 	p := &store.LLMProvider{UserID: a.UserID, WorkspaceID: a.WorkspaceID,
 		Name: name, Source: canonical, Sum: pinned, Models: models, Config: eff}
 	if err := s.st.CreateLLMProvider(ctx, p); err != nil {
@@ -173,7 +186,7 @@ func (s *Service) Delete(ctx context.Context, a service.Actor, id string) error 
 	if err != nil {
 		return err
 	}
-	if err := s.st.DeleteLLMProvider(ctx, p.ID); err != nil {
+	if err := s.st.DeleteLLMProvider(ctx, p.WorkspaceID, p.ID); err != nil {
 		return service.Internal(err)
 	}
 	return nil

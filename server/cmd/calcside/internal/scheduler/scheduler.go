@@ -152,18 +152,28 @@ func (s *Scheduler) Reconcile(ctx context.Context) error {
 	round := s.round
 	s.round++
 
-	nodes, err := s.o.Store.ListServingNodes(ctx, s.o.Now())
+	now := s.o.Now()
+	nodes, err := s.o.Store.ListServingNodes(ctx, now)
 	if err != nil {
 		return errInternal
 	}
+	loads, err := s.o.Store.CountNodeServingReplicas(ctx, now)
+	if err != nil {
+		return errInternal
+	}
+	if loads == nil {
+		loads = map[string]int{}
+	}
 	// Registered endpoints are already trusted — the shared key
 	// enrolled them at registration — so the stored address is used
-	// as-is after a defensive shape check.
+	// as-is after a defensive shape check. Draining nodes are never
+	// eligible candidates.
 	var candidates []*store.ServingNode
 	for _, n := range nodes {
-		if validStoredAddr(n.Addr) {
-			candidates = append(candidates, n)
+		if n.Draining || !n.HeartbeatUntil.After(now) || !validStoredAddr(n.Addr) {
+			continue
 		}
+		candidates = append(candidates, n)
 	}
 	// One pass processes at most one 200-row page so reconcile work is
 	// bounded; an empty tail page wraps the cursor once, then the next
@@ -190,11 +200,107 @@ func (s *Scheduler) Reconcile(ctx context.Context) error {
 			break
 		}
 		s.lastID = inst.ID
-		if err := s.ensureReplicas(ctx, inst, candidates, round, &attempts); err != nil {
+		if s.tenantSuspended(ctx, inst) {
+			continue
+		}
+		if err := s.ensureReplicas(ctx, inst, candidates, loads, round, &attempts); err != nil {
 			return ctxErr(ctx, err)
 		}
 	}
 	return nil
+}
+
+type tenantSuspensionReader interface {
+	GetUser(ctx context.Context, id string) (*store.User, error)
+	GetWorkspace(ctx context.Context, id string) (*store.Workspace, error)
+}
+
+func (s *Scheduler) tenantSuspended(ctx context.Context, inst *store.PersistentInstance) bool {
+	r, ok := s.o.Store.(tenantSuspensionReader)
+	if !ok || inst == nil {
+		return false
+	}
+	if inst.WorkspaceID != "" {
+		if w, err := r.GetWorkspace(ctx, inst.WorkspaceID); err == nil && w.SuspendedAt != nil {
+			return true
+		}
+	}
+	if inst.UserID != "" {
+		if u, err := r.GetUser(ctx, inst.UserID); err == nil && u.SuspendedAt != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// targetReplicas returns the bounded [min, max] replica target for inst.
+func targetReplicas(inst *store.PersistentInstance) (minR, maxR int) {
+	minR = inst.MinReplicas
+	if minR <= 0 {
+		minR = store.DefaultMinReplicas
+	}
+	maxR = inst.MaxReplicas
+	if maxR <= 0 {
+		maxR = store.DefaultMaxReplicas
+	}
+	if maxR < minR {
+		maxR = minR
+	}
+	return minR, maxR
+}
+
+// OrderedCandidatesByLoad returns eligible nodes ordered by least active
+// replica load first, breaking ties deterministically by rendezvous key for
+// instanceID (rotated by round only within equal load buckets when needed).
+func OrderedCandidatesByLoad(instanceID string, nodes []*store.ServingNode, loads map[string]int, round int) []*store.ServingNode {
+	if len(nodes) == 0 {
+		return nil
+	}
+	ordered := make([]*store.ServingNode, 0, len(nodes))
+	for _, n := range nodes {
+		if n.Draining {
+			continue
+		}
+		if loads[n.NodeID] >= n.Capacity {
+			continue
+		}
+		ordered = append(ordered, n)
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		li, lj := loads[ordered[i].NodeID], loads[ordered[j].NodeID]
+		if li != lj {
+			return li < lj
+		}
+		ki, kj := rendezvousKey(instanceID, ordered[i].NodeID), rendezvousKey(instanceID, ordered[j].NodeID)
+		for x := range ki {
+			if ki[x] != kj[x] {
+				return ki[x] > kj[x]
+			}
+		}
+		return ordered[i].NodeID < ordered[j].NodeID
+	})
+	// Rotate within each equal-load bucket by round so budget-limited passes
+	// cannot starve the tail of an equal-load prefix when prefix nodes conflict.
+	if round > 0 {
+		for start := 0; start < len(ordered); {
+			end := start + 1
+			load := loads[ordered[start].NodeID]
+			for end < len(ordered) && loads[ordered[end].NodeID] == load {
+				end++
+			}
+			n := end - start
+			if k := round % n; k > 0 {
+				bucket := append([]*store.ServingNode(nil), ordered[start:end]...)
+				copy(ordered[start:end-k], bucket[k:])
+				copy(ordered[end-k:end], bucket[:k])
+			}
+			start = end
+		}
+	}
+	return ordered
 }
 
 // OrderedCandidates returns nodes sorted by deterministic rendezvous
@@ -245,12 +351,11 @@ func (s *Scheduler) ClaimCandidate(ctx context.Context, inst *store.PersistentIn
 	})
 }
 
-// ensureReplicas places one replica on every live node that has no
-// unexpired non-terminal lease for this instance. Nodes are tried in
-// rendezvous order so capacity- or budget-limited passes prefer the
-// same winners; the epoch chains through successful claims and any
-// CAS conflict refreshes the instance row before the next candidate.
-func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentInstance, nodes []*store.ServingNode, round int, attempts *int) error {
+// ensureReplicas places bounded replicas (up to inst's max_replicas target,
+// default 2) on the least-loaded eligible non-draining workers with
+// deterministic rendezvous tie-breaking. Adding new workers does not fan
+// existing already-satisfied applications out into a full mesh.
+func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentInstance, nodes []*store.ServingNode, loads map[string]int, round int, attempts *int) error {
 	if !inst.Enabled || len(nodes) == 0 {
 		return nil
 	}
@@ -258,6 +363,7 @@ func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentIn
 	if inst.RetryAfter != nil && now.Before(*inst.RetryAfter) {
 		return nil
 	}
+	_, maxR := targetReplicas(inst)
 	// Unlocked snapshot of live leases: every nonterminal unexpired
 	// row blocks its node — across generations, boots and releases —
 	// matching the per-node block inside ClaimServingReplica.
@@ -265,21 +371,38 @@ func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentIn
 	if err != nil {
 		return errInternal
 	}
+	eligibleByID := make(map[string]*store.ServingNode, len(nodes))
+	for _, n := range nodes {
+		if !n.Draining && n.HeartbeatUntil.After(now) {
+			eligibleByID[n.NodeID] = n
+		}
+	}
 	blocked := make(map[string]bool, len(rows))
+	activeCount := 0
 	for _, r := range rows {
 		blocked[r.NodeID] = true
+		if r.Generation == inst.Generation && r.ReleaseID == inst.ReleaseID && !r.Retiring {
+			if n := eligibleByID[r.NodeID]; n != nil && n.BootID == r.BootID && n.Incarnation == r.NodeIncarnation {
+				activeCount++
+			}
+		}
 	}
-	ordered := OrderedCandidates(inst.ID, nodes, round)
+	if activeCount >= maxR {
+		return nil
+	}
+	need := maxR - activeCount
+	ordered := OrderedCandidatesByLoad(inst.ID, nodes, loads, round)
 	cur := inst
 	expected := inst.LastEpoch
+	placed := 0
 	for _, n := range ordered {
-		if *attempts >= maxClaimAttempts {
+		if placed >= need || *attempts >= maxClaimAttempts {
 			break
 		}
 		if blocked[n.NodeID] {
 			continue
 		}
-		if !n.HeartbeatUntil.After(now) {
+		if n.Draining || !n.HeartbeatUntil.After(now) || loads[n.NodeID] >= n.Capacity {
 			continue
 		}
 		(*attempts)++
@@ -289,6 +412,9 @@ func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentIn
 		}
 		if err == nil {
 			expected = rep.Epoch // chain the allocation for the next node
+			loads[n.NodeID]++
+			blocked[n.NodeID] = true
+			placed++
 			continue
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -297,7 +423,7 @@ func (s *Scheduler) ensureReplicas(ctx context.Context, inst *store.PersistentIn
 		if !errors.Is(err, store.ErrConflict) {
 			return errInternal
 		}
-		// CAS lost (peer claimed, node full, backoff or stale epoch):
+		// CAS lost (peer claimed, node full/draining, backoff or stale epoch):
 		// refresh the instance row and keep trying later candidates —
 		// the next pass heals anything still skipped.
 		fresh, gerr := s.o.Store.GetPersistentInstance(ctx, inst.WorkspaceID, inst.ID)

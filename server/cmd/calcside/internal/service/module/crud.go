@@ -26,6 +26,15 @@ func (s *Service) Create(ctx context.Context, a service.Actor, r CreateRequest) 
 	if err := s.checkSources(files); err != nil {
 		return nil, err
 	}
+	if s.o.MaxModulesPerWorkspace > 0 {
+		n, err := s.o.Store.CountWorkspaceModules(ctx, a.WorkspaceID)
+		if err != nil {
+			return nil, fail(err)
+		}
+		if n >= s.o.MaxModulesPerWorkspace {
+			return nil, service.Errf(types.ErrCodeTooMany, "workspace module limit reached")
+		}
+	}
 	m, err := store.NewModule(a.WorkspaceID, a.UserID, r.Name, r.Description, files, s.o.Now())
 	if err != nil {
 		return nil, fail(err)
@@ -42,15 +51,15 @@ func (s *Service) Get(ctx context.Context, a service.Actor, id string) (*View, e
 	if err != nil {
 		return nil, err
 	}
-	latest, err := s.latest(ctx, m.ID)
+	latest, err := s.latest(ctx, m.WorkspaceID, m.ID)
 	if err != nil {
 		return nil, err
 	}
 	return s.toView(ctx, m, latest), nil
 }
 
-func (s *Service) latest(ctx context.Context, id string) (*store.ModuleVersion, error) {
-	vers, err := s.o.Store.ListModuleVersions(ctx, id)
+func (s *Service) latest(ctx context.Context, workspaceID, id string) (*store.ModuleVersion, error) {
+	vers, err := s.o.Store.ListModuleVersions(ctx, workspaceID, id)
 	if err != nil {
 		return nil, service.Internal(err)
 	}
@@ -72,7 +81,7 @@ func (s *Service) List(ctx context.Context, a service.Actor) ([]*View, error) {
 	}
 	out := make([]*View, 0, len(rows))
 	for _, m := range rows {
-		latest, err := s.latest(ctx, m.ID)
+		latest, err := s.latest(ctx, m.WorkspaceID, m.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +137,7 @@ func (s *Service) Update(ctx context.Context, a service.Actor, id string, r Upda
 		return nil, fail(store.ErrModuleDraftConflict)
 	}
 	next.DraftVersion = m.DraftVersion + 1 // the store incremented it
-	latest, err := s.latest(ctx, id)
+	latest, err := s.latest(ctx, m.WorkspaceID, id)
 	if err != nil {
 		return nil, err
 	}

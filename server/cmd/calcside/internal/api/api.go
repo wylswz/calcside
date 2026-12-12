@@ -6,10 +6,15 @@ package api
 //go:generate go tool oapi-codegen -config ../../../../../api/oapi-server.yaml ../../../../../api/openapi.yaml
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"path"
 	"strings"
@@ -21,8 +26,10 @@ import (
 	"calcside/cmd/calcside/internal/api/gen"
 	"calcside/cmd/calcside/internal/artifact"
 	"calcside/cmd/calcside/internal/auth"
+	"calcside/cmd/calcside/internal/guardrails"
 	mcpapi "calcside/cmd/calcside/internal/mcp"
 	"calcside/cmd/calcside/internal/service/access"
+	adminsvc "calcside/cmd/calcside/internal/service/admin"
 	"calcside/cmd/calcside/internal/service/application"
 	auditsvc "calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
@@ -34,6 +41,7 @@ import (
 	"calcside/cmd/calcside/internal/service/sandbox"
 	"calcside/cmd/calcside/internal/service/vault"
 	workspacesvc "calcside/cmd/calcside/internal/service/workspace"
+	"calcside/internal/observability"
 	"calcside/internal/store"
 	"calcside/internal/types"
 )
@@ -53,18 +61,22 @@ type Deps struct {
 	Module      *modsvc.Service
 	Run         *runsvc.Service
 	Workspace   *workspacesvc.Service
+	Admin       *adminsvc.Service
 	Access      *access.Checker
 	Previews    *ArtifactPreviews
+	RateLimits  *RateLimitSet
 	// Render is the optional calcside-render client for MCP images
 	// (EP-0024); nil disables image output.
 	Render mcpapi.Renderer
 
-	Auth          *auth.Service
-	Basic         *auth.BasicLogin
-	Web           fs.FS       // static files served at /; nil for now
-	GoogleEnabled bool        // reported by /api/v1/auth/config
-	Dev           bool        // anonymous dev mode
-	Anonymous     *store.User // dev-mode anonymous principal's user
+	Auth           *auth.Service
+	Basic          *auth.BasicLogin
+	Web            fs.FS       // static files served at /; nil for now
+	GoogleEnabled  bool        // reported by /api/v1/auth/config
+	Dev            bool        // anonymous dev mode
+	Anonymous      *store.User // dev-mode anonymous principal's user
+	TrustedProxies []*net.IPNet
+	ReadyCheck     func(context.Context) error
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -77,14 +89,44 @@ func writeErr(w http.ResponseWriter, status int, code types.APIErrorCode, msg st
 	writeJSON(w, status, dto.ErrorEnvelope{Error: dto.APIError{Code: code, Message: msg}})
 }
 
-// requestLogger is a slog-based access log (replaces gin's default
-// stdout logger).
-func requestLogger() gin.HandlerFunc {
+// correlationAndLog attaches X-Request-Id and W3C traceparent to every request
+// context and response, logs structured request metadata (never cookies/tokens),
+// and records HTTP operational metrics.
+func correlationAndLog() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+		ctx, reqID, _, _ := observability.ExtractOrStartTrace(c.Request)
+		c.Request = c.Request.WithContext(ctx)
+		c.Writer.Header().Set(observability.HeaderRequestID, reqID)
+		if tp := observability.Traceparent(ctx); tp != "" {
+			c.Writer.Header().Set(observability.HeaderTraceparent, tp)
+		}
 		c.Next()
-		slog.Info("http", "method", c.Request.Method, "path", c.Request.URL.Path,
-			"status", c.Writer.Status(), "dur_ms", time.Since(start).Milliseconds())
+		dur := time.Since(start)
+		observability.DefaultMetrics.ObserveHTTP("api", c.Request.Method, c.Writer.Status(), dur)
+		slog.InfoContext(ctx, "http", "method", c.Request.Method, "path", c.Request.URL.Path,
+			"status", c.Writer.Status(), "dur_ms", dur.Milliseconds())
+	}
+}
+
+// redactingRecovery replaces gin.Recovery() so panics NEVER dump raw Cookie or
+// Authorization headers to stderr and always return a sanitized 500 with request_id.
+func redactingRecovery() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				ctx := c.Request.Context()
+				reqID := observability.RequestIDFromContext(ctx)
+				slog.ErrorContext(ctx, "panic recovered",
+					"method", c.Request.Method,
+					"path", c.Request.URL.Path,
+					"panic", rec,
+				)
+				writeErr(c.Writer, http.StatusInternalServerError, types.ErrCodeInternal, sanitizedInternalMessage(reqID))
+				c.Abort()
+			}
+		}()
+		c.Next()
 	}
 }
 
@@ -98,19 +140,63 @@ func (d Deps) authMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		// Interrupt resume also accepts its bound token as ?token=;
-		// cookie sessions on it still need CSRF like any mutation.
+		// Interrupt resume accepts its bound token via Authorization: Bearer
+		// or in the JSON request body ({"token": "...", "event": {...}} or
+		// {"token": "...", ...}), never in URL query strings.
 		resume := strings.HasPrefix(c.Request.URL.Path, "/api/v1/interrupts/") &&
 			strings.HasSuffix(c.Request.URL.Path, "/resume")
-		if resume && !hasBearer(c.Request) {
-			if tok := c.Request.URL.Query().Get("token"); tok != "" {
-				r := c.Request.Clone(c.Request.Context())
-				r.Header.Set("Authorization", "Bearer "+tok)
-				c.Request = r
+		if resume {
+			if c.Request.URL.Query().Has("token") {
+				writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "resume tokens in URL query strings are not supported; pass Authorization: Bearer or a JSON body token")
+				c.Abort()
+				return
+			}
+			if !hasBearer(c.Request) && c.Request.Body != nil {
+				const maxResumePeek = 64<<10 + 1024
+				rawBody, rerr := io.ReadAll(io.LimitReader(c.Request.Body, maxResumePeek+1))
+				if rerr == nil {
+					bodyToRestore := rawBody
+					if len(rawBody) <= maxResumePeek {
+						var obj map[string]json.RawMessage
+						if json.Unmarshal(rawBody, &obj) == nil && obj != nil {
+							if rawTok, ok := obj["token"]; ok {
+								var tok string
+								if json.Unmarshal(rawTok, &tok) == nil && strings.TrimSpace(tok) != "" {
+									r := c.Request.Clone(c.Request.Context())
+									r.Header.Set("Authorization", "Bearer "+tok)
+									delete(obj, "token")
+									if rawEv, hasEv := obj["event"]; hasEv && len(obj) == 1 {
+										bodyToRestore = rawEv
+									} else if rewritten, merr := json.Marshal(obj); merr == nil {
+										bodyToRestore = rewritten
+									}
+									c.Request = r
+								}
+							}
+						}
+					}
+					c.Request.Body = io.NopCloser(bytes.NewReader(bodyToRestore))
+					c.Request.ContentLength = int64(len(bodyToRestore))
+				}
 			}
 		}
 		p, err := d.Auth.Resolve(c.Request.Context(), c.Request)
 		if err != nil {
+			if errors.Is(err, auth.ErrUserSuspended) || errors.Is(err, auth.ErrWorkspaceSuspended) {
+				writeErr(c.Writer, http.StatusForbidden, types.ErrCodeTenantSuspended, err.Error())
+				c.Abort()
+				return
+			}
+			if errors.Is(err, auth.ErrWorkspaceForbidden) {
+				writeErr(c.Writer, http.StatusForbidden, types.ErrCodeForbidden, err.Error())
+				c.Abort()
+				return
+			}
+			if errors.Is(err, auth.ErrWorkspaceNotFound) {
+				writeErr(c.Writer, http.StatusNotFound, types.ErrCodeNotFound, err.Error())
+				c.Abort()
+				return
+			}
 			// Dev mode: a stale session cookie from an earlier
 			// database is not a credential failure — downgrade to
 			// anonymous and clear it. A wrong bearer token is an
@@ -125,6 +211,19 @@ func (d Deps) authMiddleware() gin.HandlerFunc {
 		}
 		if p == nil && d.Dev && d.Anonymous != nil {
 			p = &auth.Principal{User: d.Anonymous, Kind: types.AuthAnonymous}
+			hint, herr := auth.WorkspaceHint(c.Request)
+			if herr == nil {
+				herr = d.Auth.ResolveActiveWorkspace(c.Request.Context(), p, hint)
+			}
+			if herr != nil {
+				if errors.Is(herr, auth.ErrWorkspaceForbidden) {
+					writeErr(c.Writer, http.StatusForbidden, types.ErrCodeForbidden, herr.Error())
+				} else {
+					writeErr(c.Writer, http.StatusNotFound, types.ErrCodeNotFound, auth.ErrWorkspaceNotFound.Error())
+				}
+				c.Abort()
+				return
+			}
 		}
 		if p != nil && auth.NeedsCSRF(p) &&
 			c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
@@ -202,11 +301,31 @@ func Handler(d Deps) http.Handler {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	if d.Previews == nil {
-		d.Previews, _ = NewArtifactPreviews(artifact.Config{}, d.Sandbox)
+		d.Previews, _ = NewArtifactPreviews(artifact.Config{}, d.Sandbox, nil)
+	}
+	if d.RateLimits == nil {
+		d.RateLimits = DefaultRateLimitSet()
+	}
+	renderClient := d.Render
+	if renderClient != nil {
+		renderClient = &limitedRenderer{inner: renderClient, lim: guardrails.NewConcurrencyLimiter(4)}
 	}
 	r := gin.New()
 	r.HandleMethodNotAllowed = true
-	r.Use(gin.Recovery(), requestLogger())
+	r.Use(correlationAndLog(), redactingRecovery())
+
+	r.GET("/readyz", func(c *gin.Context) {
+		if d.ReadyCheck != nil {
+			rctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			if err := d.ReadyCheck(rctx); err != nil {
+				slog.WarnContext(c.Request.Context(), "readiness check failed", "err", err)
+				writeErr(c.Writer, http.StatusServiceUnavailable, types.ErrCodeInternal, "not ready")
+				return
+			}
+		}
+		writeJSON(c.Writer, http.StatusOK, map[string]any{"status": "ready"})
+	})
 
 	impl := &strictImpl{d: d}
 	strict := gen.NewStrictHandlerWithOptions(impl, nil, gen.StrictGinServerOptions{
@@ -218,21 +337,40 @@ func Handler(d Deps) http.Handler {
 			writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "invalid JSON body")
 		},
 		HandlerErrorFunc: func(c *gin.Context, err error) {
-			writeErr(c.Writer, http.StatusInternalServerError, types.ErrCodeInternal, err.Error())
+			reqID := observability.RequestIDFromContext(c.Request.Context())
+			slog.ErrorContext(c.Request.Context(), "handler error", "path", c.Request.URL.Path, "err", err)
+			writeErr(c.Writer, http.StatusInternalServerError, types.ErrCodeInternal, sanitizedInternalMessage(reqID))
 		},
 		ResponseErrorHandlerFunc: func(c *gin.Context, err error) {
-			writeErr(c.Writer, http.StatusInternalServerError, types.ErrCodeInternal, err.Error())
+			reqID := observability.RequestIDFromContext(c.Request.Context())
+			slog.ErrorContext(c.Request.Context(), "response error", "path", c.Request.URL.Path, "err", err)
+			writeErr(c.Writer, http.StatusInternalServerError, types.ErrCodeInternal, sanitizedInternalMessage(reqID))
 		},
 	})
 
 	api := r.Group("/")
-	api.Use(d.authMiddleware(), bodyLimit(), d.Previews.limit())
+	api.Use(d.authMiddleware(), d.rateLimitMiddleware(), bodyLimit(), d.Previews.limit())
 	gen.RegisterHandlers(api, strict)
 
-	// auth-raw: session cookie endpoints stay hand-written.
+	// auth-raw: session cookie endpoints stay hand-written with bounded bodies
+	// (64 KiB) and CSRF protection on cookie-authenticated mutations including logout.
 	raw := r.Group("/auth")
-	raw.Use(d.resolveOnly())
-	raw.POST("/logout", gin.WrapH(d.Auth.LogoutHandler()))
+	raw.Use(func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+		}
+		c.Next()
+	}, d.resolveOnly())
+	raw.POST("/logout", func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if (p != nil && auth.NeedsCSRF(p)) || hasSessionCookie(c.Request) {
+			if !auth.CSRFHeaderOK(c.Request) {
+				writeErr(c.Writer, http.StatusForbidden, types.ErrCodeCSRF, "missing X-Requested-With header")
+				return
+			}
+		}
+		d.Auth.LogoutHandler().ServeHTTP(c.Writer, c.Request)
+	})
 	if d.Basic != nil {
 		raw.POST("/basic/login", gin.WrapH(d.Basic))
 	}
@@ -240,18 +378,18 @@ func Handler(d Deps) http.Handler {
 	// MCP: resolve the principal without rejecting (the handler maps
 	// 401/403); no session middleware means no CSRF surface.
 	mcpGroup := r.Group("/mcp")
-	mcpGroup.Use(d.resolveOnly())
+	mcpGroup.Use(d.resolveOnly(), d.rateLimitMiddleware())
 	// Explicit routes only: gin rejects /*path alongside /instances/:id.
 	// Empty and single-slash cover the workspace endpoint; deeper paths
 	// 404 — streamable HTTP has no subpaths.
 	mcpGroup.Any("/instances/:id", func(c *gin.Context) {
-		mcpapi.InstanceHandler(d.Sandbox, d.Access, c.Param("id"), d.Catalog, d.Render).ServeHTTP(c.Writer, c.Request)
+		mcpapi.InstanceHandler(d.Sandbox, d.Access, c.Param("id"), d.Catalog, renderClient).ServeHTTP(c.Writer, c.Request)
 	})
 	mcpGroup.Any("/applications/:id", func(c *gin.Context) {
 		mcpapi.ApplicationHandler(d.Application, d.Access, c.Param("id"), d.Run, d.Catalog).ServeHTTP(c.Writer, c.Request)
 	})
-	mcpGroup.Any("", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Run, d.Catalog, d.Render)))
-	mcpGroup.Any("/", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Run, d.Catalog, d.Render)))
+	mcpGroup.Any("", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Run, d.Catalog, renderClient)))
+	mcpGroup.Any("/", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Run, d.Catalog, renderClient)))
 
 	r.NoRoute(d.noRoute())
 	return d.Previews.Wrap(r)
@@ -271,6 +409,11 @@ func (d Deps) resolveOnly() gin.HandlerFunc {
 
 func hasBearer(r *http.Request) bool {
 	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+
+func hasSessionCookie(r *http.Request) bool {
+	c, err := r.Cookie(auth.SessionCookie)
+	return err == nil && c != nil && c.Value != ""
 }
 
 // noRoute serves JSON errors under /api and the embedded SPA

@@ -157,7 +157,7 @@ func NewApplication(workspaceID, userID, name string, sections []ApplicationSect
 // PublishedVersion against the version it published.
 type ApplicationStore interface {
 	CreateApplication(ctx context.Context, a *Application) error
-	GetApplication(ctx context.Context, id string) (*Application, error)
+	GetApplication(ctx context.Context, workspaceID, id string) (*Application, error)
 	ListApplications(ctx context.Context, f ApplicationFilter) ([]*Application, error)
 	CountApplications(ctx context.Context, workspaceID, userID string) (int64, error)
 	// UpdateApplicationDraft applies the draft fields under

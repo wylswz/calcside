@@ -81,6 +81,22 @@ app.kubernetes.io/component: render
 {{- end -}}
 {{- end -}}
 
+{{- define "calcside.workerServiceAccountName" -}}
+{{- if .Values.worker.serviceAccount.create -}}
+{{- default (printf "%s-worker" (include "calcside.fullname" .)) .Values.worker.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.worker.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "calcside.renderServiceAccountName" -}}
+{{- if .Values.render.serviceAccount.create -}}
+{{- default (printf "%s-render" (include "calcside.fullname" .)) .Values.render.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.render.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "calcside.image" -}}
 {{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
 {{- end -}}
@@ -103,6 +119,22 @@ app.kubernetes.io/component: render
 
 {{- define "calcside.postgresSecretKey" -}}
 {{- default "dsn" .Values.database.postgres.existingSecretKey -}}
+{{- end -}}
+
+{{- define "calcside.postgresMigrationSecretName" -}}
+{{- if .Values.database.postgres.migrationExistingSecret -}}
+{{- .Values.database.postgres.migrationExistingSecret -}}
+{{- else -}}
+{{- include "calcside.postgresSecretName" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "calcside.postgresMigrationSecretKey" -}}
+{{- if .Values.database.postgres.migrationExistingSecret -}}
+{{- default "dsn" .Values.database.postgres.migrationExistingSecretKey -}}
+{{- else -}}
+{{- include "calcside.postgresSecretKey" . -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -145,6 +177,9 @@ Fail early on combinations that cannot work.
 {{- end -}}
 {{- if and .Values.ingress.enabled (not .Values.ingress.host) -}}
 {{- fail "ingress.host is required when ingress.enabled is true" -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (hasPrefix "/internal" .Values.ingress.path) -}}
+{{- fail "ingress.path must never expose /internal routes on client-facing ingress" -}}
 {{- end -}}
 {{- if and .Values.ingress.preview.enabled (not (hasPrefix "*." .Values.ingress.preview.host)) -}}
 {{- fail "ingress.preview.host must be a wildcard host such as *.preview.example.com" -}}

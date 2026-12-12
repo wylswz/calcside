@@ -13,6 +13,7 @@ import (
 
 	"calcside/cmd/calcside/internal/config"
 	"calcside/cmd/calcside/internal/service/sandbox"
+	"calcside/internal/observability"
 )
 
 func main() {
@@ -25,6 +26,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "config:", err)
 		os.Exit(2)
 	}
+	observability.ConfigureDefaultLogger("calcside-api")
 	if err := serve(cfg); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -58,29 +60,59 @@ func serve(cfg config.Config) error {
 		waitServing()
 	}()
 
-	// The run dispatcher stops first at shutdown so in-flight handler
-	// dispatches drain before audit flush/store close.
+	// The run dispatcher and retention worker stop before audit flush/store close.
+	if app.Retention != nil {
+		app.Retention.Start(ctx)
+		defer app.Retention.Stop()
+	}
 	if app.Runs != nil {
 		app.Runs.Start()
 		defer app.Runs.Stop()
 	}
 
 	srv := app.Server
+	internalSrv := app.Internal
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// 1. Immediately fail /readyz so ingress stops sending new traffic
+		//    and background loops stop placing new work before HTTP drains.
+		app.Ready.SetDraining()
+		slog.Info("api draining on shutdown")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
+		if internalSrv != nil {
+			_ = internalSrv.Shutdown(shutdownCtx)
+		}
 	}()
 	defer func() {
 		stop()
 		<-shutdownDone
 	}()
+
+	errCh := make(chan error, 2)
+	if internalSrv != nil {
+		slog.Info("listening internal", "addr", internalSrv.Addr)
+		go func() {
+			if err := internalSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				stop()
+				errCh <- fmt.Errorf("internal listener: %w", err)
+				return
+			}
+			errCh <- nil
+		}()
+	}
 	slog.Info("listening", "addr", srv.Addr)
-	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		stop()
 		return err
+	}
+	if internalSrv != nil {
+		if err := <-errCh; err != nil {
+			return err
+		}
 	}
 	return nil
 }

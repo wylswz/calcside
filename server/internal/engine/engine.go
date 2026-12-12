@@ -438,6 +438,30 @@ type Engine struct {
 // Option configures the engine.
 type Option func(*Engine)
 
+// WithMemoryLimit sets the process heap watchdog threshold in bytes.
+// When bytes == 0 the watchdog is disabled.
+func WithMemoryLimit(bytes uint64) Option {
+	return func(e *Engine) { e.memLimit = bytes }
+}
+
+// WithHeapSampler overrides the heap usage sampler (for deterministic tests).
+func WithHeapSampler(fn func() uint64) Option {
+	return func(e *Engine) {
+		if fn != nil {
+			e.sampler = fn
+		}
+	}
+}
+
+// WithWatchdogInterval overrides how often the heap watchdog samples memory.
+func WithWatchdogInterval(d time.Duration) Option {
+	return func(e *Engine) {
+		if d > 0 {
+			e.interval = d
+		}
+	}
+}
+
 func defaultHeapSampler() func() uint64 {
 	return func() uint64 {
 		var m [1]metrics.Sample

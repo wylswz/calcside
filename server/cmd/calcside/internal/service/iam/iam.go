@@ -25,11 +25,12 @@ type SpecValidator interface {
 }
 
 type Service struct {
-	st        store.Store
-	access    *access.Checker
-	specs     SpecValidator
-	maxPerKey int // upper bound for a restricted key's max_instances
-	now       func() time.Time
+	st                  store.Store
+	access              *access.Checker
+	specs               SpecValidator
+	maxPerKey           int // upper bound for a restricted key's max_instances
+	maxKeysPerWorkspace int
+	now                 func() time.Time
 }
 
 // New builds the service; a nil now uses time.Now.
@@ -37,8 +38,14 @@ func New(st store.Store, ac *access.Checker, specs SpecValidator, maxPerUser int
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{st: st, access: ac, specs: specs, maxPerKey: maxPerUser, now: now}
+	return &Service{
+		st: st, access: ac, specs: specs, maxPerKey: maxPerUser,
+		maxKeysPerWorkspace: store.DefaultMaxKeysPerWorkspace, now: now,
+	}
 }
+
+// SetMaxKeysPerWorkspace overrides the live API-key count limit per workspace.
+func (s *Service) SetMaxKeysPerWorkspace(n int) { s.maxKeysPerWorkspace = n }
 
 // session allows only actors with Configure — keys can never manage
 // keys (the key ceiling has no Configure action).
@@ -69,6 +76,15 @@ func (s *Service) ListKeys(ctx context.Context, a service.Actor) ([]*store.APIKe
 func (s *Service) CreateKey(ctx context.Context, a service.Actor, name string, expiresInSeconds int64, spec json.RawMessage, maxInstances int, viewOnly bool, instanceID, applicationID string, develop bool, acl store.KeyACL) (*store.APIKey, string, error) {
 	if err := s.session(ctx, a); err != nil {
 		return nil, "", err
+	}
+	if s.maxKeysPerWorkspace > 0 {
+		n, err := s.st.CountWorkspaceKeys(ctx, a.WorkspaceID)
+		if err != nil {
+			return nil, "", service.Internal(err)
+		}
+		if n >= s.maxKeysPerWorkspace {
+			return nil, "", service.Errf(types.ErrCodeTooMany, "workspace API key limit reached")
+		}
 	}
 	var normalized json.RawMessage
 	if len(spec) > 0 {
@@ -165,7 +181,7 @@ func (s *Service) RevokeKey(ctx context.Context, a service.Actor, id string) err
 	if err != nil {
 		return err
 	}
-	if err := s.st.RevokeAPIKey(ctx, k.UserID, id); err != nil {
+	if err := s.st.RevokeAPIKey(ctx, k.WorkspaceID, k.UserID, id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return service.NotFound("key not found")
 		}

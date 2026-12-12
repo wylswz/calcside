@@ -112,11 +112,11 @@ func (s *Service) actorFor(ctx context.Context, app *store.Application, intr *st
 // dispatch runs one claimed interrupt to a handler step outcome.
 func (s *Service) dispatch(ctx context.Context, intr *store.Interrupt) {
 	now := s.o.Now().UTC()
-	run, err := s.o.Store.GetRun(ctx, intr.RunID)
+	run, err := s.o.Store.GetRun(ctx, intr.WorkspaceID, intr.RunID)
 	if err != nil {
 		return
 	}
-	app, err := s.o.Store.GetApplication(ctx, intr.ApplicationID)
+	app, err := s.o.Store.GetApplication(ctx, intr.WorkspaceID, intr.ApplicationID)
 	if err != nil {
 		return
 	}
@@ -214,15 +214,15 @@ func (s *Service) dispatch(ctx context.Context, intr *store.Interrupt) {
 		return // a concurrent transition (cancel/recover) won
 	}
 	// Chain-limit checks need the post-start step count.
-	if fresh, err := s.o.Store.GetRun(ctx, run.ID); err == nil {
+	if fresh, err := s.o.Store.GetRun(ctx, run.WorkspaceID, run.ID); err == nil {
 		run = fresh
 	}
 
 	// Build the handler-context input.
-	ctxJSON, _ := s.open(intr.Context, "interrupt-context:"+intr.ID)
+	ctxJSON, _ := s.openScoped(ctx, intr.WorkspaceID, "interrupt-context", intr.ID, "interrupt-context:"+intr.ID, intr.Context)
 	var eventJSON json.RawMessage
 	if intr.Status != store.InterruptExpired && len(intr.Event) > 0 {
-		if ev, err := s.open(intr.Event, "interrupt-event:"+intr.ID); err == nil {
+		if ev, err := s.openScoped(ctx, intr.WorkspaceID, "interrupt-event", intr.ID, "interrupt-event:"+intr.ID, intr.Event); err == nil {
 			eventJSON = ev
 		}
 	}

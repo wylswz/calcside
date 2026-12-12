@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars (gitignored) or pass via -var / TF_VAR_* flags.
+
+project_id  = "your-gcp-project-id"
+region      = "us-central1"
+name_prefix = "calcside-e2e"
+
+# Recommended on repeat runs: reuse one dedicated KMS key ring so GCP does not
+# accumulate empty undeletable key ring shells across runs.
+# existing_kms_key_ring_id = "projects/your-gcp-project-id/locations/us-central1/keyRings/calcside-e2e-ring"
+
+# Optional: enable for full GKE Workload Identity E2E acceptance with Helm.
+# create_workload_identity_sa = true
+# gke_namespace               = "calcside"
+# gke_ksa_name                = "calcside"

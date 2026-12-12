@@ -270,7 +270,7 @@ func (s *Service) Preview(ctx context.Context, a service.Actor, id string, draft
 	}
 	cand := artifact(pinned, sum, 0, m.DraftVersion, "", "", "")
 	var baseArt *review.Artifact
-	latest, err := s.latest(ctx, id)
+	latest, err := s.latest(ctx, m.WorkspaceID, id)
 	if err != nil {
 		return nil, err
 	}

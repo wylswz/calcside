@@ -38,6 +38,14 @@ var ErrApplicationBaseConflict = errors.New("store: application published base c
 // that exact candidate digest.
 var ErrTestSuiteNotPassed = errors.New("store: test suite has not passed for this candidate")
 
+// ErrQuotaExceeded is returned when an atomic quota-checked create would exceed
+// the configured user or key quota.
+var ErrQuotaExceeded = errors.New("store: quota exceeded")
+
+// ErrKeyQuotaExceeded distinguishes a restricted-key instance cap from the
+// global per-user instance cap.
+var ErrKeyQuotaExceeded = errors.New("store: key quota exceeded")
+
 // IDPrefix is the fixed string identifying the entity kind in an ID.
 type IDPrefix string
 
@@ -52,6 +60,7 @@ const (
 	PrefixLLMProvider IDPrefix = "llmp_"
 	PrefixAudit       IDPrefix = "aud_"
 	PrefixSecret      IDPrefix = "sec_"
+	PrefixInvitation  IDPrefix = "inv_"
 )
 
 const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -74,10 +83,12 @@ func PersonalWorkspaceID(userID string) string {
 }
 
 type Workspace struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Personal  bool      `json:"personal"`
-	CreatedAt time.Time `json:"created_at"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Personal        bool       `json:"personal"`
+	SuspendedAt     *time.Time `json:"suspended_at,omitempty"`
+	SuspendedReason string     `json:"suspended_reason,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 // Member roles, weakest to strongest (typed enum in internal/types).
@@ -107,13 +118,14 @@ type MemberInfo struct {
 	Role   types.Role `json:"role"`
 }
 
-// Share links one instance to one user.
+// Share links one instance to one user within the instance's owning workspace.
 type Share struct {
-	InstanceID string     `json:"instance_id"`
-	UserID     string     `json:"user_id"`
-	Role       types.Role `json:"role"`
-	CreatedBy  string     `json:"created_by"`
-	CreatedAt  time.Time  `json:"created_at"`
+	WorkspaceID string     `json:"workspace_id,omitempty"`
+	InstanceID  string     `json:"instance_id"`
+	UserID      string     `json:"user_id"`
+	Role        types.Role `json:"role"`
+	CreatedBy   string     `json:"created_by"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // ShareInfo is a share row joined with the user's identity.
@@ -147,15 +159,17 @@ type WorkspaceChange struct {
 }
 
 type User struct {
-	ID           string    `json:"id"`
-	Email        string    `json:"email"`
-	Name         string    `json:"name"`
-	GoogleSub    string    `json:"google_sub,omitempty"`
-	IsAdmin      bool      `json:"is_admin"`
-	Username     string    `json:"username,omitempty"`
-	PasswordHash string    `json:"-"`
-	CreatedAt    time.Time `json:"created_at"`
-	LastLoginAt  time.Time `json:"last_login_at"`
+	ID              string     `json:"id"`
+	Email           string     `json:"email"`
+	Name            string     `json:"name"`
+	GoogleSub       string     `json:"google_sub,omitempty"`
+	IsAdmin         bool       `json:"is_admin"`
+	Username        string     `json:"username,omitempty"`
+	PasswordHash    string     `json:"-"`
+	SuspendedAt     *time.Time `json:"suspended_at,omitempty"`
+	SuspendedReason string     `json:"suspended_reason,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	LastLoginAt     time.Time  `json:"last_login_at"`
 }
 
 type APIKey struct {
@@ -283,6 +297,13 @@ type NotebookSection struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+const (
+	DefaultInstanceListLimit = 200
+	MaxInstanceListLimit     = 500
+	DefaultAuditListLimit    = 200
+	MaxAuditListLimit        = 1000
+)
+
 // InstanceFilter selects instances by workspace, creating user
 // (per-user quota only), status and creating key.
 type InstanceFilter struct {
@@ -292,6 +313,10 @@ type InstanceFilter struct {
 	KeyID       string
 	// KeyInstanceID filters to one instance for instance-bound keys.
 	KeyInstanceID string
+	// Limit bounds the number of returned instances (0 uses DefaultInstanceListLimit,
+	// capped at MaxInstanceListLimit).
+	Limit  int
+	Offset int
 }
 
 // ExecActivity is the per-instance run summary for the list view.
@@ -306,6 +331,7 @@ type ExecActivity struct {
 
 type Execution struct {
 	ID           string              `json:"id"`
+	WorkspaceID  string              `json:"workspace_id,omitempty"`
 	InstanceID   string              `json:"instance_id"`
 	UserID       string              `json:"user_id"`
 	CodeSHA256   string              `json:"code_sha256"`
@@ -407,8 +433,8 @@ type Store interface {
 	CreateAPIKey(ctx context.Context, k *APIKey) error
 	ListAPIKeys(ctx context.Context, workspaceID string) ([]*APIKey, error)
 	GetAPIKeyByHash(ctx context.Context, hash string) (*APIKey, error)
-	GetAPIKey(ctx context.Context, id string) (*APIKey, error)
-	RevokeAPIKey(ctx context.Context, userID, id string) error
+	GetAPIKey(ctx context.Context, workspaceID, id string) (*APIKey, error)
+	RevokeAPIKey(ctx context.Context, workspaceID, userID, id string) error
 	// TouchAPIKey advances last_used_at monotonically: a timestamp at or
 	// behind the stored value is a no-op, so buffered flushes from
 	// different API replicas cannot regress the column.
@@ -421,7 +447,7 @@ type Store interface {
 	DeleteExpiredSessions(ctx context.Context) (int, error)
 
 	CreateInstance(ctx context.Context, in *Instance) error
-	GetInstance(ctx context.Context, id string) (*Instance, error)
+	GetInstance(ctx context.Context, workspaceID, id string) (*Instance, error)
 	ListInstances(ctx context.Context, f InstanceFilter) ([]*Instance, error)
 	UpdateInstance(ctx context.Context, in *Instance) error
 	// ListExpiredInstances returns running instances whose sliding TTL
@@ -495,8 +521,8 @@ type Store interface {
 	StampSectionRun(ctx context.Context, instanceID, name, execID, status string, incarnation, runSeq int64, at time.Time, effects []string, succeeded bool, codeSHA, token string) (int64, error)
 
 	CreateExecution(ctx context.Context, e *Execution) error
-	GetExecution(ctx context.Context, id string) (*Execution, error)
-	ListExecutions(ctx context.Context, instanceID string, limit int) ([]*Execution, error)
+	GetExecution(ctx context.Context, workspaceID, id string) (*Execution, error)
+	ListExecutions(ctx context.Context, workspaceID, instanceID string, limit int) ([]*Execution, error)
 
 	InsertAuditEvents(ctx context.Context, evs []AuditEvent) error
 	ListAuditEvents(ctx context.Context, f AuditFilter) ([]*AuditEvent, error)
@@ -504,23 +530,23 @@ type Store interface {
 	ExecutionActivity(ctx context.Context, ids []string) (map[string]*ExecActivity, error)
 
 	CreatePolicy(ctx context.Context, p *Policy) error
-	GetPolicy(ctx context.Context, id string) (*Policy, error)
+	GetPolicy(ctx context.Context, workspaceID, id string) (*Policy, error)
 	ListPolicies(ctx context.Context, workspaceID string) ([]*Policy, error)
 	UpdatePolicy(ctx context.Context, p *Policy) error
-	DeletePolicy(ctx context.Context, id string) error
+	DeletePolicy(ctx context.Context, workspaceID, id string) error
 
 	CreateLLMProvider(ctx context.Context, p *LLMProvider) error
-	GetLLMProvider(ctx context.Context, id string) (*LLMProvider, error)
+	GetLLMProvider(ctx context.Context, workspaceID, id string) (*LLMProvider, error)
 	ListLLMProviders(ctx context.Context, workspaceID string) ([]*LLMProvider, error)
 	UpdateLLMProvider(ctx context.Context, p *LLMProvider) error
-	DeleteLLMProvider(ctx context.Context, id string) error
+	DeleteLLMProvider(ctx context.Context, workspaceID, id string) error
 
 	CreateSecret(ctx context.Context, s *Secret) error
-	GetSecret(ctx context.Context, id string) (*Secret, error)
+	GetSecret(ctx context.Context, workspaceID, id string) (*Secret, error)
 	GetSecretByName(ctx context.Context, workspaceID, name string) (*Secret, error)
 	ListSecrets(ctx context.Context, workspaceID string) ([]*Secret, error)
 	UpdateSecret(ctx context.Context, s *Secret) error
-	DeleteSecret(ctx context.Context, id string) error
+	DeleteSecret(ctx context.Context, workspaceID, id string) error
 
 	CreateWorkspace(ctx context.Context, w *Workspace) error
 	GetWorkspace(ctx context.Context, id string) (*Workspace, error)
@@ -537,9 +563,9 @@ type Store interface {
 	CountMembers(ctx context.Context, workspaceID string, role types.Role) (int, error)
 
 	CreateShare(ctx context.Context, sh *Share) error
-	DeleteShare(ctx context.Context, instanceID, userID string) error
-	GetShare(ctx context.Context, instanceID, userID string) (*Share, error)
-	ListShares(ctx context.Context, instanceID string) ([]*ShareInfo, error)
+	DeleteShare(ctx context.Context, workspaceID, instanceID, userID string) error
+	GetShare(ctx context.Context, workspaceID, instanceID, userID string) (*Share, error)
+	ListShares(ctx context.Context, workspaceID, instanceID string) ([]*ShareInfo, error)
 	ListSharedInstances(ctx context.Context, userID string) ([]*Share, error)
 
 	InsertChange(ctx context.Context, c *WorkspaceChange) error
@@ -551,30 +577,108 @@ type Store interface {
 	RevokeBoundKeys(ctx context.Context, boundID string) error
 	GetUserByEmail(ctx context.Context, email string) (*User, error)
 
+	// Narrow legacy tenant locator (restricted to access/tenant-resolution).
+	TenantLocator
+
 	// Tx runs fn against one store connection in a single transaction.
 	ServingStore
 	ApplicationStore
 	RunStore
 	ExtensionArtifactStore
 	ModuleStore
+	RetentionStore
+	GuardrailsStore
 
 	Tx(ctx context.Context, fn func(Store) error) error
 
 	Close() error
 }
 
-var drivers = map[types.StoreDriver]func(ctx context.Context, dsn string) (Store, error){}
+// PoolConfig bounds SQL connection pooling and wire protocol behavior.
+type PoolConfig struct {
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+	ConnMaxIdleTime time.Duration
+	// SimpleProtocol disables implicit prepared statement caching on
+	// PostgreSQL so queries remain compatible with transaction-mode
+	// connection poolers (PgBouncer, Cloud SQL Auth Proxy, RDS Proxy).
+	SimpleProtocol bool
+}
 
-// RegisterDriver is called by driver packages (e.g. store/sqlite) in init.
+// DefaultPoolConfig returns bounded production-safe pool defaults for driver.
+func DefaultPoolConfig(driver types.StoreDriver) PoolConfig {
+	switch driver {
+	case types.DriverSQLite:
+		return PoolConfig{
+			MaxOpenConns:    16,
+			MaxIdleConns:    4,
+			ConnMaxLifetime: 30 * time.Minute,
+			ConnMaxIdleTime: 5 * time.Minute,
+		}
+	default:
+		return PoolConfig{
+			MaxOpenConns:    25,
+			MaxIdleConns:    10,
+			ConnMaxLifetime: 30 * time.Minute,
+			ConnMaxIdleTime: 5 * time.Minute,
+			SimpleProtocol:  true,
+		}
+	}
+}
+
+// Validate rejects impossible SQL pool settings. When strict is true,
+// MaxOpenConns must be strictly positive so unbounded pools cannot start in
+// production mode.
+func (p PoolConfig) Validate(strict bool) error {
+	if p.MaxOpenConns < 0 || (strict && p.MaxOpenConns == 0) {
+		return fmt.Errorf("store: db max_open_conns must be positive (got %d)", p.MaxOpenConns)
+	}
+	if p.MaxIdleConns < 0 {
+		return fmt.Errorf("store: db max_idle_conns must be non-negative (got %d)", p.MaxIdleConns)
+	}
+	if p.MaxOpenConns > 0 && p.MaxIdleConns > p.MaxOpenConns {
+		return fmt.Errorf("store: db max_idle_conns (%d) cannot exceed max_open_conns (%d)", p.MaxIdleConns, p.MaxOpenConns)
+	}
+	if p.ConnMaxLifetime < 0 {
+		return fmt.Errorf("store: db conn_max_lifetime must be non-negative (got %s)", p.ConnMaxLifetime)
+	}
+	if p.ConnMaxIdleTime < 0 {
+		return fmt.Errorf("store: db conn_max_idle_time must be non-negative (got %s)", p.ConnMaxIdleTime)
+	}
+	if p.ConnMaxLifetime > 0 && p.ConnMaxIdleTime > p.ConnMaxLifetime {
+		return fmt.Errorf("store: db conn_max_idle_time (%s) cannot exceed conn_max_lifetime (%s)", p.ConnMaxIdleTime, p.ConnMaxLifetime)
+	}
+	return nil
+}
+
+var drivers = map[types.StoreDriver]func(ctx context.Context, dsn string, opts PoolConfig) (Store, error){}
+
+// RegisterDriver is called by driver packages that do not accept PoolConfig.
 func RegisterDriver(name types.StoreDriver, fn func(ctx context.Context, dsn string) (Store, error)) {
+	drivers[name] = func(ctx context.Context, dsn string, _ PoolConfig) (Store, error) {
+		return fn(ctx, dsn)
+	}
+}
+
+// RegisterDriverWithOptions registers a driver factory that applies PoolConfig.
+func RegisterDriverWithOptions(name types.StoreDriver, fn func(ctx context.Context, dsn string, opts PoolConfig) (Store, error)) {
 	drivers[name] = fn
 }
 
-// Open creates a Store for the given registered driver.
+// Open creates a Store for the given registered driver with default pool bounds.
 func Open(ctx context.Context, driver types.StoreDriver, dsn string) (Store, error) {
+	return OpenWithOptions(ctx, driver, dsn, DefaultPoolConfig(driver))
+}
+
+// OpenWithOptions creates a Store for driver using explicit pool configuration.
+func OpenWithOptions(ctx context.Context, driver types.StoreDriver, dsn string, opts PoolConfig) (Store, error) {
+	if err := opts.Validate(false); err != nil {
+		return nil, err
+	}
 	fn, ok := drivers[driver]
 	if !ok {
 		return nil, fmt.Errorf("store: unknown driver %q", driver)
 	}
-	return fn(ctx, dsn)
+	return fn(ctx, dsn, opts)
 }

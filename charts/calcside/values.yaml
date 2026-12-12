@@ -45,6 +45,14 @@ service:
   port: 8080
   annotations: {}
 
+# Cluster-internal control-plane service for worker registration, sync,
+# preparation and extension callbacks. Never exposed through client ingress.
+internalService:
+  port: 8081
+  annotations: {}
+  networkPolicy:
+    enabled: true
+
 resources:
   requests:
     cpu: 100m
@@ -57,10 +65,11 @@ tolerations: []
 affinity: {}
 topologySpreadConstraints: []
 
-# /data holds the SQLite database (when used), global Rego policies, local
-# extension roots, and the extension fetch cache.
+# /data holds optional local policies/extensions or SQLite when enabled.
+# Disabled by default so multi-replica PostgreSQL API deployments stay
+# stateless and rolling-deployable without a ReadWriteOnce runtime PVC.
 persistence:
-  enabled: true
+  enabled: false
   existingClaim: ""
   accessModes:
     - ReadWriteOnce
@@ -71,20 +80,37 @@ persistence:
 database:
   # sqlite or postgres
   driver: sqlite
+  pool:
+    maxOpenConns: 25
+    maxIdleConns: 10
+    connMaxLifetime: 30m
+    connMaxIdleTime: 5m
+    # Disables implicit prepared statements for PgBouncer / Cloud SQL / RDS Proxy transaction pooling.
+    simpleProtocol: true
   sqlite:
     path: /data/calcside.db
   postgres:
-    # Used when driver=postgres and existingSecret is empty. Prefer the
+    # Runtime (pooled, least-privilege) DSN used by API pods. Prefer the
     # existingSecret form so credentials stay out of Helm values.
     dsn: ""
     existingSecret: ""
     existingSecretKey: dsn
+    # Optional direct/session-mode DSN used ONLY by the release migration Job.
+    # When unset, migrations fall back to the runtime postgres secret/DSN.
+    migrationDsn: ""
+    migrationExistingSecret: ""
+    migrationExistingSecretKey: dsn
 
-# Runs Atlas migrations in an init container before the API starts. The
-# migration image is published by the release workflow and bundles both
-# dialect directories. Disable only if migrations are applied elsewhere.
+# Runs Atlas migrations once per release as a Kubernetes Job before rollout
+# (Helm pre-install/pre-upgrade hook). API pods never run migration init
+# containers on startup or scale-out.
 migrations:
   enabled: true
+  hook:
+    enabled: true
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 600
   image:
     repository: ghcr.io/wylswz/calcside-migrate
     tag: ""
@@ -130,9 +156,38 @@ config:
   extAllowSources: []
   extCacheDir: /data/ext-cache
   extFetchTimeout: 30s
+  # Temporary rolling-upgrade compatibility flag; keep false in production so
+  # /internal/v1/* is never mounted on the client-facing :8080 listener.
+  dualMountInternal: false
+  # Optional worker advertised-address boundaries (CIDRs and/or headless
+  # StatefulSet DNS suffixes).
+  workerAllowCIDRs: []
+  workerAllowDNSSuffixes: []
 
   # Additional env vars for the API container.
   extraEnv: []
+
+# Deployment-level cloud resource providers (see docs/cloud-providers.md).
+# Local Kubernetes is first-class; GCP providers authenticate exclusively via
+# Workload Identity (no static cloud access keys).
+cloud:
+  objectStore:
+    # local or gcp
+    provider: local
+    localDir: ""
+    maxBytes: 16777216
+    maxCount: 4096
+    gcpBucket: ""
+  keyProvider:
+    # local or gcp
+    provider: local
+    gcpKMSKey: ""
+  secretSource:
+    # local or gcp
+    provider: local
+    localOperatorDir: ""
+    gcpProject: ""
+    gcpSecretPrefix: calcside
 
 extraVolumes: []
 extraVolumeMounts: []
@@ -145,6 +200,10 @@ limits:
   maxTTL: 24h
   maxExecTimeout: 5m
   maxConcurrentExecs: 64
+  rateLimitCreatePerMin: 120
+  rateLimitExecPerMin: 600
+  rateLimitPolicyPerMin: 120
+  rateLimitMCPPerMin: 600
   reaperInterval: 10s
   policyEvalTimeout: 100ms
   maxSteps: 100000000
@@ -156,6 +215,19 @@ limits:
 
 worker:
   replicaCount: 1
+  # Dedicated ServiceAccount for worker pods (least-privilege Workload Identity).
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+    automountServiceAccountToken: false
+  networkPolicy:
+    enabled: true
+    # Allows outbound public internet (for tenant net capability) while
+    # blocking cloud metadata (169.254.0.0/16) and RFC1918/cluster ranges.
+    allowPublicEgress: true
+    extraEgressCIDRs: []
+    extraEgressRules: []
   # worker-entrypoint gives each instance its own cgroup when the process can
   # write to /sys/fs/cgroup (Docker's writable-cgroups); otherwise it logs a
   # warning and execs the worker as-is.
@@ -180,9 +252,13 @@ worker:
       type: RuntimeDefault
 
   # Kubernetes mounts /sys/fs/cgroup read-only in unprivileged pods, so
-  # per-instance cgroup caps are off by default. The heap watchdog
-  # (limits.execMemoryLimit) and the pod memory limit still apply.
+  # per-instance cgroup caps are off by default. On GKE Standard / Linux
+  # node pools with writable cgroupns delegation, set writableCgroups: true
+  # along with instanceMemoryMax, instanceCPUMax and instancePIDsMax.
+  writableCgroups: false
   instanceMemoryMax: 0
+  instanceCPUMax: ""
+  instancePIDsMax: 0
   instanceCgroupParent: ""
   maxInstancesPerNode: 0
 
@@ -218,6 +294,11 @@ worker:
 render:
   enabled: true
   replicaCount: 1
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+    automountServiceAccountToken: false
   image:
     repository: ghcr.io/wylswz/calcside-render
     tag: ""

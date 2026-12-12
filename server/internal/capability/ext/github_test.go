@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	gonet "net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -948,7 +949,8 @@ func TestGitHubExtGatedNet(t *testing.T) {
 	srvHost := strings.TrimPrefix(srv.URL, "http://")
 	blockedHost := strings.TrimPrefix(blocked.URL, "http://")
 
-	limits := capability.ServerLimits{SecretsAllowHTTP: true}
+	_, lo, _ := gonet.ParseCIDR("127.0.0.1/32")
+	limits := capability.ServerLimits{SecretsAllowHTTP: true, NetAllowCIDRs: []*gonet.IPNet{lo}}
 	reg := capability.NewRegistry()
 	nf := capnet.Factory()
 	reg.Register(nf)

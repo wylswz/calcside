@@ -117,3 +117,10 @@ The system SHALL accept an optional `workspace` query parameter on routes that l
 - **GIVEN** a caller authenticated with an API key
 - **WHEN** it requests `shared=true`
 - **THEN** the response is `forbidden`
+
+@acceptance
+#### Scenario: Inviting an unregistered email returns a non-enumerating pending invitation
+- **GIVEN** a shared workspace named "Acceptance Invite Team"
+- **WHEN** I invite "nobody-acceptance@example.invalid" as "viewer"
+- **THEN** the response status is 202
+- **AND** the workspace has a pending invitation for "nobody-acceptance@example.invalid"

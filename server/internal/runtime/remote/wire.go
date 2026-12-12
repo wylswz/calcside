@@ -32,36 +32,60 @@ const (
 )
 
 // sign computes the request signature for an outbound call.
-func sign(key []byte, method, path string, ts time.Time, body []byte) string {
+func sign(key []byte, method, path string, ts time.Time, nonce string, body []byte) string {
 	sum := sha256.Sum256(body)
 	mac := hmac.New(sha256.New, key)
-	fmt.Fprintf(mac, "%s\n%s\n%d\n", method, path, ts.Unix())
+	if nonce != "" {
+		fmt.Fprintf(mac, "%s\n%s\n%d\n%s\n", method, path, ts.Unix(), nonce)
+	} else {
+		fmt.Fprintf(mac, "%s\n%s\n%d\n", method, path, ts.Unix())
+	}
 	mac.Write(sum[:])
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// SignRequest sets the auth headers on an outbound request. Exported so
-// the worker's auxiliary calls to the API tier (ext resolution) use the
-// same scheme as runtime calls.
+// SignRequest sets the auth headers (caller node, timestamp, random nonce,
+// and HMAC signature) on an outbound request. Exported so the worker's
+// auxiliary calls to the API tier (ext resolution, node control) use the same
+// replay-protected scheme as runtime calls.
 func SignRequest(key []byte, callerNode string, r *http.Request, body []byte, ts time.Time) {
+	nonce := generateNonce()
 	r.Header.Set(headerNode, callerNode)
 	r.Header.Set(headerTime, fmt.Sprint(ts.Unix()))
-	r.Header.Set(headerSig, sign(key, r.Method, r.URL.RequestURI(), ts, body))
+	r.Header.Set(headerNonce, nonce)
+	r.Header.Set(headerSig, sign(key, r.Method, r.URL.RequestURI(), ts, nonce, body))
 }
 
-// VerifyRequest checks an inbound request's signature headers.
+// VerifyRequest checks an inbound request's signature headers without replay
+// state. Prefer VerifyRequestWithReplay on HTTP handlers.
 func VerifyRequest(key []byte, r *http.Request, body []byte, now time.Time) error {
+	return VerifyRequestWithReplay(key, r, body, now, nil)
+}
+
+// VerifyRequestWithReplay verifies timestamp window, nonce format, HMAC
+// signature, and (when cache != nil) single-use replay rejection.
+func VerifyRequestWithReplay(key []byte, r *http.Request, body []byte, now time.Time, cache *ReplayCache) error {
 	ts, err := strconv.ParseInt(r.Header.Get(headerTime), 10, 64)
 	if err != nil {
 		return errors.New("remote: bad timestamp")
 	}
-	if d := now.Sub(time.Unix(ts, 0)); d > maxClockSkew || d < -maxClockSkew {
+	reqTS := time.Unix(ts, 0)
+	if d := now.Sub(reqTS); d > maxClockSkew || d < -maxClockSkew {
 		return errors.New("remote: request timestamp out of window")
 	}
-	want := sign(key, r.Method, r.URL.RequestURI(), time.Unix(ts, 0), body)
+	nonce := r.Header.Get(headerNonce)
+	if cache != nil && !validNonce(nonce) {
+		return ErrBadNonce
+	}
+	want := sign(key, r.Method, r.URL.RequestURI(), reqTS, nonce, body)
 	got := r.Header.Get(headerSig)
 	if !hmac.Equal([]byte(want), []byte(got)) {
 		return errors.New("remote: bad signature")
+	}
+	if cache != nil {
+		if err := cache.CheckAndRecord(r.Header.Get(headerNode), nonce, reqTS, now); err != nil {
+			return err
+		}
 	}
 	return nil
 }

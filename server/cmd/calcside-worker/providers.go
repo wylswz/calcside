@@ -13,21 +13,65 @@ import (
 	"calcside/cmd/calcside-worker/internal/config"
 	"calcside/cmd/calcside-worker/internal/controlclient"
 	"calcside/cmd/calcside-worker/internal/extcache"
+	"calcside/internal/cloud"
+	cloudgcp "calcside/internal/cloud/gcp"
 	"calcside/internal/node"
 	"calcside/internal/nodeagent"
+	"calcside/internal/observability"
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote"
 	"calcside/internal/runtime/subproc"
 )
 
 type workerApp struct {
-	Agent  *nodeagent.Agent
-	Server *http.Server
-	NodeID string
+	Agent        *nodeagent.Agent
+	Server       *http.Server
+	NodeID       string
+	SecretSource cloud.SecretSource
 }
 
-func provideNodeID(cfg config.WorkerConfig) (string, error) {
-	if cfg.SharedKey == "" {
+type workerSharedKey string
+
+func provideSecretSource(ctx context.Context, cfg config.WorkerConfig) (cloud.SecretSource, error) {
+	c := cfg.Cloud
+	if err := c.NormalizeAndValidate(); err != nil {
+		return nil, err
+	}
+	switch c.SecretSource {
+	case cloud.ProviderGCP:
+		return cloudgcp.NewSecretSource(ctx, cloudgcp.SecretSourceOptions{
+			Project: c.GCPProject,
+			Prefix:  c.GCPSecretPrefix,
+		})
+	default:
+		envPrefix := c.LocalSecretEnvPrefix
+		if envPrefix == "" && c.LocalOperatorDir == "" {
+			envPrefix = "CALCSIDE_"
+		}
+		return cloud.NewLocalSecretSource(cloud.LocalSecretSourceOptions{
+			OperatorDir: c.LocalOperatorDir,
+			TenantDir:   c.LocalTenantSecretDir,
+			EnvPrefix:   envPrefix,
+		})
+	}
+}
+
+func provideWorkerSharedKey(ctx context.Context, cfg config.WorkerConfig, secretSrc cloud.SecretSource) (workerSharedKey, error) {
+	if cfg.SharedKey != "" {
+		return workerSharedKey(cfg.SharedKey), nil
+	}
+	if cfg.Cloud.SecretSource == cloud.ProviderGCP || cfg.Cloud.LocalOperatorDir != "" {
+		vals, err := cloud.RequireOperatorSecrets(ctx, secretSrc, "worker_shared_key")
+		if err != nil {
+			return "", fmt.Errorf("--shared-key / worker_shared_key: %w", err)
+		}
+		return workerSharedKey(vals["worker_shared_key"]), nil
+	}
+	return "", fmt.Errorf("--shared-key is required: an unauthenticated worker is an open execution endpoint")
+}
+
+func provideNodeID(cfg config.WorkerConfig, wk workerSharedKey) (string, error) {
+	if wk == "" {
 		return "", fmt.Errorf("--shared-key is required: an unauthenticated worker is an open execution endpoint")
 	}
 	if cfg.APIAddr == "" {
@@ -88,6 +132,8 @@ func provideRuntime(cfg config.WorkerConfig, ncfg node.Config, ext *extcache.Cac
 		MaxConcurrentExecs: cfg.MaxConcurrentExecs,
 		ReapInterval:       cfg.ReaperInterval,
 		MemoryMax:          cfg.InstanceMemoryMax,
+		CPUMax:             cfg.InstanceCPUMax,
+		PIDsMax:            cfg.InstancePIDsMax,
 		CgroupParent:       cfg.InstanceCgroupParent,
 	})
 	if err != nil {
@@ -99,7 +145,7 @@ func provideRuntime(cfg config.WorkerConfig, ncfg node.Config, ext *extcache.Cac
 
 // provideExtCache builds the synchronous extension artifact cache.
 // Fetch runs inline on a cache miss, never during worker startup.
-func provideExtCache(cfg config.WorkerConfig, nodeID string) (*extcache.Cache, error) {
+func provideExtCache(cfg config.WorkerConfig, wk workerSharedKey, nodeID string) (*extcache.Cache, error) {
 	fetch := extcache.Fetch(func(ctx context.Context, source, sum string) (map[string][]byte, string, error) {
 		if cfg.APIAddr == "" {
 			return nil, "", fmt.Errorf("ext: api unavailable")
@@ -107,7 +153,7 @@ func provideExtCache(cfg config.WorkerConfig, nodeID string) (*extcache.Cache, e
 		client, err := apiclient.NewClientWithResponses(strings.TrimSuffix(cfg.APIAddr, "/"),
 			apiclient.WithHTTPClient(&boundedClient{}),
 			apiclient.WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
-				remote.SignRequest([]byte(cfg.SharedKey), nodeID, req, nil, time.Now())
+				remote.SignRequest([]byte(wk), nodeID, req, nil, time.Now())
 				return nil
 			}))
 		if err != nil {
@@ -129,15 +175,18 @@ func provideExtCache(cfg config.WorkerConfig, nodeID string) (*extcache.Cache, e
 
 // provideServingAgent runs the node agent against the API's control
 // plane; --api-addr is required, so every worker self-registers.
-func provideServingAgent(cfg config.WorkerConfig, nodeID string, rt runtime.Runtime) (*nodeagent.Agent, error) {
-	ctl, err := controlclient.New(cfg.APIAddr, nodeID, []byte(cfg.SharedKey), nil)
+func provideServingAgent(cfg config.WorkerConfig, wk workerSharedKey, nodeID string, rt runtime.Runtime) (*nodeagent.Agent, error) {
+	ctl, err := controlclient.New(cfg.APIAddr, nodeID, []byte(wk), nil)
 	if err != nil {
 		return nil, err
 	}
 	boot := "boot_" + randHex(16)
 	cap := cfg.MaxInstances
-	if cap <= 0 || cap > 128 {
+	if cap <= 0 {
 		cap = 128
+	}
+	if cap > 4096 {
+		cap = 4096
 	}
 	slog.Info("serving node boot", "node_id", nodeID, "boot_id", boot)
 	return nodeagent.New(nodeagent.Options{
@@ -146,7 +195,7 @@ func provideServingAgent(cfg config.WorkerConfig, nodeID string, rt runtime.Runt
 	})
 }
 
-func provideServer(cfg config.WorkerConfig, rt runtime.Runtime, agent *nodeagent.Agent) *http.Server {
+func provideServer(cfg config.WorkerConfig, wk workerSharedKey, rt runtime.Runtime, agent *nodeagent.Agent) *http.Server {
 	// /healthz is liveness — the process is up. /readyz is readiness —
 	// the node agent has confirmed API registration/heartbeat, which is
 	// what placement actually needs; a merely-alive worker that never
@@ -162,14 +211,18 @@ func provideServer(cfg config.WorkerConfig, rt runtime.Runtime, agent *nodeagent
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
-	mux.Handle("/", remote.NewHandler(rt, []byte(cfg.SharedKey)))
+	mux.Handle("/metrics", observability.DefaultMetrics.Handler())
+	mux.Handle("/", remote.NewHandler(rt, []byte(wk)))
 
 	return &http.Server{
-		Addr:        cfg.Addr,
-		Handler:     mux,
-		ReadTimeout: 30 * time.Second,
+		Addr:              cfg.Addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		// WriteTimeout must exceed the longest exec, or the server
 		// truncates responses mid-flight.
-		WriteTimeout: cfg.MaxExecTimeout + 30*time.Second,
+		WriteTimeout:   cfg.MaxExecTimeout + 30*time.Second,
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 64 << 10,
 	}
 }

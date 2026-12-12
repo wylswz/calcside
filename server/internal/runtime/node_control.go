@@ -96,6 +96,7 @@ type ReplicaReport struct {
 type NodeSyncRequest struct {
 	Node      NodeIdentity        `json:"node"`
 	Capacity  int                 `json:"capacity"`
+	Draining  bool                `json:"draining,omitempty"`
 	Inventory []ReplicaAssignment `json:"inventory"`
 	Reports   []ReplicaReport     `json:"reports"`
 }

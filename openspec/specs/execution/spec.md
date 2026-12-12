@@ -155,3 +155,18 @@ The system SHALL store vault secrets encrypted and MUST never return their value
 - **AND** I execute "print(1)"
 - **THEN** the response status is 409
 - **AND** the error code is "not_running"
+
+@acceptance
+#### Scenario: Default private-network policy blocks cloud metadata endpoints
+- **GIVEN** a running instance with network access to "169.254.169.254"
+- **WHEN** I execute "net.get('http://169.254.169.254/latest/meta-data/')"
+- **THEN** the exec response status is 200
+- **AND** the exec error type is "policy_denied"
+- **AND** the instance policies include "builtin.block_private_network"
+
+@acceptance
+#### Scenario: Client listener exposes readiness without internal metrics
+- **WHEN** I request GET "/readyz"
+- **THEN** the response status is 200
+- **WHEN** I request GET "/metrics"
+- **THEN** the response status is 404

@@ -14,7 +14,10 @@ import (
 
 	"calcside/cmd/calcside/internal/auth"
 	"calcside/cmd/calcside/internal/config"
+	"calcside/internal/cloud"
 	"calcside/internal/node"
+	"calcside/internal/nodeagent"
+	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote"
 	"calcside/internal/runtime/subproc"
 	"calcside/internal/store"
@@ -95,7 +98,7 @@ func TestInitializeApp(t *testing.T) {
 				t.Fatalf("incomplete app: %+v", app)
 			}
 			h := app.Server.Handler
-			registerWorker(t, h, cfg.WorkerKey, "worker-test", strings.TrimPrefix(worker.URL, "http://"))
+			registerWorker(t, app.Internal.Handler, cfg.WorkerKey, "worker-test", strings.TrimPrefix(worker.URL, "http://"))
 			request(t, h, "GET", "/healthz", "", http.StatusOK)
 			if got := request(t, h, "GET", "/api/v1/auth/config", "", http.StatusOK); got["dev_mode"] != true || got["google"] != false {
 				t.Fatalf("auth config: %v", got)
@@ -118,11 +121,18 @@ func TestInitializeApp(t *testing.T) {
 			if out["output"] != "41\n" {
 				t.Fatalf("globals not preserved: %v", out)
 			}
+			// Client-facing listener must NEVER expose /internal/v1/* by default.
 			r := httptest.NewRequest("GET", remote.ExtTreePath, nil)
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
-			if w.Code != http.StatusUnauthorized {
-				t.Fatalf("unsigned extension callback: %d", w.Code)
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("client-facing extension callback: want 404, got %d", w.Code)
+			}
+			// Internal listener serves /internal/v1/* and requires HMAC auth.
+			wInt := httptest.NewRecorder()
+			app.Internal.Handler.ServeHTTP(wInt, httptest.NewRequest("GET", remote.ExtTreePath, nil))
+			if wInt.Code != http.StatusUnauthorized {
+				t.Fatalf("internal unsigned extension callback: want 401, got %d", wInt.Code)
 			}
 		})
 	}
@@ -220,7 +230,7 @@ func TestInitializeAppFlushesAuditBeforeClosingStore(t *testing.T) {
 		}
 		defer cleanup()
 		h := app.Server.Handler
-		registerWorker(t, h, cfg.WorkerKey, "worker-test", strings.TrimPrefix(worker.URL, "http://"))
+		registerWorker(t, app.Internal.Handler, cfg.WorkerKey, "worker-test", strings.TrimPrefix(worker.URL, "http://"))
 		created := request(t, h, "POST", "/api/v1/instances", `{"capabilities":{}}`, http.StatusCreated)
 		id = created["instance"].(map[string]any)["id"].(string)
 		request(t, h, "POST", "/api/v1/instances/"+id+"/exec", `{"code":"io.println(42)"}`, http.StatusOK)
@@ -518,7 +528,7 @@ func TestArtifactsUseConsoleOrigin(t *testing.T) {
 	}
 	defer cleanup()
 	h := app.Server.Handler
-	registerWorker(t, h, cfg.WorkerKey, "worker-test", strings.TrimPrefix(worker.URL, "http://"))
+	registerWorker(t, app.Internal.Handler, cfg.WorkerKey, "worker-test", strings.TrimPrefix(worker.URL, "http://"))
 	created := request(t, h, "POST", "/api/v1/instances", `{"capabilities":{"fs":{}}}`, http.StatusCreated)
 	id := created["instance"].(map[string]any)["id"].(string)
 	request(t, h, "POST", "/api/v1/instances/"+id+"/exec", `{"code":"fs.write(\"report.html\", \"<h1>Report</h1>\")"}`, http.StatusOK)
@@ -543,15 +553,158 @@ func TestServingWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	if app.Serving == nil {
+	if app.Serving == nil || app.Internal == nil {
 		t.Fatal("remote serving topology wrong")
 	}
-	// The api-callback surface is mounted and authenticated: an
-	// unsigned node register is 401, not 404.
+	// Internal routes are absent from the client-facing listener (404),
+	// even with a valid HMAC signature, and authenticated on the internal listener.
+	body := `{"node_id":"w1","boot_id":"b1","capacity":4,"addr":"127.0.0.1:8090"}`
+	signedClient := httptest.NewRequest("POST", "/internal/v1/nodes/register", strings.NewReader(body))
+	signedClient.Header.Set("Content-Type", "application/json")
+	remote.SignRequest([]byte(cfg.WorkerKey), "w1", signedClient, []byte(body), time.Now())
+	wClient := httptest.NewRecorder()
+	app.Server.Handler.ServeHTTP(wClient, signedClient)
+	if wClient.Code != http.StatusNotFound {
+		t.Fatalf("client-facing /internal/v1/nodes/register: want 404, got %d", wClient.Code)
+	}
 	w := httptest.NewRecorder()
-	app.Server.Handler.ServeHTTP(w, httptest.NewRequest("POST",
+	app.Internal.Handler.ServeHTTP(w, httptest.NewRequest("POST",
 		"/internal/v1/nodes/register", strings.NewReader(`{}`)))
 	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("callback mount: %d", w.Code)
+		t.Fatalf("internal callback mount: %d", w.Code)
+	}
+
+	// DualMountInternal opt-in temporarily mounts /internal/v1/* on the
+	// client-facing listener for rolling upgrades.
+	dualCfg := testConfig(t)
+	dualCfg.DualMountInternal = true
+	dualApp, dualCleanup, err := initializeApp(t.Context(), dualCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dualCleanup)
+	wDual := httptest.NewRecorder()
+	dualApp.Server.Handler.ServeHTTP(wDual, httptest.NewRequest("POST",
+		"/internal/v1/nodes/register", strings.NewReader(`{}`)))
+	if wDual.Code != http.StatusUnauthorized {
+		t.Fatalf("dual-mount client-facing callback: want 401, got %d", wDual.Code)
+	}
+}
+
+func TestCloudProvidersLocalWiring(t *testing.T) {
+	opDir := t.TempDir()
+	objDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(opDir, "worker_shared_key"), []byte("mounted-api-worker-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 32 zero bytes base64-encoded.
+	if err := os.WriteFile(filepath.Join(opDir, "secret_key"), []byte("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig(t)
+	cfg.WorkerKey = ""
+	cfg.SecretKey = ""
+	cfg.Cloud = cloud.ProviderConfig{
+		ObjectStoreProvider: cloud.ProviderLocal,
+		LocalObjectDir:      objDir,
+		KeyProvider:         cloud.ProviderLocal,
+		SecretSource:        cloud.ProviderLocal,
+		LocalOperatorDir:    opDir,
+	}
+	app, cleanup, err := initializeApp(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("initializeApp with documented local cloud config: %v", err)
+	}
+	t.Cleanup(cleanup)
+	if app.ObjectStore == nil || app.KeyProvider == nil || app.SecretSource == nil {
+		t.Fatalf("cloud providers not wired: obj=%v kp=%v src=%v", app.ObjectStore != nil, app.KeyProvider != nil, app.SecretSource != nil)
+	}
+	if err := app.ObjectStore.Check(t.Context()); err != nil {
+		t.Fatalf("ObjectStore.Check: %v", err)
+	}
+	if id, err := app.KeyProvider.ActiveKeyID(t.Context()); err != nil || id != cloud.DefaultLocalKeyID {
+		t.Fatalf("ActiveKeyID: %q err=%v", id, err)
+	}
+
+	// Unknown provider refuses startup before serving.
+	badCfg := testConfig(t)
+	badCfg.Cloud.ObjectStoreProvider = "unsupported"
+	if _, cleanup, err := initializeApp(t.Context(), badCfg); err == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		t.Fatal("expected unknown provider to fail startup")
+	}
+
+	// Missing required worker_shared_key refuses startup before serving.
+	missingCfg := cfg
+	missingCfg.Cloud.LocalOperatorDir = t.TempDir()
+	if _, cleanup, err := initializeApp(t.Context(), missingCfg); err == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		t.Fatal("expected missing worker_shared_key to fail startup")
+	}
+}
+
+func TestWorkerRegistersThroughInternalListener(t *testing.T) {
+	cfg := testConfig(t)
+	st, err := store.Open(t.Context(), types.DriverSQLite, cfg.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	app, cleanup, err := initializeApp(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+
+	clientSrv := httptest.NewServer(app.Server.Handler)
+	t.Cleanup(clientSrv.Close)
+	internalSrv := httptest.NewServer(app.Internal.Handler)
+	t.Cleanup(internalSrv.Close)
+
+	nd := node.Build(node.Config{Limits: cfg.ExecLimits()})
+	t.Cleanup(nd.Close)
+	workerSrv := httptest.NewServer(remote.NewHandler(nd.Manager, []byte(cfg.WorkerKey)))
+	t.Cleanup(workerSrv.Close)
+
+	// Worker targeting the client-facing listener cannot register (404).
+	badCtl := &poolControl{base: clientSrv.URL, hc: clientSrv.Client(), nodeID: "w-client", key: []byte(cfg.WorkerKey)}
+	if _, err := badCtl.RegisterNode(t.Context(), &runtime.NodeRegisterRequest{
+		NodeID: "w-client", BootID: "b1", Capacity: 4,
+		Addr: strings.TrimPrefix(workerSrv.URL, "http://"),
+	}); err == nil {
+		t.Fatal("worker registered through client-facing listener")
+	}
+
+	// Worker targeting the internal listener registers and heartbeats to Ready.
+	goodCtl := &poolControl{base: internalSrv.URL, hc: internalSrv.Client(), nodeID: "w-internal", key: []byte(cfg.WorkerKey)}
+	agent, err := nodeagent.New(nodeagent.Options{
+		Control: goodCtl, Runtime: nd.Manager, NodeID: "w-internal", BootID: "boot-int",
+		AdvertiseAddr: strings.TrimPrefix(workerSrv.URL, "http://"),
+		Capacity:      4, PollInterval: 20 * time.Millisecond, CallTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = agent.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !agent.Ready() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !agent.Ready() {
+		t.Fatal("worker agent never became ready via internal listener")
+	}
+	nodes, err := st.ListServingNodes(t.Context(), time.Now())
+	if err != nil || len(nodes) != 1 || nodes[0].NodeID != "w-internal" {
+		t.Fatalf("expected w-internal registered via internal listener: nodes=%+v err=%v", nodes, err)
 	}
 }

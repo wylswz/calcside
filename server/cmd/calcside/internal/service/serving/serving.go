@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -29,7 +30,7 @@ import (
 var errInternal = errors.New("serving: control failed")
 
 const (
-	maxCapacity    = 128
+	maxCapacity    = store.MaxNodeCapacity
 	maxReports     = 128
 	maxAuditEvents = 512
 	maxIDLen       = 128
@@ -75,6 +76,10 @@ type Options struct {
 	// RegisterNode and SyncNode so callers/tests can step master
 	// registration and scheduler placement independently.
 	DisableAutoReconcile bool
+	// ReconcileMinInterval coalesces heartbeat-triggered reconcile passes
+	// when steady-state heartbeats arrive with no state-changing reports.
+	// Defaults to 2s.
+	ReconcileMinInterval time.Duration
 	// GlobalPolicies are the server's own policy modules, applied
 	// alongside (never instead of) the release's.
 	GlobalPolicies map[string]string
@@ -83,7 +88,9 @@ type Options struct {
 
 // Service implements runtime.NodeControl.
 type Service struct {
-	o Options
+	o             Options
+	reconcileMu   sync.Mutex
+	lastReconcile time.Time
 }
 
 var _ runtime.NodeControl = (*Service)(nil)
@@ -308,15 +315,28 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 		invRows[inv.ReplicaID] = row
 	}
 	now := s.o.Now()
-	// Heartbeat the CURRENT tuple first — a stale boot gets nothing.
-	ok, err := s.o.Store.HeartbeatServingNode(ctx, store.ServingNodeFence{
+	fence := store.ServingNodeFence{
 		NodeID: req.Node.NodeID, BootID: req.Node.BootID, Incarnation: req.Node.Incarnation,
-	}, now, now.Add(s.o.NodeTTL), req.Capacity)
-	if err != nil {
-		return nil, errInternal
 	}
-	if !ok {
-		return nil, stale()
+	if req.Draining {
+		// A draining worker marks itself ineligible immediately without
+		// refreshing heartbeat_until. Terminal reports still record and ack.
+		ok, err := s.o.Store.DrainServingNode(ctx, fence, now)
+		if err != nil {
+			return nil, errInternal
+		}
+		if !ok {
+			return nil, stale()
+		}
+	} else {
+		// Heartbeat the CURRENT tuple first — a stale or draining boot gets nothing.
+		ok, err := s.o.Store.HeartbeatServingNode(ctx, fence, now, now.Add(s.o.NodeTTL), req.Capacity)
+		if err != nil {
+			return nil, errInternal
+		}
+		if !ok {
+			return nil, stale()
+		}
 	}
 
 	var acked []string
@@ -376,16 +396,27 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 		acked = append(acked, rep.ReportID)
 	}
 
-	if !s.o.DisableAutoReconcile {
+	if req.Draining {
+		// Draining workers receive no renewals and no new assignments.
+		return &runtime.NodeSyncResponse{
+			Assignments:         []runtime.ReplicaAssignment{},
+			AcknowledgedReports: acked,
+			ServerNow:           s.o.Now(),
+		}, nil
+	}
+
+	// Avoid forcing a full scheduling pass on every steady-state heartbeat:
+	// reconcile on sync only when reports changed state, the worker holds
+	// no replicas yet, or the coalesce interval has elapsed.
+	if !s.o.DisableAutoReconcile && s.shouldReconcileOnSync(now, len(req.Reports) > 0 || len(req.Inventory) == 0) {
 		if err := s.Reconcile(ctx); err != nil {
 			return nil, err
 		}
 	}
 
-	// Renew only the worker's locally-ready inventory — preparing rows
-	// and unknown ids are never renewed by fiat.
+	// Batch-renew only the worker's locally-ready inventory in one O(1)
+	// database transaction instead of an unbounded per-replica burst.
 	now = s.o.Now()
-	fence := store.ServingNodeFence{NodeID: req.Node.NodeID, BootID: req.Node.BootID, Incarnation: req.Node.Incarnation}
 	rows, err := s.o.Store.ListNodeServingReplicas(ctx, fence, now)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -393,19 +424,28 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 		}
 		return nil, ctxErr(ctx, errInternal)
 	}
-	var out []runtime.ReplicaAssignment
+	until := now.Add(s.o.LeaseDuration)
+	var renewFences []store.ServingReplicaFence
 	for _, row := range rows {
 		if _, ok := invRows[row.ID]; ok {
-			until := now.Add(s.o.LeaseDuration)
-			ren, err := s.o.Store.RenewServingReplica(ctx, store.ServingReplicaFence{
+			renewFences = append(renewFences, store.ServingReplicaFence{
 				ReplicaID: row.ID, InstanceID: row.InstanceID, ReleaseID: row.ReleaseID,
 				NodeID: row.NodeID, BootID: row.BootID, NodeIncarnation: row.NodeIncarnation,
 				Generation: row.Generation, Epoch: row.Epoch,
-			}, now, until)
-			if err != nil {
-				return nil, ctxErr(ctx, errInternal)
-			}
-			if !ren {
+			})
+		}
+	}
+	var renewed map[string]bool
+	if len(renewFences) > 0 {
+		renewed, err = s.o.Store.RenewServingReplicasBatch(ctx, fence, renewFences, now, until)
+		if err != nil {
+			return nil, ctxErr(ctx, errInternal)
+		}
+	}
+	var out []runtime.ReplicaAssignment
+	for _, row := range rows {
+		if _, inInv := invRows[row.ID]; inInv {
+			if !renewed[row.ID] {
 				continue // lapsed mid-sync: drop from the desired set
 			}
 			if until.After(row.LeaseUntil) {
@@ -440,6 +480,20 @@ func (s *Service) SyncNode(ctx context.Context, req *runtime.NodeSyncRequest) (*
 	return &runtime.NodeSyncResponse{
 		Assignments: live, AcknowledgedReports: acked, ServerNow: end,
 	}, nil
+}
+
+func (s *Service) shouldReconcileOnSync(now time.Time, force bool) bool {
+	minInt := s.o.ReconcileMinInterval
+	if minInt <= 0 {
+		minInt = 2 * time.Second
+	}
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
+	if force || s.lastReconcile.IsZero() || now.Sub(s.lastReconcile) >= minInt {
+		s.lastReconcile = now
+		return true
+	}
+	return false
 }
 
 // Reconcile runs one scheduler pass over persistent instances: every

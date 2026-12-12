@@ -29,7 +29,9 @@
             "max_steps": 1000000
           },
           "modules": null,
-          "policies": [],
+          "policies": [
+            "builtin.block_private_network"
+          ],
           "secrets": null,
           "ttl_seconds": 900
         },

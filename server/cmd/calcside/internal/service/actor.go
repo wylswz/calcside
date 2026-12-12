@@ -6,6 +6,7 @@ package service
 import (
 	"encoding/json"
 
+	"calcside/internal/cloud"
 	"calcside/internal/store"
 	"calcside/internal/types"
 )
@@ -36,9 +37,21 @@ type Actor struct {
 	// application, distinguished by id prefix; everything else is hidden.
 	KeyBoundID string
 	// WorkspaceID is the workspace this request acts in: a key's own
-	// workspace, or the session workspace resolved per request
+	// workspace, or the session workspace resolved by authentication
 	// (personal by default).
 	WorkspaceID string
+	// ActiveWorkspace is the immutable server-authorized active tenant scope
+	// established by the authentication layer.
+	ActiveWorkspace cloud.TenantScope
+}
+
+// ActiveScope returns the authenticated active TenantScope for this actor,
+// falling back to validating WorkspaceID for unit-test-constructed actors.
+func (a Actor) ActiveScope() (cloud.TenantScope, error) {
+	if a.ActiveWorkspace.Valid() {
+		return a.ActiveWorkspace, nil
+	}
+	return cloud.NewTenantScope(a.WorkspaceID)
 }
 
 // ViaKey reports whether the actor authenticated by API key.

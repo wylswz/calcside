@@ -19,9 +19,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"go.starlark.net/starlark"
@@ -35,42 +35,186 @@ import (
 
 // Config configures one instance's net capability.
 type Config struct {
-	// AllowHosts bounds request hosts; empty = any host.
-	AllowHosts       []string           `json:"allow_hosts"`
-	Methods          []types.HTTPMethod `json:"methods"`
-	MaxResponseBytes int64              `json:"max_response_bytes"`
-	TimeoutMs        int64              `json:"timeout_ms"`
+	// AllowHosts bounds request hosts; empty = any host (ports 80 and 443 only).
+	AllowHosts            []string           `json:"allow_hosts"`
+	Methods               []types.HTTPMethod `json:"methods"`
+	MaxResponseBytes      int64              `json:"max_response_bytes"`
+	MaxRequestsPerExec    int                `json:"max_requests_per_exec,omitempty"`
+	MaxUploadBytesPerExec int64              `json:"max_upload_bytes_per_exec,omitempty"`
+	MaxTotalResponseBytes int64              `json:"max_total_response_bytes,omitempty"`
+	TimeoutMs             int64              `json:"timeout_ms"`
 	// RootCAs optionally overrides the TLS trust store (tests only).
 	RootCAs *x509.CertPool `json:"-"`
 }
 
 const (
-	defaultMaxResponse = 10 << 20
-	defaultTimeoutMs   = 10000
-	maxRedirects       = 5
+	defaultMaxResponse      = 10 << 20
+	defaultMaxRequestsExec  = 64
+	defaultMaxUploadExec    = 16 << 20
+	defaultMaxTotalRespExec = 32 << 20
+	defaultTimeoutMs        = 10000
+	maxRedirects            = 5
 )
 
 var placeholderRe = regexp.MustCompile(`\{\{\s*secrets\.[A-Z_][A-Z0-9_]{0,63}\s*\}\}`)
 
-type client struct {
-	cfg          Config
-	rules        []hostmatch.Rule
-	allowPrivate bool
-	allowHTTP    bool
-	allowCIDRs   []*gonet.IPNet
-	secrets      *secrets.Set
-	hc           *http.Client
-	resolve      func(context.Context, string) ([]gonet.IPAddr, error)
+type execBudget struct {
+	mu            sync.Mutex
+	execID        string
+	requests      int
+	uploadBytes   int64
+	responseBytes int64
 }
 
-// blocked reports whether ip must not be dialed: addresses inside an
-// allowed CIDR (--net-allow-cidrs) are exempt, everything else defers to
-// isBlockedIP.
+type client struct {
+	cfg        Config
+	rules      []hostmatch.Rule
+	allowHTTP  bool
+	allowCIDRs []*gonet.IPNet
+	secrets    *secrets.Set
+	gate       *capability.Gate
+	budget     *execBudget
+	budgetOnce sync.Once
+	hc         *http.Client
+	resolve    func(context.Context, string) ([]gonet.IPAddr, error)
+}
+
+func (c *client) execBudget() *execBudget {
+	c.budgetOnce.Do(func() {
+		if c.budget == nil {
+			c.budget = &execBudget{}
+		}
+	})
+	return c.budget
+}
+
+// blocked reports whether ip must not be dialed: private, loopback,
+// link-local, cloud-metadata and special-use addresses are ALWAYS blocked
+// regardless of instance policy selection; only operator-configured
+// --net-allow-cidrs may exempt specific ranges.
 func (c *client) blocked(ip gonet.IP) bool {
 	if ip == nil {
 		return true
 	}
-	return !c.allowPrivate && !inCIDRs(c.allowCIDRs, ip) && isBlockedIP(ip)
+	return !inCIDRs(c.allowCIDRs, ip) && isBlockedIP(ip)
+}
+
+func (c *client) currentExecID() string {
+	if c.gate != nil {
+		if id := c.gate.ExecID(); id != "" {
+			return id
+		}
+	}
+	return "_default"
+}
+
+func (c *client) maxRequestsPerExec() int {
+	if c.cfg.MaxRequestsPerExec > 0 {
+		return c.cfg.MaxRequestsPerExec
+	}
+	return defaultMaxRequestsExec
+}
+
+func (c *client) maxUploadBytesPerExec() int64 {
+	if c.cfg.MaxUploadBytesPerExec > 0 {
+		return c.cfg.MaxUploadBytesPerExec
+	}
+	return defaultMaxUploadExec
+}
+
+func (c *client) maxTotalResponseBytesPerExec() int64 {
+	if c.cfg.MaxTotalResponseBytes > 0 {
+		return c.cfg.MaxTotalResponseBytes
+	}
+	return defaultMaxTotalRespExec
+}
+
+// reserveBudget atomically checks and reserves per-exec request count and
+// upload bytes BEFORE any network traffic is sent. If any budget (including
+// already-exhausted cumulative response bytes) is exceeded, it returns a
+// DeniedError with audit-safe counters and never increments usage.
+func (c *client) reserveBudget(uploadBytes int64) error {
+	eid := c.currentExecID()
+	maxReq := c.maxRequestsPerExec()
+	maxUp := c.maxUploadBytesPerExec()
+	maxResp := c.maxTotalResponseBytesPerExec()
+
+	b := c.execBudget()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.execID != eid {
+		b.execID = eid
+		b.requests = 0
+		b.uploadBytes = 0
+		b.responseBytes = 0
+	}
+	if b.requests+1 > maxReq {
+		return &capability.DeniedError{
+			Hook: "net", Phase: types.PhaseBefore,
+			Reason: fmt.Sprintf("net: per-exec request budget exceeded (%d/%d)", b.requests, maxReq),
+		}
+	}
+	if b.uploadBytes+uploadBytes > maxUp {
+		return &capability.DeniedError{
+			Hook: "net", Phase: types.PhaseBefore,
+			Reason: fmt.Sprintf("net: per-exec upload budget exceeded (%d/%d bytes)", b.uploadBytes+uploadBytes, maxUp),
+		}
+	}
+	if b.responseBytes >= maxResp {
+		return &capability.DeniedError{
+			Hook: "net", Phase: types.PhaseBefore,
+			Reason: fmt.Sprintf("net: per-exec response budget exceeded (%d/%d bytes)", b.responseBytes, maxResp),
+		}
+	}
+	b.requests++
+	b.uploadBytes += uploadBytes
+	return nil
+}
+
+// chargeResponseBytes accounts response bytes against the per-exec cumulative
+// budget and returns a DeniedError if exceeded.
+func (c *client) chargeResponseBytes(n int64) error {
+	if n <= 0 {
+		return nil
+	}
+	eid := c.currentExecID()
+	maxResp := c.maxTotalResponseBytesPerExec()
+
+	b := c.execBudget()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.execID != eid {
+		b.execID = eid
+		b.requests = 0
+		b.uploadBytes = 0
+		b.responseBytes = 0
+	}
+	if b.responseBytes+n > maxResp {
+		b.responseBytes = maxResp
+		return &capability.DeniedError{
+			Hook: "net", Phase: types.PhaseAfter,
+			Reason: fmt.Sprintf("net: per-exec response budget exceeded (%d bytes max)", maxResp),
+		}
+	}
+	b.responseBytes += n
+	return nil
+}
+
+func (c *client) remainingResponseBytes() int64 {
+	eid := c.currentExecID()
+	maxResp := c.maxTotalResponseBytesPerExec()
+
+	b := c.execBudget()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.execID != eid {
+		return maxResp
+	}
+	rem := maxResp - b.responseBytes
+	if rem < 0 {
+		return 0
+	}
+	return rem
 }
 
 // injectedKey carries the names of secrets injected into a request so the
@@ -91,6 +235,11 @@ func (c *client) authorize(method, rawURL string) (host, effPort string, err err
 	host = u.Hostname()
 	if host == "" {
 		return "", "", fmt.Errorf("net: empty host in URL %q", rawURL)
+	}
+	lowerHost := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lowerHost == "metadata.google.internal" || lowerHost == "metadata" || strings.HasSuffix(lowerHost, ".metadata.google.internal") {
+		return "", "", &capability.DeniedError{Hook: "policy", Phase: types.PhaseBefore,
+			Reason: fmt.Sprintf("policy %s: net: metadata host %q is forbidden", runtime.BlockPrivateNetworkPolicy, host)}
 	}
 	effPort = u.Port()
 	if effPort == "" {
@@ -116,9 +265,14 @@ func (c *client) authorize(method, rawURL string) (host, effPort string, err err
 		return "", "", &capability.DeniedError{Hook: "net", Phase: types.PhaseBefore,
 			Reason: fmt.Sprintf("net: method %s not in methods %v", m, c.cfg.Methods)}
 	}
-	// Empty allow_hosts = unrestricted at the host-name layer; the dialer
-	// still enforces the instance's selected network policy.
+	// Empty allow_hosts = unrestricted at the host-name layer, but still
+	// restricted to standard HTTP(S) ports 80 and 443; the dialer always
+	// enforces mandatory private/metadata blocking.
 	if len(c.rules) == 0 {
+		if effPort != "80" && effPort != "443" {
+			return "", "", &capability.DeniedError{Hook: "net", Phase: types.PhaseBefore,
+				Reason: fmt.Sprintf("net: port %s not allowed for unrestricted grant (only 80 and 443)", effPort)}
+		}
 		return host, effPort, nil
 	}
 	for i := range c.rules {
@@ -130,17 +284,32 @@ func (c *client) authorize(method, rawURL string) (host, effPort string, err err
 		Reason: fmt.Sprintf("net: host %q (port %s) not in allow_hosts", host, effPort)}
 }
 
-// blockedCIDRs are IPv4 ranges never dialed unless explicitly allowed.
+// blockedCIDRs are IP ranges never dialed unless explicitly exempted by
+// operator --net-allow-cidrs. Covers RFC1918/link-local/metadata, GCP
+// Private/Restricted Google Access VIPs, NAT64, Teredo, 6to4, ULA, CGNAT,
+// and special-use networks.
 var blockedCIDRs = func() []*gonet.IPNet {
 	var out []*gonet.IPNet
 	for _, c := range []string{
-		"0.0.0.0/8",     // "this host"
-		"100.64.0.0/10", // CGNAT
-		"192.0.0.0/24",  // IETF protocol assignments
-		"198.18.0.0/15", // benchmarking
-		"240.0.0.0/4",   // reserved incl. broadcast
-		"64:ff9b::/96",  // NAT64
-		"2002::/16",     // 6to4
+		"0.0.0.0/8",         // "this host"
+		"100.64.0.0/10",     // CGNAT (RFC 6598)
+		"169.254.0.0/16",    // IPv4 link-local & cloud metadata (169.254.169.254)
+		"192.0.0.0/24",      // IETF protocol assignments
+		"192.0.2.0/24",      // TEST-NET-1
+		"192.88.99.0/24",    // 6to4 relay anycast
+		"198.18.0.0/15",     // benchmarking
+		"198.51.100.0/24",   // TEST-NET-2
+		"199.36.153.4/30",   // GCP Restricted Google APIs VIP
+		"199.36.153.8/30",   // GCP Private Google Access VIP
+		"203.0.113.0/24",    // TEST-NET-3
+		"240.0.0.0/4",       // reserved incl. broadcast
+		"64:ff9b::/96",      // well-known NAT64
+		"64:ff9b:1::/48",    // local-use NAT64
+		"2001::/32",         // Teredo
+		"2002::/16",         // 6to4
+		"fc00::/7",          // IPv6 unique local
+		"fe80::/10",         // IPv6 link-local
+		"fd00:ec2::254/128", // AWS IMDSv2 IPv6
 	} {
 		_, n, err := gonet.ParseCIDR(c)
 		if err == nil {
@@ -252,6 +421,13 @@ func (c *client) newHTTPClient() *http.Client {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("net: too many redirects (max %d)", maxRedirects)
+			}
+			for k := range req.Header {
+				if forbiddenHeaders[strings.ToLower(k)] {
+					req.Header.Del(k)
+					return &capability.DeniedError{Hook: "net", Phase: types.PhaseBefore,
+						Reason: fmt.Sprintf("net: redirect carried forbidden header %q", k)}
+				}
 			}
 			if _, _, err := c.authorize(req.Method, req.URL.String()); err != nil {
 				return fmt.Errorf("net: redirect blocked: %w", err)
@@ -448,12 +624,29 @@ func (c *client) doInner(ctx context.Context, method, rawURL, body string, heade
 	if capBytes <= 0 {
 		capBytes = defaultMaxResponse
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, capBytes+1))
+	remBudget := c.remainingResponseBytes()
+	readCap := capBytes
+	budgetCapped := false
+	if remBudget < readCap {
+		readCap = remBudget
+		budgetCapped = true
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, readCap+1))
 	if err != nil {
 		return nil, fmt.Errorf("net: reading response: %w", err)
 	}
-	if int64(len(data)) > capBytes {
+	if int64(len(data)) > readCap {
+		if budgetCapped {
+			_ = c.chargeResponseBytes(int64(len(data)))
+			return nil, &capability.DeniedError{
+				Hook: "net", Phase: types.PhaseAfter,
+				Reason: fmt.Sprintf("net: per-exec response budget exceeded (%d bytes max)", c.maxTotalResponseBytesPerExec()),
+			}
+		}
 		return nil, fmt.Errorf("net: response body exceeds %d bytes", capBytes)
+	}
+	if err := c.chargeResponseBytes(int64(len(data))); err != nil {
+		return nil, err
 	}
 	hdrs := map[string]string{}
 	for k := range resp.Header {
@@ -518,6 +711,24 @@ func (factory) Validate(raw json.RawMessage, limits capability.ServerLimits) (an
 	}
 	if limits.MaxNetResponseBytes > 0 && cfg.MaxResponseBytes > limits.MaxNetResponseBytes {
 		cfg.MaxResponseBytes = limits.MaxNetResponseBytes
+	}
+	if cfg.MaxRequestsPerExec <= 0 {
+		cfg.MaxRequestsPerExec = defaultMaxRequestsExec
+	}
+	if limits.MaxNetRequestsPerExec > 0 && cfg.MaxRequestsPerExec > limits.MaxNetRequestsPerExec {
+		cfg.MaxRequestsPerExec = limits.MaxNetRequestsPerExec
+	}
+	if cfg.MaxUploadBytesPerExec <= 0 {
+		cfg.MaxUploadBytesPerExec = defaultMaxUploadExec
+	}
+	if limits.MaxNetUploadBytesPerExec > 0 && cfg.MaxUploadBytesPerExec > limits.MaxNetUploadBytesPerExec {
+		cfg.MaxUploadBytesPerExec = limits.MaxNetUploadBytesPerExec
+	}
+	if cfg.MaxTotalResponseBytes <= 0 {
+		cfg.MaxTotalResponseBytes = defaultMaxTotalRespExec
+	}
+	if limits.MaxNetTotalResponseBytes > 0 && cfg.MaxTotalResponseBytes > limits.MaxNetTotalResponseBytes {
+		cfg.MaxTotalResponseBytes = limits.MaxNetTotalResponseBytes
 	}
 	if cfg.TimeoutMs <= 0 {
 		cfg.TimeoutMs = defaultTimeoutMs
@@ -603,7 +814,7 @@ func (factory) New(cfgAny any, env capability.InstanceEnv) (starlark.Value, io.C
 	if !ok {
 		return nil, nil, fmt.Errorf("net: config must come from Validate")
 	}
-	c := &client{cfg: v.Config, allowPrivate: !slices.Contains(runtime.EffectivePolicies(env.Policies), runtime.BlockPrivateNetworkPolicy), allowHTTP: v.allowHTTP, allowCIDRs: v.allowCIDRs, secrets: env.Secrets}
+	c := &client{cfg: v.Config, allowHTTP: v.allowHTTP, allowCIDRs: v.allowCIDRs, secrets: env.Secrets, gate: env.Gate}
 	rules, err := hostmatch.ParseAll(v.AllowHosts)
 	if err != nil {
 		return nil, nil, err
@@ -620,15 +831,19 @@ func (cl closer) Close() error {
 	return nil
 }
 
-// forbiddenHeaders are rejected in script-supplied request headers.
-// Accept-Encoding would disable transparent gunzip and Range/If-Range/TE
-// would let a script fetch a reflected secret in slices — both bypass
-// whole-value redaction of echoed secrets.
+// forbiddenHeaders are rejected in script-supplied request headers and
+// redirects. Accept-Encoding/Range/If-Range/TE bypass redaction; cloud
+// metadata headers prevent IMDS access across GCP, AWS, and Azure.
 var forbiddenHeaders = map[string]bool{
-	"accept-encoding": true,
-	"range":           true,
-	"if-range":        true,
-	"te":              true,
+	"accept-encoding":                      true,
+	"range":                                true,
+	"if-range":                             true,
+	"te":                                   true,
+	"metadata-flavor":                      true,
+	"x-google-metadata-request":            true,
+	"x-aws-ec2-metadata-token":             true,
+	"x-aws-ec2-metadata-token-ttl-seconds": true,
+	"metadata":                             true,
 }
 
 func unpackStringDict(v starlark.Value) (map[string]string, error) {

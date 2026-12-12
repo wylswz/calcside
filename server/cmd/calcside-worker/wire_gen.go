@@ -8,17 +8,26 @@ package main
 
 import (
 	"calcside/cmd/calcside-worker/internal/config"
+	"context"
 )
 
 // Injectors from wire.go:
 
-func initializeWorker(cfg config.WorkerConfig) (*workerApp, func(), error) {
-	string2, err := provideNodeID(cfg)
+func initializeWorker(ctx context.Context, cfg config.WorkerConfig) (*workerApp, func(), error) {
+	secretSource, err := provideSecretSource(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	mainWorkerSharedKey, err := provideWorkerSharedKey(ctx, cfg, secretSource)
+	if err != nil {
+		return nil, nil, err
+	}
+	string2, err := provideNodeID(cfg, mainWorkerSharedKey)
 	if err != nil {
 		return nil, nil, err
 	}
 	nodeConfig := provideNodeConfig(cfg)
-	cache, err := provideExtCache(cfg, string2)
+	cache, err := provideExtCache(cfg, mainWorkerSharedKey, string2)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -26,16 +35,17 @@ func initializeWorker(cfg config.WorkerConfig) (*workerApp, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	agent, err := provideServingAgent(cfg, string2, runtime)
+	agent, err := provideServingAgent(cfg, mainWorkerSharedKey, string2, runtime)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	server := provideServer(cfg, runtime, agent)
+	server := provideServer(cfg, mainWorkerSharedKey, runtime, agent)
 	mainWorkerApp := &workerApp{
-		Agent:  agent,
-		Server: server,
-		NodeID: string2,
+		Agent:        agent,
+		Server:       server,
+		NodeID:       string2,
+		SecretSource: secretSource,
 	}
 	return mainWorkerApp, func() {
 		cleanup()

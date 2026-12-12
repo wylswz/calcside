@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -57,6 +58,14 @@ type Options struct {
 	// usable cgroup v2 hierarchy exists (or off Linux) the cap is skipped
 	// with a warning.
 	MemoryMax int64
+	// CPUMax sets cgroup v2 cpu.max ("<quota_us> <period_us>", e.g.
+	// "100000 100000" for 1 vCPU); empty or "max" disables CPU throttling.
+	CPUMax string
+	// PIDsMax caps threads/processes in each instance cgroup (pids.max);
+	// 0 disables.
+	PIDsMax int64
+	// MaxProcs sets GOMAXPROCS for each child process; defaults to 1.
+	MaxProcs int
 	// CgroupParent is the cgroup v2 group, relative to /sys/fs/cgroup,
 	// that per-instance groups are created under. Empty means the
 	// supervisor's own group, after moving itself into a "supervisor"
@@ -133,14 +142,27 @@ func New(o Options) (*Supervisor, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.PIDsMax < 0 {
+		return nil, fmt.Errorf("subproc: invalid pids_max %d", o.PIDsMax)
+	}
+	cpuQuota, cpuPeriod, err := parseCPUMax(o.CPUMax)
+	if err != nil {
+		return nil, err
+	}
 	// A child hosts exactly one instance and never reaps on its own:
 	// lifecycle belongs to the supervisor.
 	o.Child.Node.MaxInstances = 1
+	lim := cgroupLimits{
+		MemoryMax:   o.MemoryMax,
+		CPUQuotaUS:  cpuQuota,
+		CPUPeriodUS: cpuPeriod,
+		PIDsMax:     o.PIDsMax,
+	}
 	var cg iCgroupTree
-	if o.MemoryMax > 0 {
+	if lim.enabled() {
 		var err error
-		if cg, err = newCgroupTree(o.CgroupParent, o.MemoryMax); err != nil {
-			slog.Warn("per-instance memory limit disabled", "memory_max", o.MemoryMax, "err", err)
+		if cg, err = newCgroupTree(o.CgroupParent, lim); err != nil {
+			slog.Warn("per-instance cgroup limits disabled", "memory_max", o.MemoryMax, "cpu_max", o.CPUMax, "pids_max", o.PIDsMax, "err", err)
 		}
 	}
 	return &Supervisor{
@@ -300,12 +322,7 @@ func (s *Supervisor) spawn(ctx context.Context, id string) (*proc, error) {
 	}
 
 	cmd := exec.Command(s.o.Path, s.o.Args...)
-	env := append(os.Environ(), s.o.Env...)
-	if s.cg != nil {
-		// Have the child's GC work hard before the kernel OOM-kills it.
-		env = append(env, fmt.Sprintf("GOMEMLIMIT=%d", s.o.MemoryMax/10*9))
-	}
-	cmd.Env = instanceEnvironment(env)
+	cmd.Env = instanceEnvironment(os.Environ(), s.o.Env, s.childGoMemLimit(), s.childMaxProcs())
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -565,28 +582,115 @@ func (s *Supervisor) Export(ctx context.Context, req *runtime.ExportRequest) (*r
 	return call(s, req.InstanceID, func(p *proc) (*runtime.ExportResponse, error) { return p.rt.Export(ctx, req) })
 }
 
-// instanceEnvironment strips control-plane credentials from the child's
-// environment. Workers receive API_ADDR/WORKER_SHARED_KEY via env (Compose,
-// Helm); the child must never inherit them — it resolves extensions from
-// the local artifact cache only. Options.Env entries for the same keys are
-// scrubbed too: the option is meant for runtime knobs (GORACE, GOMEMLIMIT,
-// the test marker), not credentials.
-var childEnvDeny = map[string]bool{
-	"CALCSIDE_WORKER_SHARED_KEY": true,
-	"CALCSIDE_API_ADDR":          true,
-	"CALCSIDE_SECRET_KEY":        true,
-	"CALCSIDE_NODE_ID":           true,
-	"CALCSIDE_NODE_ID_FILE":      true,
+const defaultChildGoMemLimit int64 = 512 << 20
+
+func (s *Supervisor) childGoMemLimit() int64 {
+	if s.o.MemoryMax > 0 {
+		// Have the child's GC work hard before the kernel OOM-kills it.
+		if soft := s.o.MemoryMax / 10 * 9; soft > 0 {
+			return soft
+		}
+		return s.o.MemoryMax
+	}
+	if s.o.Child.Node.ExecMemoryLimit > 0 {
+		if s.o.Child.Node.ExecMemoryLimit > math.MaxInt64 {
+			return defaultChildGoMemLimit
+		}
+		return int64(s.o.Child.Node.ExecMemoryLimit)
+	}
+	return defaultChildGoMemLimit
 }
 
-func instanceEnvironment(env []string) []string {
-	out := make([]string, 0, len(env))
-	for _, e := range env {
+func (s *Supervisor) childMaxProcs() int {
+	if s.o.MaxProcs > 0 {
+		return s.o.MaxProcs
+	}
+	return 1
+}
+
+// childEnvAllow is the strict allowlist of host/worker environment
+// variables forwarded from os.Environ() into an instance child process.
+// Everything else (KUBERNETES_*, CALCSIDE_*, cloud credentials, DB DSNs,
+// etc.) is dropped by default.
+var childEnvAllow = map[string]bool{
+	"PATH":          true,
+	"TZ":            true,
+	"LANG":          true,
+	"LC_ALL":        true,
+	"LC_CTYPE":      true,
+	"TMPDIR":        true,
+	"SSL_CERT_FILE": true,
+	"SSL_CERT_DIR":  true,
+	"GORACE":        true,
+}
+
+func isForbiddenChildExtraKey(name string) bool {
+	if name == "" {
+		return true
+	}
+	switch name {
+	case "CALCSIDE_WORKER_SHARED_KEY",
+		"CALCSIDE_API_ADDR",
+		"CALCSIDE_SECRET_KEY",
+		"CALCSIDE_NODE_ID",
+		"CALCSIDE_NODE_ID_FILE",
+		"CALCSIDE_DATABASE_URL",
+		"CALCSIDE_POSTGRES_DSN":
+		return true
+	}
+	for _, prefix := range []string{
+		"KUBERNETES_",
+		"GOOGLE_",
+		"GCLOUD_",
+		"CLOUDSDK_",
+		"AWS_",
+		"AZURE_",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// instanceEnvironment constructs the child process environment from a
+// strict allowlist of parent variables, always-on bounded GOMEMLIMIT and
+// GOMAXPROCS defaults, and sanitized caller-supplied Options.Env overrides.
+func instanceEnvironment(parentEnv, extraEnv []string, memLimitBytes int64, maxProcs int) []string {
+	if memLimitBytes <= 0 {
+		memLimitBytes = defaultChildGoMemLimit
+	}
+	if maxProcs <= 0 {
+		maxProcs = 1
+	}
+	idx := map[string]int{}
+	out := make([]string, 0, len(childEnvAllow)+len(extraEnv)+2)
+	set := func(entry string) {
+		name, _, ok := strings.Cut(entry, "=")
+		if !ok || name == "" {
+			return
+		}
+		if pos, exists := idx[name]; exists {
+			out[pos] = entry
+			return
+		}
+		idx[name] = len(out)
+		out = append(out, entry)
+	}
+	for _, e := range parentEnv {
 		name, _, _ := strings.Cut(e, "=")
-		if childEnvDeny[name] {
+		if childEnvAllow[name] {
+			set(e)
+		}
+	}
+	set(fmt.Sprintf("GOMEMLIMIT=%d", memLimitBytes))
+	set(fmt.Sprintf("GOMAXPROCS=%d", maxProcs))
+	for _, e := range extraEnv {
+		name, _, _ := strings.Cut(e, "=")
+		if isForbiddenChildExtraKey(name) {
 			continue
 		}
-		out = append(out, e)
+		set(e)
 	}
 	return out
 }

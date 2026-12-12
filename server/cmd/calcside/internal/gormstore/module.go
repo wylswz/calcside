@@ -106,8 +106,11 @@ func (d *sqlDB) CreateModule(ctx context.Context, m *store.Module) error {
 	return mapWriteErr(gorm.G[moduleRow](d.g).Create(ctx, row))
 }
 
-func (d *sqlDB) GetModule(ctx context.Context, id string) (*store.Module, error) {
-	row, err := gorm.G[moduleRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetModule(ctx context.Context, workspaceID, id string) (*store.Module, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[moduleRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -183,9 +186,11 @@ func (d *sqlDB) updateModuleDraftLocked(ctx context.Context, m *store.Module, ex
 		ok = false
 		// SQLite ignores FOR UPDATE and would BUSY_SNAPSHOT on a
 		// read-then-write under a concurrent publish; take the write
-		// lock before reading, like the application store does.
-		if err := tx.Exec("UPDATE modules SET draft_version = draft_version WHERE id = ?", m.ID).Error; err != nil {
-			return err
+		// lock before reading on SQLite only.
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE modules SET draft_version = draft_version WHERE id = ?", m.ID).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[moduleRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND workspace_id = ?", m.ID, m.WorkspaceID).Take(ctx)
@@ -227,8 +232,10 @@ func (d *sqlDB) deleteModuleLocked(ctx context.Context, workspaceID, id string) 
 	return d.g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Lock the module row before dropping versions so a concurrent
 		// publish cannot insert an orphan version row mid-delete.
-		if err := tx.Exec("UPDATE modules SET draft_version = draft_version WHERE id = ?", id).Error; err != nil {
-			return err
+		if isSQLiteDB(tx) {
+			if err := tx.Exec("UPDATE modules SET draft_version = draft_version WHERE id = ?", id).Error; err != nil {
+				return err
+			}
 		}
 		row, err := gorm.G[moduleRow](tx, clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND workspace_id = ?", id, workspaceID).Take(ctx)
@@ -248,9 +255,12 @@ func (d *sqlDB) deleteModuleLocked(ctx context.Context, workspaceID, id string) 
 	})
 }
 
-func (d *sqlDB) GetModuleVersion(ctx context.Context, moduleID string, version int64) (*store.ModuleVersion, error) {
+func (d *sqlDB) GetModuleVersion(ctx context.Context, workspaceID, moduleID string, version int64) (*store.ModuleVersion, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
 	row, err := gorm.G[moduleVersionRow](d.g).
-		Where("module_id = ? AND version = ?", moduleID, version).Take(ctx)
+		Where("workspace_id = ? AND module_id = ? AND version = ?", workspaceID, moduleID, version).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -261,9 +271,12 @@ func (d *sqlDB) GetModuleVersion(ctx context.Context, moduleID string, version i
 	return v.Clone(), nil
 }
 
-func (d *sqlDB) ListModuleVersions(ctx context.Context, moduleID string) ([]*store.ModuleVersion, error) {
+func (d *sqlDB) ListModuleVersions(ctx context.Context, workspaceID, moduleID string) ([]*store.ModuleVersion, error) {
+	if workspaceID == "" {
+		return []*store.ModuleVersion{}, nil
+	}
 	rows, err := gorm.G[moduleVersionRow](d.g).
-		Where("module_id = ?", moduleID).Order("version").Find(ctx)
+		Where("workspace_id = ? AND module_id = ?", workspaceID, moduleID).Order("version").Find(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +310,7 @@ func (d *sqlDB) publishModuleLocked(ctx context.Context, workspaceID, id string,
 		out = nil
 		// Serialize publishes per workspace: draft CAS and the version
 		// counter are decided inside one locked transaction.
-		if err := tx.Exec("UPDATE workspaces SET id = id WHERE id = ?", workspaceID).Error; err != nil {
+		if err := (&sqlDB{g: tx}).LockWorkspace(ctx, workspaceID); err != nil {
 			return err
 		}
 		row, err := gorm.G[moduleRow](tx, clause.Locking{Strength: "UPDATE"}).
@@ -383,6 +396,9 @@ func (moduleDebugSettingsRow) TableName() string { return "module_debug_settings
 // taken before any read so SQLite cannot BUSY_SNAPSHOT under a
 // concurrent publish/update.
 func (d *sqlDB) lockModuleRow(tx *gorm.DB, workspaceID, id string) error {
+	if !isSQLiteDB(tx) {
+		return nil
+	}
 	return tx.Exec("UPDATE modules SET draft_version = draft_version WHERE id = ? AND workspace_id = ?", id, workspaceID).Error
 }
 
@@ -435,7 +451,7 @@ func (d *sqlDB) PutModuleDebugSettings(ctx context.Context, s *store.ModuleDebug
 		if err := d.lockModuleRow(tx, s.WorkspaceID, s.ModuleID); err != nil {
 			return err
 		}
-		m, err := gorm.G[moduleRow](tx).Where("id = ? AND workspace_id = ?", s.ModuleID, s.WorkspaceID).Take(ctx)
+		m, err := gorm.G[moduleRow](tx, clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", s.ModuleID, s.WorkspaceID).Take(ctx)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return store.ErrNotFound
 		}
@@ -478,7 +494,7 @@ func (d *sqlDB) GetModuleDebugSnapshot(ctx context.Context, workspaceID, id stri
 		if err := d.lockModuleRow(tx, workspaceID, id); err != nil {
 			return err
 		}
-		row, err := gorm.G[moduleRow](tx).Where("id = ? AND workspace_id = ?", id, workspaceID).Take(ctx)
+		row, err := gorm.G[moduleRow](tx, clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", id, workspaceID).Take(ctx)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return store.ErrNotFound
 		}

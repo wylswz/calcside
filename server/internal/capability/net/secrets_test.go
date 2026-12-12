@@ -29,13 +29,13 @@ func tlsClient(t *testing.T, ts *httptest.Server, cfg Config, set *secrets.Set, 
 		pool.AddCert(ts.Certificate())
 	}
 	f := factory{}
-	v, err := f.Validate(mustJSON(t, cfg), capability.ServerLimits{SecretsAllowHTTP: allowHTTP})
+	v, err := f.Validate(mustJSON(t, cfg), capability.ServerLimits{SecretsAllowHTTP: allowHTTP, NetAllowCIDRs: loopbackCIDRs(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	vv := v.(validated)
 	vv.Config.RootCAs = pool // RootCAs is json:"-"; survives only via Go
-	c := &client{cfg: vv.Config, allowPrivate: true, allowHTTP: allowHTTP, secrets: set}
+	c := &client{cfg: vv.Config, allowCIDRs: vv.allowCIDRs, allowHTTP: allowHTTP, secrets: set}
 	c.rules = mustRules(t, vv.Config)
 	c.hc = c.newHTTPClient()
 	return c
@@ -101,32 +101,19 @@ func TestSecretHostNotAllowed(t *testing.T) {
 	}
 }
 
-// Unrestricted secrets (no domains) inject into any host the net
-// allow_hosts already permits; net still rejects unlisted hosts.
-func TestSecretUnrestricted(t *testing.T) {
+// Secrets without explicit allowed_domains cannot be injected into any host,
+// even when net allow_hosts permits the target host.
+func TestSecretWithoutDomainsDenied(t *testing.T) {
 	ts := echoSrv(t)
 	defer ts.Close()
 	host, port := hostPort(ts)
-	set := secretSet(t, "T", "s3cr3t-value") // no domains = unrestricted
+	set := secretSet(t, "T", "s3cr3t-value") // no domains => injection denied
 	c := tlsClient(t, ts, Config{AllowHosts: []string{host + ":" + port}}, set, false)
 
-	r, err := c.do(context.Background(), "GET", ts.URL+"/h", "",
+	_, err := c.do(context.Background(), "GET", ts.URL+"/h", "",
 		map[string]string{"X-Token": "{{secrets.T}}"}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Headers["X-Echo"] != "[REDACTED:T]" || strings.Contains(r.Body, "s3cr3t-value") {
-		t.Fatalf("injection/redaction failed: %v %q", r.Headers, r.Body)
-	}
-
-	// A host outside net allow_hosts is still rejected (net, not the
-	// secret, is the outer bound).
-	ts2 := echoSrv(t)
-	defer ts2.Close()
-	_, err = c.do(context.Background(), "GET", ts2.URL+"/h", "",
-		map[string]string{"X-Token": "{{secrets.T}}"}, "")
-	if err == nil || !strings.Contains(err.Error(), "not in allow_hosts") {
-		t.Fatalf("expected allow_hosts denial, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "not allowed for host") {
+		t.Fatalf("expected host denial for secret without domains, got %v", err)
 	}
 	if strings.Contains(err.Error(), "s3cr3t-value") {
 		t.Fatal("error leaked secret value")
@@ -134,13 +121,11 @@ func TestSecretUnrestricted(t *testing.T) {
 }
 
 // A domain-restricted secret is still denied on a non-matching host even
-// when net allow_hosts is empty (unrestricted at the host layer).
+// when net allow_hosts is empty (unrestricted at the host layer on 80/443).
 func TestSecretDeniedOnEmptyAllowlist(t *testing.T) {
-	ts := echoSrv(t)
-	defer ts.Close()
 	set := secretSet(t, "T", "s3cr3t-value", "api.other.com")
-	c := tlsClient(t, ts, Config{}, set, false)
-	_, err := c.do(context.Background(), "GET", ts.URL, "",
+	c := tlsClient(t, nil, Config{}, set, false)
+	_, err := c.do(context.Background(), "GET", "https://api.example.com/", "",
 		map[string]string{"X-Token": "{{secrets.T}}"}, "")
 	if err == nil || !strings.Contains(err.Error(), "not allowed for host") {
 		t.Fatalf("expected secret host denial, got %v", err)

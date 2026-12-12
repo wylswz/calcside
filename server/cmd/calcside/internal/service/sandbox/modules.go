@@ -147,12 +147,12 @@ func (s *Service) selectedModulesWithOverrides(ctx context.Context, wsID string,
 			}
 			var ver *store.ModuleVersion
 			if ref.Version > 0 {
-				ver, err = s.st.GetModuleVersion(ctx, row.ID, ref.Version)
+				ver, err = s.st.GetModuleVersion(ctx, row.WorkspaceID, row.ID, ref.Version)
 				if err != nil {
 					return nil, nil, service.Errf(types.ErrCodeBadSpec, "modules: mount %q: %s has no published version %d", alias, name, ref.Version)
 				}
 			} else {
-				vers, lerr := s.st.ListModuleVersions(ctx, row.ID)
+				vers, lerr := s.st.ListModuleVersions(ctx, row.WorkspaceID, row.ID)
 				if lerr != nil {
 					return nil, nil, service.Internal(lerr)
 				}

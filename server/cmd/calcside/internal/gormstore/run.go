@@ -175,11 +175,13 @@ func interruptToRow(i *store.Interrupt) (*interruptRow, error) {
 
 // --- locks ---
 
-// lockRun takes the row write lock (no-op write first) and returns the
-// current row.
+// lockRun takes the row write lock (SQLite-only no-op write first; PostgreSQL
+// relies directly on SELECT FOR UPDATE) and returns the current row.
 func lockRun(ctx context.Context, tx *gorm.DB, id string) (*runRow, error) {
-	if err := tx.Exec("UPDATE runs SET updated_at = updated_at WHERE id = ?", id).Error; err != nil {
-		return nil, err
+	if isSQLiteDB(tx) {
+		if err := tx.Exec("UPDATE runs SET updated_at = updated_at WHERE id = ?", id).Error; err != nil {
+			return nil, err
+		}
 	}
 	row, err := gorm.G[runRow](tx, clause.Locking{Strength: "UPDATE"}).
 		Where("id = ?", id).Take(ctx)
@@ -190,8 +192,10 @@ func lockRun(ctx context.Context, tx *gorm.DB, id string) (*runRow, error) {
 }
 
 func lockInterrupt(ctx context.Context, tx *gorm.DB, id string) (*interruptRow, error) {
-	if err := tx.Exec("UPDATE interrupts SET updated_at = updated_at WHERE id = ?", id).Error; err != nil {
-		return nil, err
+	if isSQLiteDB(tx) {
+		if err := tx.Exec("UPDATE interrupts SET updated_at = updated_at WHERE id = ?", id).Error; err != nil {
+			return nil, err
+		}
 	}
 	row, err := gorm.G[interruptRow](tx, clause.Locking{Strength: "UPDATE"}).
 		Where("id = ?", id).Take(ctx)
@@ -202,9 +206,11 @@ func lockInterrupt(ctx context.Context, tx *gorm.DB, id string) (*interruptRow, 
 }
 
 func lockStep(ctx context.Context, tx *gorm.DB, runID string, seq, attempt int) (*runStepRow, error) {
-	if err := tx.Exec("UPDATE run_steps SET duration_ms = duration_ms WHERE run_id = ? AND seq = ? AND attempt = ?",
-		runID, seq, attempt).Error; err != nil {
-		return nil, err
+	if isSQLiteDB(tx) {
+		if err := tx.Exec("UPDATE run_steps SET duration_ms = duration_ms WHERE run_id = ? AND seq = ? AND attempt = ?",
+			runID, seq, attempt).Error; err != nil {
+			return nil, err
+		}
 	}
 	row, err := gorm.G[runStepRow](tx, clause.Locking{Strength: "UPDATE"}).
 		Where("run_id = ? AND seq = ? AND attempt = ?", runID, seq, attempt).Take(ctx)
@@ -258,8 +264,11 @@ func (d *sqlDB) StartRun(ctx context.Context, run *store.Run, step *store.RunSte
 	})
 }
 
-func (d *sqlDB) GetRun(ctx context.Context, id string) (*store.Run, error) {
-	row, err := gorm.G[runRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetRun(ctx context.Context, workspaceID, id string) (*store.Run, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[runRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -319,7 +328,17 @@ func (d *sqlDB) ListRuns(ctx context.Context, f store.RunFilter) ([]*store.Run, 
 	return out, nil
 }
 
-func (d *sqlDB) ListRunSteps(ctx context.Context, runID string) ([]*store.RunStep, error) {
+func (d *sqlDB) ListRunSteps(ctx context.Context, workspaceID, runID string) ([]*store.RunStep, error) {
+	if workspaceID == "" {
+		return []*store.RunStep{}, nil
+	}
+	// Verify run ownership within workspaceID before returning its steps.
+	if _, err := gorm.G[runRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, runID).Take(ctx); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return []*store.RunStep{}, nil
+		}
+		return nil, err
+	}
 	rows, err := gorm.G[runStepRow](d.g).Where("run_id = ?", runID).
 		Order("seq, attempt").Find(ctx)
 	if err != nil {
@@ -334,8 +353,11 @@ func (d *sqlDB) ListRunSteps(ctx context.Context, runID string) ([]*store.RunSte
 
 // --- interrupts ---
 
-func (d *sqlDB) GetInterrupt(ctx context.Context, id string) (*store.Interrupt, error) {
-	row, err := gorm.G[interruptRow](d.g).Where("id = ?", id).Take(ctx)
+func (d *sqlDB) GetInterrupt(ctx context.Context, workspaceID, id string) (*store.Interrupt, error) {
+	if workspaceID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := gorm.G[interruptRow](d.g).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(ctx)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}

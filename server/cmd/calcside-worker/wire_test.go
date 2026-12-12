@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"calcside/cmd/calcside-worker/internal/config"
 	"calcside/internal/capability"
+	"calcside/internal/cloud"
 	"calcside/internal/engine"
 	"calcside/internal/nodeagent"
 	"calcside/internal/runtime"
@@ -42,7 +44,7 @@ func TestInitializeWorker(t *testing.T) {
 				DefaultTTL: time.Minute, MaxTTL: time.Hour, MaxExecTimeout: time.Minute,
 				ReaperInterval: time.Hour, MaxConcurrentExecs: 2, ExtCacheDir: t.TempDir(),
 			}
-			app, cleanup, err := initializeWorker(cfg)
+			app, cleanup, err := initializeWorker(t.Context(), cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +86,7 @@ func TestInitializeWorker(t *testing.T) {
 }
 
 func TestInitializeWorkerRequiresKey(t *testing.T) {
-	app, cleanup, err := initializeWorker(config.WorkerConfig{NodeID: "worker-test"})
+	app, cleanup, err := initializeWorker(t.Context(), config.WorkerConfig{NodeID: "worker-test"})
 	if cleanup != nil {
 		t.Cleanup(cleanup)
 	}
@@ -94,7 +96,7 @@ func TestInitializeWorkerRequiresKey(t *testing.T) {
 }
 
 func TestInitializeWorkerRequiresAPIAddr(t *testing.T) {
-	app, cleanup, err := initializeWorker(config.WorkerConfig{
+	app, cleanup, err := initializeWorker(t.Context(), config.WorkerConfig{
 		NodeID: "worker-test", SharedKey: "test-key", ExtCacheDir: t.TempDir(),
 	})
 	if cleanup != nil {
@@ -102,6 +104,41 @@ func TestInitializeWorkerRequiresAPIAddr(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "--api-addr is required") || app != nil || cleanup != nil {
 		t.Fatalf("app=%v cleanup=%t err=%v", app, cleanup != nil, err)
+	}
+}
+
+func TestInitializeWorkerLocalSecretSource(t *testing.T) {
+	opDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(opDir, "worker_shared_key"), []byte("mounted-worker-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.WorkerConfig{
+		Addr: "127.0.0.1:0", NodeID: "worker-secret-test",
+		APIAddr: "http://127.0.0.1:1", AdvertiseAddr: "127.0.0.1:8090",
+		DefaultTTL: time.Minute, MaxTTL: time.Hour, MaxExecTimeout: time.Minute,
+		ReaperInterval: time.Hour, MaxConcurrentExecs: 2, ExtCacheDir: t.TempDir(),
+		Cloud: cloud.ProviderConfig{
+			SecretSource:     cloud.ProviderLocal,
+			LocalOperatorDir: opDir,
+		},
+	}
+	app, cleanup, err := initializeWorker(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("initializeWorker with local secret dir: %v", err)
+	}
+	t.Cleanup(cleanup)
+	if app.SecretSource == nil {
+		t.Fatal("SecretSource not wired")
+	}
+
+	// Missing worker_shared_key fails before serving.
+	cfgMissing := cfg
+	cfgMissing.Cloud.LocalOperatorDir = t.TempDir()
+	if _, cleanup, err := initializeWorker(t.Context(), cfgMissing); err == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		t.Fatal("expected missing worker_shared_key to fail startup")
 	}
 }
 
@@ -167,7 +204,7 @@ func TestReadyzLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := provideServer(config.WorkerConfig{SharedKey: "k"}, rt, agent)
+	srv := provideServer(config.WorkerConfig{SharedKey: "k"}, workerSharedKey("k"), rt, agent)
 	h := srv.Handler
 
 	if got := readyzCode(t, h); got != http.StatusServiceUnavailable {
@@ -229,7 +266,7 @@ func TestWorkerAgentWiring(t *testing.T) {
 	// Configured addr: agent constructs without touching the network
 	// (all contact happens inside Run).
 	cfg := base
-	app, cleanup, err := initializeWorker(cfg)
+	app, cleanup, err := initializeWorker(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +277,7 @@ func TestWorkerAgentWiring(t *testing.T) {
 	// A malformed addr fails construction.
 	cfg = base
 	cfg.APIAddr = "not a url"
-	if _, _, err = initializeWorker(cfg); err == nil {
+	if _, _, err = initializeWorker(t.Context(), cfg); err == nil {
 		t.Fatal("bad api addr accepted")
 	}
 }

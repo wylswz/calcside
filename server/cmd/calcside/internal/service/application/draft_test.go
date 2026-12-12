@@ -53,7 +53,7 @@ func TestDraftKeepsSelectors(t *testing.T) {
 
 	// Publish module v2 — the app's preview digest must change because
 	// the unpinned ref now resolves to v2.
-	m2, _ := st.GetModule(ctx, m.ID)
+	m2, _ := st.GetModule(ctx, a.WorkspaceID, m.ID)
 	m2.Files = map[string][]byte{"u.star": []byte("x = 2")}
 	m2.DraftVersion = 1
 	if ok, err := st.UpdateModuleDraft(ctx, m2, 1); err != nil || !ok {

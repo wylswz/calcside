@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"calcside/cmd/calcside/internal/service"
+	"calcside/internal/cloud"
 	"calcside/internal/store"
 	"calcside/internal/types"
 )
@@ -84,6 +85,22 @@ func (c *Checker) check(ctx context.Context, a service.Actor, wsID string, act A
 	return c.checkCeiling(ctx, a, wsID, act, ceiling(a), hidden)
 }
 
+// checkNotSuspended denies effective access immediately when either the acting
+// user or target workspace has been suspended by an operator.
+func (c *Checker) checkNotSuspended(ctx context.Context, userID, wsID string) error {
+	if userID != "" {
+		if u, err := c.st.GetUser(ctx, userID); err == nil && u.SuspendedAt != nil {
+			return service.Errf(types.ErrCodeTenantSuspended, "account suspended")
+		}
+	}
+	if wsID != "" {
+		if w, err := c.st.GetWorkspace(ctx, wsID); err == nil && w.SuspendedAt != nil {
+			return service.Errf(types.ErrCodeTenantSuspended, "workspace suspended")
+		}
+	}
+	return nil
+}
+
 // checkCeiling is check with an explicit key ceiling, for the one
 // object a develop key may configure.
 func (c *Checker) checkCeiling(ctx context.Context, a service.Actor, wsID string, act, ceil Action, hidden error) error {
@@ -92,6 +109,9 @@ func (c *Checker) checkCeiling(ctx context.Context, a service.Actor, wsID string
 	}
 	if a.ViaKey() && a.WorkspaceID != wsID {
 		return hidden
+	}
+	if err := c.checkNotSuspended(ctx, a.UserID, wsID); err != nil {
+		return err
 	}
 	role, err := c.role(ctx, a, wsID)
 	if err != nil {
@@ -109,16 +129,34 @@ func (c *Checker) checkCeiling(ctx context.Context, a service.Actor, wsID string
 	return hidden
 }
 
-// checkInstance authorizes act on an instance: membership decides for
-// members (a member's role wins over any share); a non-member session
-// actor falls back to their share on that instance; keys never follow
-// shares.
-func (c *Checker) checkInstance(ctx context.Context, a service.Actor, in *store.Instance, act Action) error {
+// locate resolves ONLY the owning workspace ID and resource kind for a legacy
+// unqualified ID without reading any tenant payload, spec, secret, or file.
+func (c *Checker) locate(ctx context.Context, kind store.TenantResourceKind, id string, hidden error) (cloud.TenantScope, error) {
+	loc, err := c.st.LocateTenantResource(ctx, kind, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return cloud.TenantScope{}, hidden
+		}
+		return cloud.TenantScope{}, service.Internal(err)
+	}
+	scope, err := cloud.NewTenantScope(loc.WorkspaceID)
+	if err != nil {
+		return cloud.TenantScope{}, hidden
+	}
+	return scope, nil
+}
+
+// checkInstanceScope authorizes act on an instance using ONLY its owning
+// workspace ID and instance ID before loading the instance payload.
+func (c *Checker) checkInstanceScope(ctx context.Context, a service.Actor, wsID, instID string, act Action) error {
 	hidden := service.NotFound("instance not found")
 	if a.ViaKey() {
-		return c.check(ctx, a, in.WorkspaceID, act, hidden)
+		return c.check(ctx, a, wsID, act, hidden)
 	}
-	role, err := c.role(ctx, a, in.WorkspaceID)
+	if err := c.checkNotSuspended(ctx, a.UserID, wsID); err != nil {
+		return err
+	}
+	role, err := c.role(ctx, a, wsID)
 	if err == nil {
 		if roleActions[role][act] {
 			return nil
@@ -131,7 +169,7 @@ func (c *Checker) checkInstance(ctx context.Context, a service.Actor, in *store.
 	if !errors.Is(err, store.ErrNotFound) {
 		return service.Internal(err)
 	}
-	sh, serr := c.st.GetShare(ctx, in.ID, a.UserID)
+	sh, serr := c.st.GetShare(ctx, wsID, instID, a.UserID)
 	if serr != nil {
 		if errors.Is(serr, store.ErrNotFound) {
 			return hidden
@@ -178,38 +216,44 @@ func (c *Checker) Workspace(ctx context.Context, a service.Actor, wsID string, a
 	return c.check(ctx, a, wsID, act, service.NotFound("workspace not found"))
 }
 
-// Instance loads the instance and checks act in ITS workspace, so a
-// member addressing a team instance by ID is authorized even when the
-// request resolved a different (e.g. personal) workspace.
+// Instance locates the instance's owning workspace through the narrow tenant
+// locator, authorizes act in that workspace before loading any payload, and
+// then reads the instance via workspace-scoped storage.
 func (c *Checker) Instance(ctx context.Context, a service.Actor, id string, act Action) (*store.Instance, error) {
 	if act > Run {
 		// Manage/configure are workspace actions, not instance actions.
 		return nil, service.Forbidden("forbidden")
 	}
-	in, err := c.st.GetInstance(ctx, id)
-	if err != nil {
-		return nil, service.NotFound("instance not found")
-	}
-	// A restricted key only ever sees instances it created.
-	if a.Restricted() && in.KeyID != a.KeyID {
-		return nil, service.NotFound("instance not found")
-	}
+	hidden := service.NotFound("instance not found")
 	// A bound key only ever sees the resource it is bound to.
-	if a.KeyBoundID != "" && in.ID != a.KeyBoundID {
-		return nil, service.NotFound("instance not found")
+	if a.KeyBoundID != "" && id != a.KeyBoundID {
+		return nil, hidden
+	}
+	scope, err := c.locate(ctx, store.ResourceInstance, id, hidden)
+	if err != nil {
+		return nil, err
 	}
 	if a.HasWorkspaceACL() {
 		allowed := act == View && a.KeyACL.Instances.View || act == Run && a.KeyACL.Instances.Run
 		if !allowed {
 			return nil, service.Forbidden("forbidden")
 		}
-		if err := c.checkCeiling(ctx, a, in.WorkspaceID, act, Run, service.NotFound("instance not found")); err != nil {
+		if err := c.checkCeiling(ctx, a, scope.WorkspaceID(), act, Run, hidden); err != nil {
 			return nil, err
 		}
-		return in, nil
-	}
-	if err := c.checkInstance(ctx, a, in, act); err != nil {
+	} else if err := c.checkInstanceScope(ctx, a, scope.WorkspaceID(), id, act); err != nil {
 		return nil, err
+	}
+	in, err := c.st.GetInstance(ctx, scope.WorkspaceID(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, hidden
+		}
+		return nil, service.Internal(err)
+	}
+	// A restricted key only ever sees instances it created.
+	if a.Restricted() && in.KeyID != a.KeyID {
+		return nil, hidden
 	}
 	return in, nil
 }
@@ -236,62 +280,95 @@ func (c *Checker) Delete(ctx context.Context, a service.Actor, id string) (*stor
 	return in, nil
 }
 
-// Execution loads the execution and checks view through its instance.
+// Execution locates the execution's owning workspace, loads it via scoped
+// storage, and checks view through its owning instance.
 func (c *Checker) Execution(ctx context.Context, a service.Actor, id string) (*store.Execution, error) {
-	ex, err := c.st.GetExecution(ctx, id)
+	hidden := service.NotFound("execution not found")
+	scope, err := c.locate(ctx, store.ResourceExecution, id, hidden)
 	if err != nil {
-		return nil, service.NotFound("execution not found")
+		return nil, err
+	}
+	if a.ViaKey() && a.WorkspaceID != scope.WorkspaceID() {
+		return nil, hidden
+	}
+	ex, err := c.st.GetExecution(ctx, scope.WorkspaceID(), id)
+	if err != nil {
+		return nil, hidden
 	}
 	if _, err := c.Instance(ctx, a, ex.InstanceID, View); err != nil {
-		return nil, service.NotFound("execution not found")
+		return nil, hidden
 	}
 	return ex, nil
 }
 
-// Policy loads the policy and checks act in its workspace.
+// Policy locates the policy's owning workspace, authorizes act before reading
+// payload, and returns the policy via workspace-scoped storage.
 func (c *Checker) Policy(ctx context.Context, a service.Actor, id string, act Action) (*store.Policy, error) {
-	pol, err := c.st.GetPolicy(ctx, id)
+	hidden := service.NotFound("policy not found")
+	scope, err := c.locate(ctx, store.ResourcePolicy, id, hidden)
 	if err != nil {
-		return nil, service.NotFound("policy not found")
-	}
-	if err := c.check(ctx, a, pol.WorkspaceID, act, service.NotFound("policy not found")); err != nil {
 		return nil, err
+	}
+	if err := c.check(ctx, a, scope.WorkspaceID(), act, hidden); err != nil {
+		return nil, err
+	}
+	pol, err := c.st.GetPolicy(ctx, scope.WorkspaceID(), id)
+	if err != nil {
+		return nil, hidden
 	}
 	return pol, nil
 }
 
-// LLMProvider loads the provider and checks act in its workspace.
+// LLMProvider locates the provider's owning workspace, authorizes act before
+// reading config, and returns the provider via workspace-scoped storage.
 func (c *Checker) LLMProvider(ctx context.Context, a service.Actor, id string, act Action) (*store.LLMProvider, error) {
-	p, err := c.st.GetLLMProvider(ctx, id)
+	hidden := service.NotFound("llm provider not found")
+	scope, err := c.locate(ctx, store.ResourceLLMProvider, id, hidden)
 	if err != nil {
-		return nil, service.NotFound("llm provider not found")
-	}
-	if err := c.check(ctx, a, p.WorkspaceID, act, service.NotFound("llm provider not found")); err != nil {
 		return nil, err
+	}
+	if err := c.check(ctx, a, scope.WorkspaceID(), act, hidden); err != nil {
+		return nil, err
+	}
+	p, err := c.st.GetLLMProvider(ctx, scope.WorkspaceID(), id)
+	if err != nil {
+		return nil, hidden
 	}
 	return p, nil
 }
 
-// Secret loads the secret and checks act in its workspace.
+// Secret locates the secret's owning workspace, authorizes act before reading
+// ciphertext, and returns the secret via workspace-scoped storage.
 func (c *Checker) Secret(ctx context.Context, a service.Actor, id string, act Action) (*store.Secret, error) {
-	sec, err := c.st.GetSecret(ctx, id)
+	hidden := service.NotFound("secret not found")
+	scope, err := c.locate(ctx, store.ResourceSecret, id, hidden)
 	if err != nil {
-		return nil, service.NotFound("secret not found")
-	}
-	if err := c.check(ctx, a, sec.WorkspaceID, act, service.NotFound("secret not found")); err != nil {
 		return nil, err
+	}
+	if err := c.check(ctx, a, scope.WorkspaceID(), act, hidden); err != nil {
+		return nil, err
+	}
+	sec, err := c.st.GetSecret(ctx, scope.WorkspaceID(), id)
+	if err != nil {
+		return nil, hidden
 	}
 	return sec, nil
 }
 
-// Key loads the key and checks act in its workspace.
+// Key locates the key's owning workspace, authorizes act before reading metadata,
+// and returns the key via workspace-scoped storage.
 func (c *Checker) Key(ctx context.Context, a service.Actor, id string, act Action) (*store.APIKey, error) {
-	k, err := c.st.GetAPIKey(ctx, id)
+	hidden := service.NotFound("key not found")
+	scope, err := c.locate(ctx, store.ResourceAPIKey, id, hidden)
 	if err != nil {
-		return nil, service.NotFound("key not found")
-	}
-	if err := c.check(ctx, a, k.WorkspaceID, act, service.NotFound("key not found")); err != nil {
 		return nil, err
+	}
+	if err := c.check(ctx, a, scope.WorkspaceID(), act, hidden); err != nil {
+		return nil, err
+	}
+	k, err := c.st.GetAPIKey(ctx, scope.WorkspaceID(), id)
+	if err != nil {
+		return nil, hidden
 	}
 	return k, nil
 }
@@ -357,12 +434,9 @@ func (c *Checker) Application(ctx context.Context, a service.Actor, id string, a
 	if a.Restricted() || (a.KeyBoundID != "" && a.KeyBoundID != id) {
 		return nil, hidden
 	}
-	row, err := c.st.GetApplication(ctx, id)
+	scope, err := c.locate(ctx, store.ResourceApplication, id, hidden)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, hidden
-		}
-		return nil, service.Internal(err)
+		return nil, err
 	}
 	if a.HasWorkspaceACL() {
 		allowed := act == View && a.KeyACL.Applications.View ||
@@ -371,17 +445,24 @@ func (c *Checker) Application(ctx context.Context, a service.Actor, id string, a
 		if !allowed {
 			return nil, service.Forbidden("forbidden")
 		}
-		if err := c.checkCeiling(ctx, a, row.WorkspaceID, act, Configure, hidden); err != nil {
+		if err := c.checkCeiling(ctx, a, scope.WorkspaceID(), act, Configure, hidden); err != nil {
 			return nil, err
 		}
-		return row, nil
+	} else {
+		ceil := ceiling(a)
+		if a.KeyDevelop && a.KeyBoundID == id && !a.KeyViewOnly {
+			ceil = Configure
+		}
+		if err := c.checkCeiling(ctx, a, scope.WorkspaceID(), act, ceil, hidden); err != nil {
+			return nil, err
+		}
 	}
-	ceil := ceiling(a)
-	if a.KeyDevelop && a.KeyBoundID == id && !a.KeyViewOnly {
-		ceil = Configure
-	}
-	if err := c.checkCeiling(ctx, a, row.WorkspaceID, act, ceil, hidden); err != nil {
-		return nil, err
+	row, err := c.st.GetApplication(ctx, scope.WorkspaceID(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, hidden
+		}
+		return nil, service.Internal(err)
 	}
 	return row, nil
 }
@@ -432,7 +513,14 @@ func (c *Checker) Run(ctx context.Context, a service.Actor, id string, act Actio
 	if a.Restricted() {
 		return nil, hidden
 	}
-	r, err := c.st.GetRun(ctx, id)
+	scope, err := c.locate(ctx, store.ResourceRun, id, hidden)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.check(ctx, a, scope.WorkspaceID(), View, hidden); err != nil {
+		return nil, err
+	}
+	r, err := c.st.GetRun(ctx, scope.WorkspaceID(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, hidden
@@ -442,8 +530,10 @@ func (c *Checker) Run(ctx context.Context, a service.Actor, id string, act Actio
 	if a.KeyBoundID != "" && a.KeyBoundID != r.ApplicationID {
 		return nil, hidden
 	}
-	if err := c.check(ctx, a, r.WorkspaceID, act, hidden); err != nil {
-		return nil, err
+	if act != View {
+		if err := c.check(ctx, a, scope.WorkspaceID(), act, hidden); err != nil {
+			return nil, err
+		}
 	}
 	return r, nil
 }
@@ -461,7 +551,14 @@ func (c *Checker) Interrupt(ctx context.Context, a service.Actor, id string, act
 	if a.Restricted() {
 		return nil, hidden
 	}
-	i, err := c.st.GetInterrupt(ctx, id)
+	scope, err := c.locate(ctx, store.ResourceInterrupt, id, hidden)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.check(ctx, a, scope.WorkspaceID(), View, hidden); err != nil {
+		return nil, err
+	}
+	i, err := c.st.GetInterrupt(ctx, scope.WorkspaceID(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, hidden
@@ -471,8 +568,10 @@ func (c *Checker) Interrupt(ctx context.Context, a service.Actor, id string, act
 	if a.KeyBoundID != "" && a.KeyBoundID != i.ApplicationID {
 		return nil, hidden
 	}
-	if err := c.check(ctx, a, i.WorkspaceID, act, hidden); err != nil {
-		return nil, err
+	if act != View {
+		if err := c.check(ctx, a, scope.WorkspaceID(), act, hidden); err != nil {
+			return nil, err
+		}
 	}
 	return i, nil
 }
@@ -512,7 +611,7 @@ func (c *Checker) InterruptToken(ctx context.Context, a service.Actor, id string
 	if !a.ViaKey() || a.KeyBoundID != id {
 		return nil, false, hidden
 	}
-	i, err = c.st.GetInterrupt(ctx, id)
+	i, err = c.st.GetInterrupt(ctx, a.WorkspaceID, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, false, hidden
@@ -522,24 +621,26 @@ func (c *Checker) InterruptToken(ctx context.Context, a service.Actor, id string
 	return i, true, nil
 }
 
-// Module loads the module draft row and checks act in ITS workspace.
-// Modules carry no credentials, but they are authoring content: every
-// restricted or resource-bound key is invisible (not_found) on all
-// module operations, including list, create and validate.
+// Module locates the module's owning workspace, authorizes act before reading
+// source files, and returns the draft via workspace-scoped storage.
 func (c *Checker) Module(ctx context.Context, a service.Actor, id string, act Action) (*store.Module, error) {
 	hidden := service.NotFound("module not found")
 	if a.Restricted() || a.KeyBoundID != "" {
 		return nil, hidden
 	}
-	row, err := c.st.GetModule(ctx, id)
+	scope, err := c.locate(ctx, store.ResourceModule, id, hidden)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.check(ctx, a, scope.WorkspaceID(), act, hidden); err != nil {
+		return nil, err
+	}
+	row, err := c.st.GetModule(ctx, scope.WorkspaceID(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, hidden
 		}
 		return nil, service.Internal(err)
-	}
-	if err := c.check(ctx, a, row.WorkspaceID, act, hidden); err != nil {
-		return nil, err
 	}
 	return row, nil
 }

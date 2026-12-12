@@ -50,6 +50,10 @@ class InstanceExpired(CalcsideError):
     """
 
 
+class TenantSuspended(CalcsideError):
+    """The user account or workspace is suspended (HTTP 403, code ``tenant_suspended``)."""
+
+
 @dataclass
 class ExecError:
     """Script error reported by an exec call."""
@@ -241,6 +245,7 @@ def _file_bytes(content: bytes | bytearray | str | Any) -> bytes:
 _ERROR_TYPES: dict[str, type[CalcsideError]] = {
     "instance_restored": InstanceRestored,
     "instance_expired": InstanceExpired,
+    "tenant_suspended": TenantSuspended,
 }
 
 

@@ -52,10 +52,15 @@ def server(tmp_path_factory):
     )
     port = _free_port()
     worker_port = _free_port()
-    while worker_port == port:
+    internal_port = _free_port()
+    while internal_port == port:
+        internal_port = _free_port()
+    worker_port = _free_port()
+    while worker_port in (port, internal_port):
         worker_port = _free_port()
     shared_key = secrets.token_hex(32)
     url = f"http://127.0.0.1:{port}"
+    internal_url = f"http://127.0.0.1:{internal_port}"
     processes: list[subprocess.Popen] = []
     try:
         processes.append(
@@ -66,6 +71,8 @@ def server(tmp_path_factory):
                     "--dev",
                     "--addr",
                     f"127.0.0.1:{port}",
+                    "--internal-addr",
+                    f"127.0.0.1:{internal_port}",
                     "--dsn",
                     str(tmp / "t.db"),
                     "--secret-key",
@@ -86,7 +93,7 @@ def server(tmp_path_factory):
                     "--listen",
                     f"127.0.0.1:{worker_port}",
                     "--api-addr",
-                    url,
+                    internal_url,
                     "--shared-key",
                     shared_key,
                     "--node-id",
@@ -97,6 +104,8 @@ def server(tmp_path_factory):
                     str(tmp / "worker-cache"),
                     "--instance-memory-max",
                     "0",
+                    "--net-allow-cidrs",
+                    "127.0.0.1/32",
                     "--secrets-allow-http",
                 ],
                 cwd=REPO_ROOT,

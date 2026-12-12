@@ -66,6 +66,67 @@ func TestMaxFiles(t *testing.T) {
 	}
 }
 
+func TestMaxFilesCountsDirectoriesAndImplicitParentsAtomically(t *testing.T) {
+	v := NewVFS(Config{QuotaBytes: 1 << 20, MaxFiles: 3})
+
+	// Writing a/b/c/f.txt requires 4 entries (a, a/b, a/b/c, f.txt) > 3.
+	// Must reject and leave zero partial directories created.
+	if _, err := v.Write("a/b/c/f.txt", "hi", false); !errors.Is(err, ErrMaxFiles) {
+		t.Fatalf("expected ErrMaxFiles for implicit dirs, got %v", err)
+	}
+	if ok, _ := v.Exists("a"); ok {
+		t.Fatal("over-limit Write leaked partial implicit parent directory /work/a")
+	}
+
+	// Same atomic guarantee for WriteBytes.
+	if _, _, err := v.WriteBytes("x/y/z/f.bin", []byte("hi"), true); !errors.Is(err, ErrMaxFiles) {
+		t.Fatalf("expected ErrMaxFiles for WriteBytes implicit dirs, got %v", err)
+	}
+	if ok, _ := v.Exists("x"); ok {
+		t.Fatal("over-limit WriteBytes leaked partial implicit parent directory /work/x")
+	}
+
+	// Mkdir of 4 nested directories > 3 must fail atomically with zero dirs created.
+	if err := v.Mkdir("d1/d2/d3/d4"); !errors.Is(err, ErrMaxFiles) {
+		t.Fatalf("expected ErrMaxFiles for Mkdir, got %v", err)
+	}
+	if ok, _ := v.Exists("d1"); ok {
+		t.Fatal("over-limit Mkdir leaked partial directory /work/d1")
+	}
+
+	// Creating d1/d2 (2 entries) + d1/d2/file.txt (3rd entry) succeeds.
+	if _, err := v.Write("d1/d2/file.txt", "ok", false); err != nil {
+		t.Fatalf("expected 3-entry write to succeed, got %v", err)
+	}
+	// Now full (3/3): even a single directory fails.
+	if err := v.Mkdir("extra"); !errors.Is(err, ErrMaxFiles) {
+		t.Fatalf("expected ErrMaxFiles at 3/3, got %v", err)
+	}
+	// Deleting d1 recursively reclaims all 3 entries.
+	if removed, err := v.Delete("d1", true); err != nil || removed != 3 {
+		t.Fatalf("delete d1: removed=%d err=%v", removed, err)
+	}
+	if _, err := v.Write("fresh/a.txt", "ok", false); err != nil {
+		t.Fatalf("write after delete reclaim failed: %v", err)
+	}
+}
+
+func TestValidateServerMaxFSFiles(t *testing.T) {
+	f := Factory()
+	if _, err := f.Validate(json.RawMessage(`{"max_files":50}`), capability.ServerLimits{MaxFSFiles: 100}); err != nil {
+		t.Fatalf("under limit rejected: %v", err)
+	}
+	if _, err := f.Validate(json.RawMessage(`{"max_files":101}`), capability.ServerLimits{MaxFSFiles: 100}); err == nil {
+		t.Fatal("over server MaxFSFiles accepted")
+	}
+	if _, err := f.Validate(json.RawMessage(`{"max_files":-1}`), capability.ServerLimits{MaxFSFiles: 100}); err == nil {
+		t.Fatal("negative max_files accepted")
+	}
+	if _, err := f.Validate(json.RawMessage(`{"quota_bytes":-5}`), capability.ServerLimits{MaxFSQuotaBytes: 1024}); err == nil {
+		t.Fatal("negative quota_bytes accepted")
+	}
+}
+
 func TestReadOnly(t *testing.T) {
 	v := NewVFS(Config{QuotaBytes: 1 << 20, MaxFiles: 100, ReadOnly: true})
 	if _, err := v.Write("a", "x", false); !errors.Is(err, ErrReadOnly) {

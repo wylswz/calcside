@@ -11,8 +11,8 @@ type BuiltinPolicy struct {
 func BuiltinPolicies() []BuiltinPolicy {
 	return []BuiltinPolicy{{
 		Name:        BlockPrivateNetworkPolicy,
-		Description: "Block private, loopback, link-local and reserved IP addresses, including DNS results and redirect targets. Server CIDR exemptions still apply.",
-		Default:     false,
+		Description: "Mandatory server-enforced network isolation: blocks private, loopback, link-local, cloud-metadata and special-use IP addresses (including DNS results and redirect targets) regardless of policy selection. Server CIDR exemptions still apply.",
+		Default:     true,
 	}}
 }
 

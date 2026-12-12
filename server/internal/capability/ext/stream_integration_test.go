@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	gonet "net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"calcside/internal/capability/ext"
 	capnet "calcside/internal/capability/net"
 	"calcside/internal/engine"
+	"calcside/internal/hostmatch"
 	"calcside/internal/secrets"
 	"calcside/internal/types"
 )
@@ -104,7 +106,8 @@ func providerFixtures() []providerFixture {
 func llmSession(t *testing.T, hooks []capability.Hook, ob capability.Observer, provs []providerFixture, srvFor map[string]*httptest.Server) (*engine.Session, *engine.Engine) {
 	t.Helper()
 	reg := capability.NewRegistry()
-	limits := capability.ServerLimits{SecretsAllowHTTP: true}
+	_, lo, _ := gonet.ParseCIDR("127.0.0.1/32")
+	limits := capability.ServerLimits{SecretsAllowHTTP: true, NetAllowCIDRs: []*gonet.IPNet{lo}}
 	nf := capnet.Factory()
 	reg.Register(nf)
 	ef := ext.Factory(ext.Options{LocalRoots: []string{contribRoot, t.TempDir()}})
@@ -135,7 +138,11 @@ func llmSession(t *testing.T, hooks []capability.Hook, ob capability.Observer, p
 		t.Fatal(err)
 	}
 	secs := secrets.NewSet()
-	secs.Add("KEY", []byte("test-api-key"), nil)
+	secRules, err := hostmatch.ParseAll(hosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secs.Add("KEY", []byte("test-api-key"), secRules)
 	s, err := engine.NewSession(engine.SessionDeps{
 		Context: context.Background(), Registry: reg, Limits: limits,
 		Hooks: hooks, Observer: ob, Secrets: secs,
@@ -549,7 +556,8 @@ ops:
 	writeTree(t, dir, "minip/0.1.0/main.star", "def respond(messages, model, options):\n    return {}\n\ndef structured(messages, schema, model):\n    return {}\n")
 
 	reg := capability.NewRegistry()
-	limits := capability.ServerLimits{SecretsAllowHTTP: true}
+	_, lo, _ := gonet.ParseCIDR("127.0.0.1/32")
+	limits := capability.ServerLimits{SecretsAllowHTTP: true, NetAllowCIDRs: []*gonet.IPNet{lo}}
 	nf := capnet.Factory()
 	reg.Register(nf)
 	ef := ext.Factory(ext.Options{LocalRoots: []string{contribRoot, dir}})

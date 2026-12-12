@@ -17,6 +17,7 @@ import (
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/cmd/calcside/internal/service/sandbox"
 	"calcside/cmd/calcside/internal/vaultcipher"
+	"calcside/internal/cloud"
 	"calcside/internal/runtime"
 	"calcside/internal/serving"
 	"calcside/internal/store"
@@ -85,29 +86,53 @@ func New(o Options) (*Service, error) {
 
 // --- sealing helpers -------------------------------------------------
 
-func (s *Service) seal(pt []byte, aad string) []byte {
+func (s *Service) sealScoped(ctx context.Context, workspaceID, kind, id string, pt []byte) []byte {
 	if s.o.Cipher == nil || len(pt) == 0 {
 		return nil
 	}
-	b, err := s.o.Cipher.Seal(pt, aad)
+	scope, err := cloud.NewTenantScope(workspaceID)
+	if err != nil {
+		return nil
+	}
+	aad, err := cloud.TenantAAD(scope, kind, id)
+	if err != nil {
+		return nil
+	}
+	b, err := s.o.Cipher.SealScoped(ctx, scope, pt, aad)
 	if err != nil {
 		return nil
 	}
 	return b
 }
 
-func (s *Service) open(ct []byte, aad string) ([]byte, error) {
+func (s *Service) openScoped(ctx context.Context, workspaceID, kind, id, legacyAAD string, ct []byte) ([]byte, error) {
 	if s.o.Cipher == nil || len(ct) == 0 {
 		return nil, errors.New("run: ciphertext unavailable")
 	}
-	return s.o.Cipher.Open(ct, aad)
+	scope, err := cloud.NewTenantScope(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	aad, err := cloud.TenantAAD(scope, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.o.Cipher.OpenScoped(ctx, scope, ct, aad, []byte(legacyAAD))
 }
 
-func (s *Service) sealOK(ct []byte, aad string) ([]byte, error) {
+func (s *Service) sealScopedOK(ctx context.Context, workspaceID, kind, id string, pt []byte) ([]byte, error) {
 	if s.o.Cipher == nil {
 		return nil, errors.New("interrupts unavailable")
 	}
-	return s.o.Cipher.Seal(ct, aad)
+	scope, err := cloud.NewTenantScope(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	aad, err := cloud.TenantAAD(scope, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.o.Cipher.SealScoped(ctx, scope, pt, aad)
 }
 
 // --- run begin -------------------------------------------------------
@@ -229,7 +254,7 @@ func (s *Service) Complete(ctx context.Context, st *Started, seq, attempt int, e
 			break
 		}
 		w := res.Waiting
-		ctxSeal, err := s.sealOK(w.Context, "interrupt-context:"+w.InterruptID)
+		ctxSeal, err := s.sealScopedOK(ctx, st.Run.WorkspaceID, "interrupt-context", w.InterruptID, w.Context)
 		if err != nil {
 			out.Status = store.StepFailed
 			out.ErrorCode = "interrupts_unavailable"
@@ -259,10 +284,10 @@ func (s *Service) Complete(ctx context.Context, st *Started, seq, attempt int, e
 	default:
 		out.Status = store.StepSucceeded
 		if res.Output != nil {
-			out.Output = s.seal(res.Output, "run:"+st.Run.ID)
+			out.Output = s.sealScoped(ctx, st.Run.WorkspaceID, "run-output", st.Run.ID, res.Output)
 		}
 	}
-	if err := s.o.Store.FinishStep(ctx, out, s.acceptEarlyFor(out.Wait)); err != nil {
+	if err := s.o.Store.FinishStep(ctx, out, s.acceptEarlyFor(ctx, st.Run.WorkspaceID, out.Wait)); err != nil {
 		return nil, service.Internal(err)
 	}
 	if out.Status == store.StepWaiting {
@@ -270,7 +295,7 @@ func (s *Service) Complete(ctx context.Context, st *Started, seq, attempt int, e
 		// already queued for dispatch — don't wait for the tick.
 		s.nudge()
 	}
-	run, err := s.o.Store.GetRun(ctx, st.Run.ID)
+	run, err := s.o.Store.GetRun(ctx, st.Run.WorkspaceID, st.Run.ID)
 	if err != nil {
 		return nil, service.Internal(err)
 	}
@@ -282,7 +307,7 @@ func (s *Service) Complete(ctx context.Context, st *Started, seq, attempt int, e
 		}
 	}
 	if run.Status == store.RunSucceeded {
-		pt, err := s.open(run.Output, "run:"+run.ID)
+		pt, err := s.openScoped(ctx, run.WorkspaceID, "run-output", run.ID, "run:"+run.ID, run.Output)
 		if err == nil {
 			oc.OutputRaw = pt
 		}
@@ -293,13 +318,13 @@ func (s *Service) Complete(ctx context.Context, st *Started, seq, attempt int, e
 // acceptEarlyFor decides inside the FinishStep transaction whether an
 // event stored while the slot was reserved counts as the resolution:
 // events that decrypt and validate as a JSON object. The stored event
-// is sealed under the interrupt id.
-func (s *Service) acceptEarlyFor(w *store.WaitCommit) func([]byte) bool {
+// is sealed under the workspace and interrupt id.
+func (s *Service) acceptEarlyFor(ctx context.Context, workspaceID string, w *store.WaitCommit) func([]byte) bool {
 	return func(event []byte) bool {
 		if s.o.Cipher == nil || w == nil {
 			return false
 		}
-		pt, err := s.open(event, "interrupt-event:"+w.InterruptID)
+		pt, err := s.openScoped(ctx, workspaceID, "interrupt-event", w.InterruptID, "interrupt-event:"+w.InterruptID, event)
 		if err != nil {
 			return false
 		}
