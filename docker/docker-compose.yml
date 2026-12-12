@@ -29,6 +29,7 @@ services:
         required: false
     environment:
       CALCSIDE_ADDR: ":8080"
+      CALCSIDE_INTERNAL_ADDR: ":8081"
       CALCSIDE_STORE: ${CALCSIDE_STORE:-sqlite}
       CALCSIDE_DSN: ${CALCSIDE_DSN:-/data/calcside.db}
       CALCSIDE_CONSOLE_ORIGIN: ${CALCSIDE_CONSOLE_ORIGIN:-http://localhost:8080}

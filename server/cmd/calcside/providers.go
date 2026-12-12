@@ -424,12 +424,12 @@ func serverAddr(cfg config.Config) string {
 
 func internalServerAddr(cfg config.Config) string {
 	if cfg.InternalAddr == "" {
-		if cfg.Dev {
+		if cfg.Dev && !cfg.DevAllowRemote {
 			return "127.0.0.1:8081"
 		}
 		return ":8081"
 	}
-	if cfg.Dev && !cfg.InternalAddrExplicit {
+	if cfg.Dev && !cfg.DevAllowRemote && !cfg.InternalAddrExplicit {
 		return "127.0.0.1:8081"
 	}
 	return cfg.InternalAddr
