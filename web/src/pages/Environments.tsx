@@ -226,11 +226,11 @@ function EnvironmentModal({
   )
 }
 
-export default function Environments({ bare = false }: { bare?: boolean }) {
+export default function Environments({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
   const role = useRole()
   const canEdit = role === 'owner' || role === 'editor'
-  const wsId = currentWorkspace() ?? ''
+  const wsId = workspaceId || currentWorkspace() || ''
   const [editing, setEditing] = useState<WorkspaceEnvironment | 'new' | null>(null)
   const [deleting, setDeleting] = useState<WorkspaceEnvironment | null>(null)
   const [delErr, setDelErr] = useState('')

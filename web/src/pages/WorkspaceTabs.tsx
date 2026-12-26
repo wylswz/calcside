@@ -51,8 +51,8 @@ export default function WorkspaceTabs() {
         <div className="ws-settings-content">
           {tab === 'general' && <WorkspaceGeneral key={ws.id} ws={ws} />}
           {tab === 'members' && <Members ws={ws} />}
-          {tab === 'environments' && <Environments bare />}
-          {tab === 'compute' && <ComputeQuota bare />}
+          {tab === 'environments' && <Environments bare workspaceId={ws.id} />}
+          {tab === 'compute' && <ComputeQuota bare workspaceId={ws.id} />}
           {tab === 'policies' && <Policies bare />}
           {tab === 'connections' && <Connections bare />}
           {tab === 'secrets' && <Secrets bare />}

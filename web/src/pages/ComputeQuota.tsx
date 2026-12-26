@@ -47,11 +47,11 @@ function fmtBytes(n: number): string {
   return `${Math.round(n / 1024)} KiB`
 }
 
-export default function ComputeQuota({ bare = false }: { bare?: boolean }) {
+export default function ComputeQuota({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
   const role = useRole()
   const isOwner = role === 'owner'
-  const wsId = currentWorkspace() ?? ''
+  const wsId = workspaceId || currentWorkspace() || ''
 
   const quotaQ = useQuery({
     queryKey: ['workspace-quota', wsId],
