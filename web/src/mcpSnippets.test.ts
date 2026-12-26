@@ -1,10 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appMCPURL, claudeCodeSnippet, cursorSnippet, devinSnippet, headerSnippet, instanceMCPURL, mcpURL, opencodeSnippet } from './mcpSnippets.ts'
+import { appDevMCPURL, appMCPURL, appRuntimeMCPURL, claudeCodeSnippet, cursorSnippet, devMCPURL, devinSnippet, headerSnippet, instanceMCPURL, mcpURL, opencodeSnippet, runtimeAppsMCPURL } from './mcpSnippets.ts'
 
 test('mcpURL appends /mcp', () => {
   assert.equal(mcpURL('http://localhost:5173'), 'http://localhost:5173/mcp')
   assert.equal(mcpURL('https://x.example/'), 'https://x.example/mcp')
+})
+
+test('layered dev and runtime MCP URL helpers', () => {
+  assert.equal(devMCPURL('http://localhost:5173'), 'http://localhost:5173/mcp/dev')
+  assert.equal(runtimeAppsMCPURL('https://x.example/'), 'https://x.example/mcp/apps')
+  assert.equal(appDevMCPURL('http://localhost:5173', 'app_abc'), 'http://localhost:5173/mcp/dev/applications/app_abc')
+  assert.equal(appRuntimeMCPURL('https://x.example/', 'app_abc'), 'https://x.example/mcp/apps/app_abc')
 })
 
 test('appMCPURL pins the application endpoint', () => {

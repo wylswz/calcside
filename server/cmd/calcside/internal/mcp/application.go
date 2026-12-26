@@ -92,11 +92,13 @@ type appCreateArgs struct {
 }
 
 type appSummary struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Version int64  `json:"version"`
-	MCPPath string `json:"mcp_path"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	Version        int64  `json:"version"`
+	MCPPath        string `json:"mcp_path"`
+	DevMCPPath     string `json:"dev_mcp_path"`
+	RuntimeMCPPath string `json:"runtime_mcp_path"`
 }
 
 func workspaceApplicationACL(a service.Actor) workspaceAppPerms {
@@ -133,6 +135,7 @@ func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.
 					out = append(out, appSummary{
 						ID: v.Application.ID, Name: v.Application.Name, Status: v.Status,
 						Version: v.Application.Version, MCPPath: "/mcp/applications/" + v.Application.ID,
+						DevMCPPath: "/mcp/dev/applications/" + v.Application.ID, RuntimeMCPPath: "/mcp/apps/" + v.Application.ID,
 					})
 				}
 				res, err := jsonText(out)
@@ -160,6 +163,7 @@ func addWorkspaceApplicationTools(srv *mcp.Server, apps Applications, a service.
 				res, err := jsonText(appSummary{
 					ID: v.Application.ID, Name: v.Application.Name, Status: v.Status,
 					Version: v.Application.Version, MCPPath: "/mcp/applications/" + v.Application.ID,
+					DevMCPPath: "/mcp/dev/applications/" + v.Application.ID, RuntimeMCPPath: "/mcp/apps/" + v.Application.ID,
 				})
 				return res, nil, err
 			})
@@ -352,7 +356,7 @@ func suiteText(run *store.ApplicationTestSuiteRun) string {
 	return b.String()
 }
 
-func newApplicationServer(apps Applications, intrs Interrupts, cat Catalog, a service.Actor, id string, develop bool) *mcp.Server {
+func newApplicationServer(apps Applications, intrs Interrupts, cat Catalog, a service.Actor, id string, develop, includeInvoke bool) *mcp.Server {
 	inst := appInstructions
 	if !develop {
 		inst = appInvokeInstructions
@@ -374,21 +378,23 @@ func newApplicationServer(apps Applications, intrs Interrupts, cat Catalog, a se
 			}
 			return text(appOutline(v)), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "invoke",
-		Description: "Invoke the published release with a JSON input object (default {}). Returns the same output, stdout and error shape as the REST invoke path. Draft edits and release mutations are unavailable here."},
-		func(ctx context.Context, req *mcp.CallToolRequest, in appInvokeArgs) (*mcp.CallToolResult, any, error) {
-			input := json.RawMessage(`{}`)
-			if raw, ok := rawToolArg(req, "input"); ok {
-				input = raw
-			}
-			rv, err := apps.Invoke(ctx, a, id, input)
-			if err != nil {
-				return errText(err), nil, nil
-			}
-			res := text(runViewText(rv))
-			res.IsError = rv.Result.Error != nil
-			return res, nil, nil
-		})
+	if includeInvoke {
+		mcp.AddTool(srv, &mcp.Tool{Name: "invoke",
+			Description: "Invoke the published release with a JSON input object (default {}). Returns the same output, stdout and error shape as the REST invoke path. Draft edits and release mutations are unavailable here."},
+			func(ctx context.Context, req *mcp.CallToolRequest, in appInvokeArgs) (*mcp.CallToolResult, any, error) {
+				input := json.RawMessage(`{}`)
+				if raw, ok := rawToolArg(req, "input"); ok {
+					input = raw
+				}
+				rv, err := apps.Invoke(ctx, a, id, input)
+				if err != nil {
+					return errText(err), nil, nil
+				}
+				res := text(runViewText(rv))
+				res.IsError = rv.Result.Error != nil
+				return res, nil, nil
+			})
+	}
 	if !develop {
 		return srv
 	}
@@ -540,9 +546,47 @@ func newApplicationServer(apps Applications, intrs Interrupts, cat Catalog, a se
 	return srv
 }
 
-// ApplicationHandler serves the application development tools pinned to
-// one application. It requires an API key that may Configure that
-// application — in practice an application-bound develop key.
+// ApplicationDevHandler serves the authoring-only MCP tools pinned to
+// one application at /mcp/dev/applications/{id}. It strictly requires
+// development/configure access and never exposes production invoke
+// (runtime invocation belongs on /mcp/apps/{id}).
+func ApplicationDevHandler(apps Applications, ac *access.Checker, appID string, intrs Interrupts, cat Catalog) http.Handler {
+	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		p := auth.FromContext(r.Context())
+		if p == nil {
+			return nil
+		}
+		return newApplicationServer(apps, intrs, cat, p.Actor(), appID, true, false)
+	}, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: 256 << 10})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := auth.FromContext(r.Context())
+		switch {
+		case p == nil:
+			writeErr(w, http.StatusUnauthorized, types.ErrCodeUnauthorized, "API key required")
+			return
+		case !p.ViaKey():
+			writeErr(w, http.StatusForbidden, types.ErrCodeForbidden, "API key required")
+			return
+		case !p.KeyDevelop && !p.KeyACL.Applications.Edit && (p.KeyBoundID != "" || p.KeyViewOnly || p.Restricted()):
+			writeErr(w, http.StatusForbidden, types.ErrCodeForbidden, "application dev MCP requires development access — use /mcp/apps/"+appID+" to invoke the published release")
+			return
+		}
+		if _, err := ac.Application(r.Context(), p.Actor(), appID, access.Configure); err != nil {
+			var se *service.Error
+			if errors.As(err, &se) && se.Code == types.ErrCodeNotFound {
+				writeErr(w, http.StatusNotFound, types.ErrCodeNotFound, "application not found")
+				return
+			}
+			writeErr(w, http.StatusForbidden, types.ErrCodeForbidden, "application dev MCP requires development access — use /mcp/apps/"+appID+" to invoke the published release")
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// ApplicationHandler serves the legacy /mcp/applications/{id} route for
+// backward compatibility. New clients should use /mcp/dev/applications/{id}
+// for authoring and /mcp/apps/{id} for runtime invocation.
 func ApplicationHandler(apps Applications, ac *access.Checker, appID string, intrs Interrupts, cat Catalog) http.Handler {
 	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		p := auth.FromContext(r.Context())
@@ -550,7 +594,7 @@ func ApplicationHandler(apps Applications, ac *access.Checker, appID string, int
 			return nil
 		}
 		develop := p.KeyDevelop || p.KeyACL.Applications.Edit
-		return newApplicationServer(apps, intrs, cat, p.Actor(), appID, develop)
+		return newApplicationServer(apps, intrs, cat, p.Actor(), appID, develop, true)
 	}, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: 256 << 10})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := auth.FromContext(r.Context())

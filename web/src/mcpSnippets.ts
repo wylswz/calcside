@@ -4,8 +4,24 @@ export function mcpURL(origin: string): string {
   return `${origin.replace(/\/$/, '')}/mcp`
 }
 
+export function devMCPURL(origin: string): string {
+  return `${origin.replace(/\/$/, '')}/mcp/dev`
+}
+
+export function runtimeAppsMCPURL(origin: string): string {
+  return `${origin.replace(/\/$/, '')}/mcp/apps`
+}
+
 export function appMCPURL(origin: string, appId: string): string {
   return `${origin.replace(/\/$/, '')}/mcp/applications/${appId}`
+}
+
+export function appDevMCPURL(origin: string, appId: string): string {
+  return `${origin.replace(/\/$/, '')}/mcp/dev/applications/${appId}`
+}
+
+export function appRuntimeMCPURL(origin: string, appId: string): string {
+  return `${origin.replace(/\/$/, '')}/mcp/apps/${appId}`
 }
 
 export function instanceMCPURL(origin: string, instanceId: string): string {

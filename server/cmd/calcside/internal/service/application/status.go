@@ -130,8 +130,15 @@ func (s *Service) status(ctx context.Context, app *store.Application) (status, r
 
 func (s *Service) view(ctx context.Context, app *store.Application) *View {
 	status, rel, code, changed := s.status(ctx, app)
-	return &View{Application: app, Status: status, ReleaseID: rel,
+	v := &View{Application: app, Status: status, ReleaseID: rel,
 		ErrorCode: code, HasUnpublishedChanges: changed}
+	if rel != "" {
+		if sr, err := s.o.Store.GetServingRelease(ctx, app.WorkspaceID, rel); err == nil && sr != nil {
+			v.PublishedInputSchema = sr.Program.InputSchema
+			v.PublishedOutputSchema = sr.Program.OutputSchema
+		}
+	}
+	return v
 }
 
 // dirty reports whether the draft's current descriptor candidate

@@ -286,13 +286,13 @@ func TestWorkspaceApplicationDevTools(t *testing.T) {
 	}
 	t.Cleanup(func() { cs.Close() })
 	tools := mustTools(t, cs)
-	for _, want := range []string{"list_applications", "create_application", "application", "write_section", "test", "check_release", "invoke", "extensions"} {
-		if want == "extensions" {
-			continue
-		}
+	for _, want := range []string{"list_applications", "create_application", "application", "write_section", "test", "check_release", "list_test_cases", "save_test_case", "delete_test_case", "run_test_cases"} {
 		if !slices.Contains(tools, want) {
 			t.Fatalf("missing %s: %v", want, tools)
 		}
+	}
+	if slices.Contains(tools, "invoke") {
+		t.Fatalf("dev MCP must not expose production invoke tool: %v", tools)
 	}
 	if slices.Contains(tools, "create_instance") {
 		t.Fatalf("app-only ACL exposed instance tools: %v", tools)

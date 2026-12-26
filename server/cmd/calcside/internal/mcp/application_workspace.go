@@ -58,16 +58,11 @@ type workspaceAppTestArgs struct {
 }
 
 type workspaceSaveTestCaseArgs struct {
-	ApplicationID     string           `json:"application_id"`
-	ID                string           `json:"id,omitempty"`
-	Name              string           `json:"name"`
-	Description       string           `json:"description,omitempty"`
-	Input             any              `json:"input,omitempty"`
-	Interrupts        []map[string]any `json:"interrupts,omitempty"`
-	ExpectStatus      string           `json:"expect_status,omitempty"`
-	ExpectedOutput    any              `json:"expected_output,omitempty"`
-	OutputMatchMode   string           `json:"output_match_mode,omitempty"`
-	ExpectedErrorCode string           `json:"expected_error_code,omitempty"`
+	ApplicationID string `json:"application_id"`
+	ID            string `json:"id,omitempty"`
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	Code          string `json:"code"`
 }
 
 type workspaceTestCaseIDArgs struct {
@@ -78,11 +73,6 @@ type workspaceTestCaseIDArgs struct {
 type workspaceRunTestCasesArgs struct {
 	ApplicationID string   `json:"application_id"`
 	IDs           []string `json:"ids,omitempty"`
-}
-
-type workspaceAppInvokeArgs struct {
-	ApplicationID string `json:"application_id"`
-	Input         any    `json:"input,omitempty"`
 }
 
 func workspaceAppGet(ctx context.Context, apps Applications, a service.Actor, id string) (*application.View, error) {
@@ -275,21 +265,65 @@ func addWorkspaceApplicationDevTools(srv *mcp.Server, apps Applications, a servi
 			res.IsError = rv.Result.Error != nil
 			return res, nil, nil
 		})
-	if p.invoke {
-		mcp.AddTool(srv, &mcp.Tool{Name: "invoke",
-			Description: "Invoke one application's published release with a JSON input object. Draft edits are separate; publishing stays human."},
-			func(ctx context.Context, req *mcp.CallToolRequest, in workspaceAppInvokeArgs) (*mcp.CallToolResult, any, error) {
-				input := json.RawMessage(`{}`)
-				if raw, ok := rawToolArg(req, "input"); ok {
-					input = raw
-				}
-				rv, err := apps.Invoke(ctx, a, in.ApplicationID, input)
-				if err != nil {
-					return errText(err), nil, nil
-				}
-				res := text(runViewText(rv))
-				res.IsError = rv.Result.Error != nil
-				return res, nil, nil
-			})
-	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_test_cases",
+		Description: "List saved test cases and the latest suite run for one application. Read-only."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceAppArgs) (*mcp.CallToolResult, any, error) {
+			if in.ApplicationID == "" {
+				return errText(service.BadRequest("application_id is required")), nil, nil
+			}
+			cases, latest, err := apps.ListTestCases(ctx, a, in.ApplicationID)
+			if err != nil {
+				return errText(err), nil, nil
+			}
+			res, err := jsonText(map[string]any{"test_cases": cases, "latest_run": latest})
+			return res, nil, err
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "save_test_case",
+		Description: "Create or update one Starlark test case on an application draft. Pass id to update an existing case."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceSaveTestCaseArgs) (*mcp.CallToolResult, any, error) {
+			if in.ApplicationID == "" {
+				return errText(service.BadRequest("application_id is required")), nil, nil
+			}
+			req := application.TestCaseInput{Name: in.Name, Description: in.Description, Code: in.Code}
+			var (
+				tc  *store.ApplicationTestCase
+				err error
+			)
+			if in.ID != "" {
+				tc, err = apps.UpdateTestCase(ctx, a, in.ApplicationID, in.ID, req)
+			} else {
+				tc, err = apps.CreateTestCase(ctx, a, in.ApplicationID, req)
+			}
+			if err != nil {
+				return errText(err), nil, nil
+			}
+			res, err := jsonText(tc)
+			return res, nil, err
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "delete_test_case",
+		Description: "Delete one saved test case from an application draft."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceTestCaseIDArgs) (*mcp.CallToolResult, any, error) {
+			if in.ApplicationID == "" {
+				return errText(service.BadRequest("application_id is required")), nil, nil
+			}
+			if err := apps.DeleteTestCase(ctx, a, in.ApplicationID, in.ID); err != nil {
+				return errText(err), nil, nil
+			}
+			return text("deleted test case " + in.ID), nil, nil
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "run_test_cases",
+		Description: "Run saved test cases against an application's current draft (empty ids runs all cases)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in workspaceRunTestCasesArgs) (*mcp.CallToolResult, any, error) {
+			v, err := workspaceAppGet(ctx, apps, a, in.ApplicationID)
+			if err != nil {
+				return errText(err), nil, nil
+			}
+			run, err := apps.RunTestCases(ctx, a, in.ApplicationID, v.Application.Version, in.IDs)
+			if err != nil {
+				return errText(err), nil, nil
+			}
+			res := text(suiteText(run))
+			res.IsError = run.Status != "passed"
+			return res, nil, nil
+		})
 }

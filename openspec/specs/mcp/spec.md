@@ -6,9 +6,9 @@ Define the Model Context Protocol surface: three stateless streamable-HTTP endpo
 
 ## Requirements
 
-### Requirement: MCP is stateless streamable HTTP with explicit endpoints
+### Requirement: MCP separates authoring (dev) from runtime (invoke) planes
 
-The system SHALL serve MCP over streamable HTTP in stateless mode, keeping no MCP session state. The endpoints SHALL be `/mcp` for the workspace scope, `/mcp/instances/{id}` for one instance and `/mcp/applications/{id}` for one application. Deeper subpaths SHALL return not found, and request bodies SHALL be bounded.
+The system SHALL serve MCP over streamable HTTP in stateless mode across two distinct planes: an authoring plane (`/mcp/dev`, `/mcp/dev/instances/{id}`, `/mcp/dev/applications/{id}`) for coding agents, and a runtime plane (`/mcp/apps`, `/mcp/apps/{id}`) for invoking published applications. Legacy aliases (`/mcp`, `/mcp/instances/{id}`, `/mcp/applications/{id}`) MAY remain for compatibility. Deeper subpaths SHALL return not found, and request bodies SHALL be bounded.
 
 #### Scenario: A deeper path is not a route
 
@@ -21,6 +21,22 @@ The system SHALL serve MCP over streamable HTTP in stateless mode, keeping no MC
 - **GIVEN** an MCP request body larger than the code limit plus headroom
 - **WHEN** the client posts it
 - **THEN** the request is rejected without invoking a tool
+
+### Requirement: Runtime MCP exposes published applications as typed tools
+
+`/mcp/apps` SHALL expose each published application the key may invoke as its own MCP tool named from the application and carrying the published release's `input_schema`. `/mcp/apps/{id}` SHALL expose that application's typed invoke tool and a read-only `application_contract` tool. Neither runtime endpoint SHALL expose draft editing, instance, or publishing tools.
+
+#### Scenario: Published apps appear as typed tools
+
+- **GIVEN** a workspace with one published application declaring an `input_schema` and one unpublished draft
+- **WHEN** a caller with application invoke permission lists tools on `/mcp/apps`
+- **THEN** the published application is listed as a tool with its published `input_schema` and the unpublished draft is absent
+
+#### Scenario: Dev application endpoint rejects invoke-only keys
+
+- **GIVEN** an application-bound invoke-only key
+- **WHEN** the caller connects to `/mcp/dev/applications/{id}`
+- **THEN** the response is `forbidden` and directs the caller to `/mcp/apps/{id}`
 
 ### Requirement: MCP requires an API key and never a cookie
 

@@ -241,17 +241,33 @@ func Handler(d Deps) http.Handler {
 	// 401/403); no session middleware means no CSRF surface.
 	mcpGroup := r.Group("/mcp")
 	mcpGroup.Use(d.resolveOnly())
-	// Explicit routes only: gin rejects /*path alongside /instances/:id.
-	// Empty and single-slash cover the workspace endpoint; deeper paths
-	// 404 — streamable HTTP has no subpaths.
+	// Canonical layered endpoints:
+	// - Authoring / Dev plane: /mcp/dev, /mcp/dev/instances/:id, /mcp/dev/applications/:id
+	// - Runtime / Invoke plane: /mcp/apps (published apps as typed tools), /mcp/apps/:id
+	devHandler := gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Run, d.Catalog, d.Render))
+	runtimeAppsHandler := gin.WrapH(mcpapi.RuntimeAppsHandler(d.Application, d.Run))
+	mcpGroup.Any("/dev", devHandler)
+	mcpGroup.Any("/dev/", devHandler)
+	mcpGroup.Any("/dev/instances/:id", func(c *gin.Context) {
+		mcpapi.InstanceHandler(d.Sandbox, d.Access, c.Param("id"), d.Catalog, d.Render).ServeHTTP(c.Writer, c.Request)
+	})
+	mcpGroup.Any("/dev/applications/:id", func(c *gin.Context) {
+		mcpapi.ApplicationDevHandler(d.Application, d.Access, c.Param("id"), d.Run, d.Catalog).ServeHTTP(c.Writer, c.Request)
+	})
+	mcpGroup.Any("/apps", runtimeAppsHandler)
+	mcpGroup.Any("/apps/", runtimeAppsHandler)
+	mcpGroup.Any("/apps/:id", func(c *gin.Context) {
+		mcpapi.RuntimeAppHandler(d.Application, d.Access, c.Param("id"), d.Run).ServeHTTP(c.Writer, c.Request)
+	})
+	// Backward-compatible aliases for existing clients.
 	mcpGroup.Any("/instances/:id", func(c *gin.Context) {
 		mcpapi.InstanceHandler(d.Sandbox, d.Access, c.Param("id"), d.Catalog, d.Render).ServeHTTP(c.Writer, c.Request)
 	})
 	mcpGroup.Any("/applications/:id", func(c *gin.Context) {
 		mcpapi.ApplicationHandler(d.Application, d.Access, c.Param("id"), d.Run, d.Catalog).ServeHTTP(c.Writer, c.Request)
 	})
-	mcpGroup.Any("", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Run, d.Catalog, d.Render)))
-	mcpGroup.Any("/", gin.WrapH(mcpapi.Handler(d.Sandbox, d.Application, d.Run, d.Catalog, d.Render)))
+	mcpGroup.Any("", devHandler)
+	mcpGroup.Any("/", devHandler)
 
 	r.NoRoute(d.noRoute())
 	return d.Previews.Wrap(r)

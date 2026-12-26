@@ -75,6 +75,8 @@ type View struct {
 	ReleaseID             string             `json:"release_id,omitempty"`
 	ErrorCode             string             `json:"error_code,omitempty"`
 	HasUnpublishedChanges bool               `json:"has_unpublished_changes"`
+	PublishedInputSchema  json.RawMessage    `json:"-"`
+	PublishedOutputSchema json.RawMessage    `json:"-"`
 }
 
 type RunView struct {
