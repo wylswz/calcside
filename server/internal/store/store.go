@@ -632,6 +632,7 @@ type Store interface {
 	RunStore
 	ExtensionArtifactStore
 	ModuleStore
+	ComputeStore
 
 	Tx(ctx context.Context, fn func(Store) error) error
 

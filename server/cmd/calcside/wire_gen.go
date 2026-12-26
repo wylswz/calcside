@@ -12,6 +12,7 @@ import (
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
+	"calcside/cmd/calcside/internal/service/compute"
 	"calcside/cmd/calcside/internal/service/connection"
 	"calcside/cmd/calcside/internal/service/iam"
 	"calcside/cmd/calcside/internal/service/llmprovider"
@@ -102,6 +103,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		return nil, nil, err
 	}
 	triggerService := trigger.New(store, checker, cipher, applicationService)
+	computeService := compute.New(store, checker, v2)
 	authService, cleanup4 := provideAuth(cfg, store)
 	basicLogin, err := provideBasic(ctx, cfg, authService)
 	if err != nil {
@@ -151,6 +153,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		LLMProvider:   llmproviderService,
 		Connection:    connectionService,
 		Trigger:       triggerService,
+		Compute:       computeService,
 		Auth:          authService,
 		Basic:         basicLogin,
 		Web:           fs,
