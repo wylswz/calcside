@@ -27,6 +27,7 @@ import (
 	"calcside/cmd/calcside/internal/service/application"
 	auditsvc "calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
+	computesvc "calcside/cmd/calcside/internal/service/compute"
 	connectionsvc "calcside/cmd/calcside/internal/service/connection"
 	"calcside/cmd/calcside/internal/service/iam"
 	llmprovidersvc "calcside/cmd/calcside/internal/service/llmprovider"
@@ -51,6 +52,7 @@ type Deps struct {
 	LLMProvider   *llmprovidersvc.Service
 	Connection    *connectionsvc.Service
 	Trigger       *triggersvc.Service
+	Compute       *computesvc.Service
 	Audit         *auditsvc.Service
 	Catalog       *catalog.Service
 	Sandbox       *sandbox.Service
@@ -244,6 +246,7 @@ func Handler(d Deps) http.Handler {
 	}
 	d.registerConnectionOAuthRoutes(r)
 	d.registerTriggerRoutes(r)
+	d.registerComputeRoutes(r)
 
 	// MCP: resolve the principal without rejecting (the handler maps
 	// 401/403); no session middleware means no CSRF surface.

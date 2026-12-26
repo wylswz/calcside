@@ -22,6 +22,7 @@ import { ApplicationCallExamples } from '../components/ApplicationCallExamples'
 import { CopyButton } from '../components/MCP'
 import { AppKeyModal } from '../components/AppKeyModal'
 import { AppTriggersModal } from '../components/AppTriggersModal'
+import { AppDeploymentsModal } from '../components/AppDeploymentsModal'
 import { useHeldOrder } from '../stableList'
 import { fmtDateTime, type RunPhase } from '../interrupts'
 import { ApplicationNotebook } from '../components/ApplicationNotebook'
@@ -195,6 +196,7 @@ function Editor({ app, role, userID, qc }: Props) {
   const [delOpen, setDelOpen] = useState(false)
   const [keyOpen, setKeyOpen] = useState(false)
   const [triggersOpen, setTriggersOpen] = useState(false)
+  const [deploymentsOpen, setDeploymentsOpen] = useState(false)
   const [published, setPublished] = useState(false)
   const [reloadOpen, setReloadOpen] = useState<Application | null>(null)
   const [params, setParams] = useSearchParams()
@@ -819,6 +821,7 @@ function Editor({ app, role, userID, qc }: Props) {
         </>}
         actions={view === 'edit' ? (
           <>
+            <Button size="sm" onClick={() => setDeploymentsOpen(true)}>Deployments</Button>
             <Button size="sm" onClick={() => setTriggersOpen(true)}>Triggers</Button>
             <Button variant="primary" size="sm" data-testid="app-publish" onClick={onPublish} disabled={!canRun}>
               <SwapLabel show={busy === 'publish' ? 'Publishing…' : 'Publish…'} options={['Publish…', 'Publishing…']} />
@@ -1029,6 +1032,7 @@ function Editor({ app, role, userID, qc }: Props) {
       )}
       {keyOpen && <AppKeyModal appId={app.id} appName={app.name} workspaceId={app.workspace_id} onClose={() => setKeyOpen(false)} />}
       {triggersOpen && <AppTriggersModal appId={app.id} appName={app.name} onClose={() => setTriggersOpen(false)} />}
+      {deploymentsOpen && <AppDeploymentsModal appId={app.id} appName={app.name} workspaceId={app.workspace_id} onClose={() => setDeploymentsOpen(false)} />}
       {busy === 'delete' && <Loading />}
     </div>
   )
