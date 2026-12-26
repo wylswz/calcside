@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   Language: English
-  All artifacts must be written in English.
+  All specs must be written in English.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
 
   Calcside runs capability-gated Starlark in isolated instances and notebook
@@ -10,16 +10,15 @@ context: |
   execution code); web/ is the React console; render/ is a stateless
   Vega-Lite to PNG service; api/ holds the OpenAPI contracts.
 
-  openspec/specs/<capability>/spec.md states how the system behaves today.
+  openspec/specs/<capability>/spec.md is the single authoritative statement
+  of system behavior. `openspec/changes/` is deprecated: edit specs in place
+  inside `openspec/specs/<capability>/spec.md` in the same PR as the code
+  and trace specification history through Git.
+
   Every requirement is a SHALL/MUST statement with at least one
   `#### Scenario:` written in Gherkin bullets: `- **GIVEN** ...`,
   `- **WHEN** ...`, `- **THEN** ...`. Keep requirement text under 500
   characters; move edge cases into scenarios.
-
-  Planned work lives in openspec/changes/<name>/ (proposal, delta specs,
-  tasks). Finished work lives in openspec/changes/archive/<name>/; its
-  design.md preserves the original engineering proposal, and its delta
-  requirements are already consolidated into openspec/specs/.
 
   OpenSpec `#### Scenario` blocks are the only Gherkin source. Cucumber
   generates feature files from scenarios tagged `@acceptance` at test time;
@@ -32,8 +31,4 @@ rules:
   specs:
     - Write scenarios in Gherkin with GIVEN, WHEN and THEN steps.
     - Every requirement needs at least one scenario.
-  proposal:
-    - State what is out of scope.
-    - Name the affected capability paths under openspec/specs/.
-  tasks:
-    - Keep tasks verifiable and map each to a spec requirement.
+    - Edit openspec/specs/<capability>/spec.md in place; do not create openspec/changes/ directories.

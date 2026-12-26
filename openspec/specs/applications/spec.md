@@ -72,7 +72,7 @@ The system SHALL provide one interrupt kind created by `interrupt.new(expires_in
 
 ### Requirement: Each interrupt resumes at most once
 
-The system SHALL expose `POST /api/v1/interrupts/{id}/resume` with a raw JSON object body. The request SHALL be accepted with the bound resume token or by a caller with `run` on the application. The first successful resume SHALL win through a store compare-and-swap, and later attempts SHALL return `409 already_resolved`.
+The system SHALL expose `POST /api/v1/interrupts/{id}/resume` with a raw JSON object body. The request SHALL be accepted with the bound resume token carried in the request body or an authorization header, or by a caller with `run` on the application. Resume tokens MUST NOT be accepted in URL query strings. The first successful resume SHALL win through a store compare-and-swap, and later attempts SHALL return `409 already_resolved`.
 
 #### Scenario: A second resume is rejected
 
@@ -85,6 +85,12 @@ The system SHALL expose `POST /api/v1/interrupts/{id}/resume` with a raw JSON ob
 - **GIVEN** an interrupt reserved during a step
 - **WHEN** the resume token is used while the reservation is still pending
 - **THEN** the resume is accepted and the handler is dispatched once
+
+#### Scenario: A query-string token is rejected
+
+- **GIVEN** a valid resume token placed in the URL query string
+- **WHEN** the resume endpoint is called
+- **THEN** the token is not accepted and the URL form is reported as unsupported
 
 ### Requirement: Interrupt state is sealed and unavailable without a secret key
 
@@ -225,3 +231,117 @@ When `main` returns a stream, the system SHALL deliver validated items over SSE 
 - **GIVEN** a notebook application with a main entry
 - **WHEN** I invoke the application before publishing
 - **THEN** the response status is 503
+
+### Requirement: Release evidence is immutable and reviewable
+
+Every release SHALL retain its candidate digest, semantic changes, section diff and test-suite snapshot so review and history never rebuild different evidence.
+
+#### Scenario: History shows the reviewed evidence
+
+- **GIVEN** a published release
+- **WHEN** its history entry is opened
+- **THEN** the reviewed digest, diff and test snapshot are available
+
+### Requirement: Capability mocks intercept at the gate
+
+The system SHALL intercept every capability operation at `Gate.Invoke` when a test case supplies mocks. A mock rule SHALL name a target, an optional argument match, and exactly one outcome: a JSON response, a finite stream of items, or an error. Rules SHALL be evaluated in order with an optional match budget, and before-hooks SHALL run first so a test cannot pass where production policy would deny the call.
+
+#### Scenario: A mocked response replaces the real call
+
+- **GIVEN** a rule targeting `ext.tavily.search` with a response
+- **WHEN** the test calls that operation
+- **THEN** the script receives the response and no real request is made
+
+#### Scenario: Policy still denies before the mock
+
+- **GIVEN** a policy that denies the target host and a matching mock rule
+- **WHEN** the test runs
+- **THEN** the call fails with `policy_denied`
+
+### Requirement: Tests run without workspace secrets
+
+The system SHALL prepare test replicas in a test-only mode with no real workspace secrets, skipping secret resolution and lookup while still validating extension manifests and configuration. A live serving replica SHALL reject any request carrying mocks, and public invoke SHALL never set test mode or mocks.
+
+#### Scenario: A missing secret does not block a test
+
+- **GIVEN** an application whose live boundary references a secret absent from the workspace
+- **WHEN** a test case runs with mocked capabilities
+- **THEN** the test prepares and runs without resolving the secret
+
+#### Scenario: A live replica refuses mocks
+
+- **GIVEN** a live serving replica
+- **WHEN** a request carries mock rules
+- **THEN** it is rejected with `bad_spec`
+
+### Requirement: Unmatched calls follow an explicit policy
+
+The system SHALL apply an unmatched-call policy per test case: fail external capabilities by default, pass through in-memory `fs` and `io` by default, and allow `fail_all` or `passthrough` explicitly. An unmatched call under `fail` SHALL fail with `mock_unmatched` and MUST NOT execute the real operation.
+
+#### Scenario: An unmocked external call fails
+
+- **GIVEN** the default policy and no rule for `net.post`
+- **WHEN** the code posts
+- **THEN** the case fails with `mock_unmatched` and no request is sent
+
+### Requirement: Mock activity is observable and assertable
+
+The system SHALL record bounded mock calls per turn with target, rule index, outcome and a bounded argument summary, and SHALL fail the case with `mock_assertion` when a rule's expected call count does not match. Mock payloads SHALL never enter logs or audit.
+
+#### Scenario: Expected count mismatch fails
+
+- **GIVEN** a rule expecting one call that matched twice
+- **WHEN** the case completes
+- **THEN** it fails with expected and actual counts
+
+### Requirement: Test suites are bound to versions
+
+The system SHALL keep the working suite on the draft and SHALL invalidate a passed suite run when either code or tests change. Publishing SHALL require a passed run for the exact candidate and tests digest when tests exist, and SHALL snapshot the tests and run onto the release. Compare, restore and rollback SHALL carry the corresponding test snapshots.
+
+#### Scenario: Editing a test invalidates the gate
+
+- **GIVEN** a passed suite for the current draft
+- **WHEN** a test case is edited
+- **THEN** publish is blocked until the suite runs again
+
+#### Scenario: Restore brings back the old tests
+
+- **GIVEN** release v1 with its test suite
+- **WHEN** v1 is restored into the draft
+- **THEN** v1's test cases replace the draft's working suite
+
+### Requirement: Application execution slots are tenant-bounded
+
+Application invoke and draft-test concurrency SHALL be bounded per workspace as well as globally. Excess requests SHALL receive an explicit limit response rather than occupying all shared test or worker slots.
+
+#### Scenario: Draft tests do not starve other tenants
+
+- **GIVEN** a workspace using its full concurrent draft-test allocation
+- **WHEN** another workspace starts a draft test
+- **THEN** the second workspace can still use its own allocation
+
+#### Scenario: Excess invokes are limited
+
+- **GIVEN** a workspace beyond its invoke concurrency allocation
+- **WHEN** another invoke arrives
+- **THEN** it is rejected or bounded-queued with a rate or quota error
+
+### Requirement: Draft run trace includes interrupt steps
+
+A draft run SHALL retain the ordered section trace for every step, including handler steps after an interrupt resume, and SHALL expose it to the console.
+
+#### Scenario: A resumed step has its own trace
+
+- **GIVEN** a run that resumed a handler
+- **WHEN** the run result is read
+- **THEN** the handler step's sections are present in the trace
+
+### Requirement: Draft test results include a section trace
+
+An application draft test SHALL return the ordered sections initialized by the run and whether each succeeded or failed.
+
+#### Scenario: A draft test reports executed sections
+
+- **GIVEN** an application with main and a provider section
+- **WHEN** the draft is tested
+- **THEN** the result lists the provider and main sections with their status

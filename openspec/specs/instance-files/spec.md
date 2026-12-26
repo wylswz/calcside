@@ -128,3 +128,71 @@ The system SHALL refuse preview and export once an instance has expired, and SHA
 - **THEN** the upload replaced the file
 - **WHEN** I read file "/work/data.txt"
 - **THEN** the file content is "second"
+
+### Requirement: Artifact preview snapshots use shared short-lived storage
+
+HTML preview snapshots SHALL be stored in shared runtime object storage or an equivalent multi-replica store with a short TTL. A preview created through one API replica SHALL be retrievable through any other API replica until expiry.
+
+#### Scenario: Preview works across API replicas
+
+- **GIVEN** at least two API replicas sharing configured object storage
+- **WHEN** a preview is created through one replica and opened through another
+- **THEN** the preview response succeeds
+
+#### Scenario: Expired snapshots are not served
+
+- **GIVEN** a preview snapshot older than its TTL
+- **WHEN** it is requested
+- **THEN** the response reports that the preview is unavailable and no stale snapshot is served
+
+### Requirement: File-count quotas count every VFS entry
+
+The VFS SHALL enforce a configured maximum entry count consistently for files and directories, including directories created implicitly. The configured maximum SHALL be validated and clamped before an instance starts.
+
+#### Scenario: Empty directories count toward quota
+
+- **GIVEN** an instance near its file-entry quota
+- **WHEN** a script creates nested empty directories that would exceed the quota
+- **THEN** creation fails with a quota error before the entries are committed
+
+#### Scenario: An invalid file-count ceiling is rejected
+
+- **GIVEN** a spec whose `fs` file-count limit exceeds the server maximum
+- **WHEN** the instance is created
+- **THEN** the limit is clamped or rejected according to the API contract and never silently unlimited
+
+### Requirement: The VFS is defined by a backend-neutral contract
+
+The system SHALL separate virtual filesystem semantics from storage, exposing one contract for path normalization, reads, writes, listings, stat, quotas, concurrency and lifecycle. Scripts, upload APIs, policy metadata and instance ownership SHALL remain unchanged when a backend changes.
+
+#### Scenario: The memory backend satisfies the contract
+
+- **GIVEN** the backend conformance suite
+- **WHEN** it runs against the memory backend
+- **THEN** every behavioral case passes without storage-specific assumptions
+
+#### Scenario: Quota accounting is backend-neutral
+
+- **GIVEN** an overwrite that changes file size
+- **WHEN** the write commits
+- **THEN** the quota delta is charged by the contract, not by the HTTP handler
+
+### Requirement: Atomicity and concurrency are explicit
+
+The system SHALL define atomic write visibility, concurrent access behaviour and cleanup semantics in the contract. A failed or denied write MUST NOT leave a partially visible file.
+
+#### Scenario: A denied write leaves no partial file
+
+- **GIVEN** a write denied by an after-hook
+- **WHEN** the operation returns
+- **THEN** the previous content is intact and no partial file is listed
+
+### Requirement: Pluggable backends do not expand the boundary
+
+The system SHALL NOT introduce host mounts, POSIX permissions, symlinks, file descriptors or deployment-storage credentials through a backend. Disk and object-storage backends SHALL remain out of scope for this change.
+
+#### Scenario: A backend cannot expose the host
+
+- **GIVEN** any supported backend
+- **WHEN** a script requests a host path
+- **THEN** the request is rejected by path rules before reaching storage
