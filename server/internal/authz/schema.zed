@@ -1,0 +1,184 @@
+// Calcside Zanzibar / SpiceDB Fine-Grained Authorization Schema
+//
+// Full 11-domain enterprise permission model:
+// 1. Workspace & Governance (including manage_grants as a delegable permission)
+// 2. Notebooks / Instances
+// 3. Applications (edit vs. publish vs. invoke vs. deploy vs. triggers)
+// 4. Environments
+// 5. Compute & Quotas
+// 6. Secrets
+// 7. Extensions & Connections
+// 8. LLM Providers
+// 9. Policies
+// 10. Modules
+// 11. API Keys & Runs / Interrupts
+
+definition user {}
+
+definition workspace {
+	// Coarse built-in membership roles
+	relation owner: user
+	relation editor: user
+	relation viewer: user
+
+	// Delegable fine-grained workspace administration relations
+	relation iam_admin: user
+	relation env_admin: user
+	relation compute_admin: user
+	relation sec_admin: user
+	relation ext_admin: user
+	relation llm_admin: user
+	relation policy_admin: user
+	relation module_admin: user
+	relation app_creator: user
+	relation notebook_creator: user
+	relation release_manager: user
+	relation auditor: user
+	relation approver: user
+
+	// Coarse aggregate permissions (backward compatible)
+	permission manage = owner
+	permission configure = owner + editor
+	permission run = owner + editor
+	permission view = owner + editor + viewer + iam_admin + env_admin + compute_admin + sec_admin + ext_admin + llm_admin + policy_admin + module_admin + app_creator + notebook_creator + release_manager + auditor + approver
+
+	// 1. Workspace & Governance
+	permission manage_settings = owner
+	permission manage_members = owner + iam_admin
+	permission manage_grants = owner + iam_admin
+	permission view_audit = owner + editor + auditor + iam_admin
+
+	// 2. Notebooks / Instances
+	permission create_instance = owner + editor + notebook_creator
+
+	// 3. Applications
+	permission create_application = owner + editor + app_creator
+
+	// 4. Environments
+	permission manage_environments = owner + editor + env_admin
+
+	// 5. Compute & Quota
+	permission view_compute = view
+	permission manage_compute_quota = owner + compute_admin
+
+	// 6. Secrets
+	permission view_secrets = owner + editor + viewer + sec_admin
+	permission manage_secrets = owner + editor + sec_admin
+
+	// 7. Extensions & Connections
+	permission manage_extensions = owner + editor + ext_admin
+	permission manage_connections = owner + editor + ext_admin
+
+	// 8. LLM Providers
+	permission view_llm_providers = owner + editor + viewer + llm_admin
+	permission manage_llm_providers = owner + editor + llm_admin
+
+	// 9. Policies
+	permission view_policies = owner + editor + viewer + policy_admin
+	permission manage_policies = owner + editor + policy_admin
+
+	// 10. Modules
+	permission view_modules = owner + editor + viewer + module_admin
+	permission manage_modules = owner + editor + module_admin
+
+	// 11. API Keys & Interrupts
+	permission manage_api_keys = owner + editor + iam_admin
+	permission resolve_interrupt = owner + editor + approver
+}
+
+definition instance {
+	relation workspace: workspace
+	relation share_editor: user
+	relation share_viewer: user
+
+	permission view = workspace->view + share_editor + share_viewer
+	permission run = workspace->run + share_editor
+	permission write_files = workspace->run + share_editor
+	permission share = workspace->configure
+	permission delete = workspace->run
+}
+
+definition application {
+	relation workspace: workspace
+	relation app_admin: user
+	relation app_developer: user
+	relation app_releaser: user
+	relation app_editor: user
+	relation app_invoker: user
+	relation app_viewer: user
+
+	permission view = workspace->view + app_admin + app_developer + app_releaser + app_editor + app_invoker + app_viewer
+	permission edit = workspace->configure + app_admin + app_developer + app_editor
+	permission configure = workspace->configure + app_admin + app_developer + app_editor
+	permission publish = workspace->configure + workspace->release_manager + app_admin + app_releaser + app_editor
+	permission deploy = workspace->configure + workspace->release_manager + app_admin + app_releaser + app_editor
+	permission invoke = workspace->run + app_admin + app_developer + app_releaser + app_editor + app_invoker
+	permission run = invoke
+	permission manage_triggers = workspace->configure + app_admin + app_releaser + app_editor
+	permission delete = workspace->configure + app_admin
+}
+
+definition environment {
+	relation workspace: workspace
+	relation env_admin: user
+	relation env_deployer: user
+	relation env_viewer: user
+
+	permission view = workspace->view + env_admin + env_deployer + env_viewer
+	permission configure = workspace->manage_environments + env_admin
+	permission deploy = workspace->configure + workspace->release_manager + env_admin + env_deployer
+}
+
+definition connection {
+	relation workspace: workspace
+	relation conn_admin: user
+	relation conn_editor: user
+	relation conn_user: user
+	relation conn_viewer: user
+
+	permission view = workspace->view + conn_admin + conn_editor + conn_user + conn_viewer
+	permission use = workspace->run + conn_admin + conn_editor + conn_user
+	permission configure = workspace->manage_connections + conn_admin + conn_editor
+	permission manage = workspace->manage_connections + conn_admin + conn_editor
+}
+
+definition secret {
+	relation workspace: workspace
+	relation secret_admin: user
+	relation secret_user: user
+	relation secret_viewer: user
+
+	permission view = workspace->view_secrets + secret_admin + secret_user + secret_viewer
+	permission use = workspace->run + secret_admin + secret_user
+	permission configure = workspace->manage_secrets + secret_admin
+	permission manage = workspace->manage_secrets + secret_admin
+}
+
+definition llm_provider {
+	relation workspace: workspace
+	relation llm_admin: user
+
+	permission view = workspace->view_llm_providers + llm_admin
+	permission use = workspace->run + llm_admin
+	permission manage = workspace->manage_llm_providers + llm_admin
+}
+
+definition policy {
+	relation workspace: workspace
+	relation policy_admin: user
+
+	permission view = workspace->view_policies + policy_admin
+	permission configure = workspace->manage_policies + policy_admin
+	permission manage = workspace->manage_policies + policy_admin
+}
+
+definition module {
+	relation workspace: workspace
+	relation module_editor: user
+	relation module_publisher: user
+
+	permission view = workspace->view_modules + module_editor + module_publisher
+	permission edit = workspace->manage_modules + module_editor
+	permission publish = workspace->manage_modules + module_publisher
+	permission delete = workspace->manage_modules
+}

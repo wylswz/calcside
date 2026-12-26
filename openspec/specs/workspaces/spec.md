@@ -165,3 +165,55 @@ Authorization decisions SHALL incorporate user and workspace suspension on every
 - **GIVEN** a workspace suspended by an operator
 - **WHEN** a member lists or runs its resources
 - **THEN** the requests are denied and no execution starts
+
+### Requirement: Pluggable Fine-Grained Authorization Engine (Local ReBAC and SpiceDB)
+
+Authorization decisions for `Subject × Permission × Resource` SHALL route through a pluggable `authz.Engine` abstraction supporting both an embedded store-backed ReBAC engine (`--authz-engine=local`) and SpiceDB HTTP API v1 (`--authz-engine=spicedb`). Backends MUST fail closed on error, and effective permissions MUST always be intersected with API key ceilings and bound scopes.
+
+#### Scenario: Resource-level grant confers least-privilege without workspace escalation
+
+- **GIVEN** a workspace viewer who cannot invoke or configure applications
+- **WHEN** a workspace owner grants `app_invoker` on `app_1` only
+- **THEN** the user can invoke `app_1`, remains forbidden from configuring `app_1`, and cannot invoke `app_2`
+
+#### Scenario: SpiceDB backend fails closed when unreachable
+
+- **GIVEN** `--authz-engine=spicedb` is configured and the SpiceDB endpoint returns 503
+- **WHEN** a permission check is evaluated
+- **THEN** the engine returns `false` with an error rather than falling back to allow
+
+### Requirement: Capability-Driven Console UI Authorization Contract
+
+The API SHALL expose `POST /api/v1/authz/check` for batched `Subject × Permission × Resource` evaluation backed by the same `access.Checker` and `authz.Engine` used by API routes. Console UI guards (`useCan` / `<Can>`) SHALL fail closed while loading or on error and SHALL NOT rely on client-only role trust to prevent privilege escalation.
+
+#### Scenario: Batch capability check reflects fine-grained grants and key ceilings
+
+- **GIVEN** a user with `app_invoker` on `app_1`
+- **WHEN** the Console calls `POST /api/v1/authz/check` for `invoke` and `configure` on `app_1`
+- **THEN** `invoke` returns `allowed: true` and `configure` returns `allowed: false`
+
+### Requirement: Delegable Permission Administration and Self-Inspection
+
+Managing user permissions (`workspace:manage_grants`) SHALL itself be a delegable fine-grained permission (held by workspace owners and delegated `iam_admin` subjects) rather than hardcoded to owners. Every workspace member SHALL be able to inspect their own effective permissions across all 11 domains (`GET /api/v1/workspaces/:id/authz/me`), while inspecting or modifying another member's permissions SHALL require `workspace:manage_grants`.
+
+#### Scenario: Delegated IAM admin manages permissions without gaining compute quota control
+
+- **GIVEN** a workspace viewer granted `iam_admin` on the workspace
+- **WHEN** the user grants `app_developer` on an application to another member and checks `manage_compute_quota`
+- **THEN** the grant succeeds while `manage_compute_quota` remains denied
+
+#### Scenario: Any workspace member can inspect their own permissions
+
+- **GIVEN** a workspace viewer
+- **WHEN** the viewer calls `GET /api/v1/workspaces/:id/authz/me` and attempts `GET /api/v1/workspaces/:id/authz/users/:otherId`
+- **THEN** the self-inspection returns their full 11-domain effective permission matrix while inspecting another member is denied with forbidden
+
+### Requirement: Private-by-Default Resource Ownership and Explicit Sharing
+
+Newly created resources (such as applications and instances) SHALL default to `private` visibility — accessible only to their creator, workspace owners, and explicitly shared users. Creators or `workspace:manage_grants` administrators SHALL be able to share a resource with specific users at a fine-grained relation or open visibility to `workspace` or `public`.
+
+#### Scenario: Private resource is hidden from peers until shared or opened
+
+- **GIVEN** a newly created application owned by `creator` in a shared workspace
+- **WHEN** a peer workspace editor checks access before sharing, after an `app_invoker` share, and after visibility is opened to `workspace`
+- **THEN** access is denied while private, limited to invoke while shared as `app_invoker`, and open to workspace editors once visibility is set to `workspace`

@@ -23,6 +23,7 @@ import { CopyButton } from '../components/MCP'
 import { AppKeyModal } from '../components/AppKeyModal'
 import { AppTriggersModal } from '../components/AppTriggersModal'
 import { AppDeploymentsModal } from '../components/AppDeploymentsModal'
+import { ResourceShareModal } from '../components/ResourceShareModal'
 import { useHeldOrder } from '../stableList'
 import { fmtDateTime, type RunPhase } from '../interrupts'
 import { ApplicationNotebook } from '../components/ApplicationNotebook'
@@ -197,6 +198,7 @@ function Editor({ app, role, userID, qc }: Props) {
   const [keyOpen, setKeyOpen] = useState(false)
   const [triggersOpen, setTriggersOpen] = useState(false)
   const [deploymentsOpen, setDeploymentsOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
   const [published, setPublished] = useState(false)
   const [reloadOpen, setReloadOpen] = useState<Application | null>(null)
   const [params, setParams] = useSearchParams()
@@ -821,6 +823,7 @@ function Editor({ app, role, userID, qc }: Props) {
         </>}
         actions={view === 'edit' ? (
           <>
+            <Button size="sm" onClick={() => setShareOpen(true)}>Share</Button>
             <Button size="sm" onClick={() => setDeploymentsOpen(true)}>Deployments</Button>
             <Button size="sm" onClick={() => setTriggersOpen(true)}>Triggers</Button>
             <Button variant="primary" size="sm" data-testid="app-publish" onClick={onPublish} disabled={!canRun}>
@@ -1033,6 +1036,7 @@ function Editor({ app, role, userID, qc }: Props) {
       {keyOpen && <AppKeyModal appId={app.id} appName={app.name} workspaceId={app.workspace_id} onClose={() => setKeyOpen(false)} />}
       {triggersOpen && <AppTriggersModal appId={app.id} appName={app.name} onClose={() => setTriggersOpen(false)} />}
       {deploymentsOpen && <AppDeploymentsModal appId={app.id} appName={app.name} workspaceId={app.workspace_id} onClose={() => setDeploymentsOpen(false)} />}
+      {shareOpen && <ResourceShareModal resourceType="application" resourceId={app.id} resourceName={app.name} workspaceId={app.workspace_id} onClose={() => setShareOpen(false)} />}
       {busy === 'delete' && <Loading />}
     </div>
   )

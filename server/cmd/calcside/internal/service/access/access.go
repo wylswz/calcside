@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"calcside/cmd/calcside/internal/service"
+	"calcside/internal/authz"
 	"calcside/internal/store"
 	"calcside/internal/types"
 )
@@ -38,13 +39,33 @@ var roleActions = map[types.Role]map[Action]bool{
 	store.RoleOwner:  {View: true, Run: true, Configure: true, Manage: true},
 }
 
-// Checker decides every access question against the store.
+// Checker decides every access question against the store and
+// pluggable fine-grained authorization engine (Local ReBAC or SpiceDB).
 type Checker struct {
-	st store.Store
+	st  store.Store
+	eng authz.Engine
 }
 
 func New(st store.Store) *Checker {
-	return &Checker{st: st}
+	return &Checker{st: st, eng: authz.NewLocalEngine(st)}
+}
+
+// NewWithEngine constructs a Checker backed by an explicit authz.Engine
+// (e.g. SpiceDBEngine or LocalEngine). If eng is nil, it falls back to
+// the embedded LocalEngine.
+func NewWithEngine(st store.Store, eng authz.Engine) *Checker {
+	if eng == nil {
+		eng = authz.NewLocalEngine(st)
+	}
+	return &Checker{st: st, eng: eng}
+}
+
+// Engine returns the active fine-grained authorization engine.
+func (c *Checker) Engine() authz.Engine {
+	if c.eng == nil {
+		return authz.NewLocalEngine(c.st)
+	}
+	return c.eng
 }
 
 // role returns the actor's membership role in wsID. a.UserID is always
@@ -152,7 +173,15 @@ func (c *Checker) InstanceCreate(ctx context.Context, a service.Actor, wsID stri
 		}
 		return c.checkCeiling(ctx, a, wsID, Run, Run, service.NotFound("workspace not found"))
 	}
-	return c.Workspace(ctx, a, wsID, Run)
+	if err := c.Workspace(ctx, a, wsID, Run); err != nil {
+		if !a.ViaKey() {
+			if aerr := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermCreateInstance, service.NotFound("workspace not found")); aerr == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // ApplicationCreate authorizes creating an application in the workspace.
@@ -163,7 +192,15 @@ func (c *Checker) ApplicationCreate(ctx context.Context, a service.Actor, wsID s
 		}
 		return c.checkCeiling(ctx, a, wsID, Configure, Configure, service.NotFound("workspace not found"))
 	}
-	return c.Workspace(ctx, a, wsID, Configure)
+	if err := c.Workspace(ctx, a, wsID, Configure); err != nil {
+		if !a.ViaKey() {
+			if aerr := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermCreateApplication, service.NotFound("workspace not found")); aerr == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // Workspace checks act on a workspace itself.
@@ -393,21 +430,36 @@ func (c *Checker) Application(ctx context.Context, a service.Actor, id string, a
 		ceil = Configure
 	}
 	if err := c.checkCeiling(ctx, a, row.WorkspaceID, act, ceil, hidden); err != nil {
+		// Fall back to fine-grained resource-level ReBAC grants (Local or SpiceDB)
+		// for non-key session actors so least-privilege grants work without
+		// escalating workspace-wide role.
+		if !a.ViaKey() {
+			if aerr := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceApplication, ID: row.ID}, actionToPerm(act), hidden); aerr == nil {
+				return row, nil
+			}
+		}
 		return nil, err
 	}
 	return row, nil
 }
 
 // ApplicationRelease authorizes changing what an application serves
-// (publish, rollback) or deleting it: Configure, and never by API key —
-// a develop key edits and tests the draft, the human ships it.
+// (publish, rollback) or deleting it: requires application:publish (never
+// by API key — a develop key edits and tests the draft, the human ships it).
 func (c *Checker) ApplicationRelease(ctx context.Context, a service.Actor, id string) (*store.Application, error) {
-	row, err := c.Application(ctx, a, id, Configure)
-	if err != nil {
-		return nil, err
-	}
 	if a.ViaKey() {
 		return nil, service.Forbidden("publish, rollback and delete require a console session")
+	}
+	hidden := service.NotFound("application not found")
+	row, err := c.st.GetApplication(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, hidden
+		}
+		return nil, service.Internal(err)
+	}
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceApplication, ID: row.ID}, authz.PermPublish, hidden); err != nil {
+		return nil, err
 	}
 	return row, nil
 }

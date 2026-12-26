@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Layers } from 'lucide-react'
 import { api, currentWorkspace } from '../api'
+import { useCan } from '../authz'
 import { Button, Confirm, Field, Modal, ModalCancel, Notice, PageHeader, SwapLabel, inputCls } from '../components/ui'
+import { ResourceShareModal } from '../components/ResourceShareModal'
 import { EmptyState, Select } from '../ui/core'
 import { fmtTime } from '../format'
-import { useRole } from '../workspace'
 
 export interface WorkspaceEnvironment {
   id: string
@@ -228,10 +229,10 @@ function EnvironmentModal({
 
 export default function Environments({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
-  const role = useRole()
-  const canEdit = role === 'owner' || role === 'editor'
   const wsId = workspaceId || currentWorkspace() || ''
+  const { allowed: canEdit } = useCan('workspace', wsId, 'manage_environments')
   const [editing, setEditing] = useState<WorkspaceEnvironment | 'new' | null>(null)
+  const [sharing, setSharing] = useState<WorkspaceEnvironment | null>(null)
   const [deleting, setDeleting] = useState<WorkspaceEnvironment | null>(null)
   const [delErr, setDelErr] = useState('')
 
@@ -330,6 +331,7 @@ export default function Environments({ bare = false, workspaceId }: { bare?: boo
                     {canEdit && (
                       <td className="py-3 px-4 align-top text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <Button size="xs" onClick={() => setSharing(env)}>Share</Button>
                           <Button size="xs" onClick={() => setEditing(env)}>Edit</Button>
                           <Button size="xs" variant="danger" onClick={() => { setDelErr(''); setDeleting(env) }}>Delete</Button>
                         </div>
@@ -349,6 +351,16 @@ export default function Environments({ bare = false, workspaceId }: { bare?: boo
           profiles={profiles}
           workspaceId={wsId}
           onClose={() => setEditing(null)}
+        />
+      )}
+
+      {sharing && (
+        <ResourceShareModal
+          resourceType="environment"
+          resourceId={sharing.id}
+          resourceName={sharing.name}
+          workspaceId={wsId}
+          onClose={() => setSharing(null)}
         />
       )}
 

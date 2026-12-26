@@ -12,7 +12,6 @@ import (
 	"calcside/cmd/calcside/internal/audit"
 	"calcside/cmd/calcside/internal/config"
 	"calcside/cmd/calcside/internal/extensions"
-	"calcside/cmd/calcside/internal/service/access"
 	appsvc "calcside/cmd/calcside/internal/service/application"
 	auditsvc "calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
@@ -39,7 +38,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		provideSandboxOptions, sandbox.New, vault.New,
 		wire.Bind(new(iam.SpecValidator), new(*sandbox.Service)),
 		wire.FieldsOf(new(config.Config), "MaxInstancesPerUser", "ConsoleOrigin"),
-		access.New,
+		provideAccessChecker,
 		wire.Value(time.Now), iam.New,
 		policysvc.New,
 		llmprovidersvc.New,

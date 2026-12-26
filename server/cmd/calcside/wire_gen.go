@@ -9,7 +9,6 @@ package main
 import (
 	"calcside/cmd/calcside/internal/api"
 	"calcside/cmd/calcside/internal/config"
-	"calcside/cmd/calcside/internal/service/access"
 	"calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
 	"calcside/cmd/calcside/internal/service/compute"
@@ -36,19 +35,26 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	if err != nil {
 		return nil, nil, err
 	}
-	checker := access.New(store)
-	scheduler, err := provideScheduler(cfg, store)
+	checker, cleanup2, err := provideAccessChecker(ctx, cfg, store)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	runtime, cleanup2, err := provideRuntime(cfg, store, scheduler)
+	scheduler, err := provideScheduler(cfg, store)
 	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	runtime, cleanup3, err := provideRuntime(cfg, store, scheduler)
+	if err != nil {
+		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
 	cipher, err := provideCipher(cfg)
 	if err != nil {
+		cleanup3()
 		cleanup2()
 		cleanup()
 		return nil, nil, err
@@ -56,16 +62,18 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	service := vault.New(store, cipher, checker)
 	repository, err := provideExtRepo(cfg, store)
 	if err != nil {
+		cleanup3()
 		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
 	connectionService := connection.New(store, checker, cipher, repository)
-	recorder, cleanup3 := provideRecorder(store)
+	recorder, cleanup4 := provideRecorder(store)
 	registry := provideRegistry(repository)
 	serverLimits := provideLimits(cfg)
 	v, err := provideGlobalPolicies(cfg)
 	if err != nil {
+		cleanup4()
 		cleanup3()
 		cleanup2()
 		cleanup()
@@ -73,6 +81,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	options, err := provideSandboxOptions(ctx, cfg, store, runtime, service, connectionService, recorder, registry, serverLimits, v, checker, repository)
 	if err != nil {
+		cleanup4()
 		cleanup3()
 		cleanup2()
 		cleanup()
@@ -90,6 +99,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	llmproviderService := llmprovider.New(store, checker, repository)
 	runService, err := provideRunService(store, runtime, sandboxService, checker, recorder, cipher, cfg)
 	if err != nil {
+		cleanup4()
 		cleanup3()
 		cleanup2()
 		cleanup()
@@ -97,6 +107,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	applicationService, err := provideApplicationService(store, runtime, sandboxService, checker, recorder, cfg, runService)
 	if err != nil {
+		cleanup4()
 		cleanup3()
 		cleanup2()
 		cleanup()
@@ -104,9 +115,10 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	triggerService := trigger.New(store, checker, cipher, applicationService)
 	computeService := compute.New(store, checker, v2)
-	authService, cleanup4 := provideAuth(cfg, store)
+	authService, cleanup5 := provideAuth(cfg, store)
 	basicLogin, err := provideBasic(ctx, cfg, authService)
 	if err != nil {
+		cleanup5()
 		cleanup4()
 		cleanup3()
 		cleanup2()
@@ -116,14 +128,16 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	fs := provideWeb()
 	user, err := provideAnonymous(ctx, cfg, store)
 	if err != nil {
+		cleanup5()
 		cleanup4()
 		cleanup3()
 		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
-	artifactPreviews, cleanup5, err := provideArtifacts(cfg, sandboxService)
+	artifactPreviews, cleanup6, err := provideArtifacts(cfg, sandboxService)
 	if err != nil {
+		cleanup5()
 		cleanup4()
 		cleanup3()
 		cleanup2()
@@ -133,6 +147,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	string2 := cfg.ConsoleOrigin
 	moduleService, err := provideModuleService(store, checker, registry, repository, sandboxService)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -167,6 +182,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	googleFlow, err := provideGoogle(ctx, cfg)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -176,6 +192,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	servingService, err := provideServingService(store, service, connectionService, v, scheduler)
 	if err != nil {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
@@ -191,6 +208,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		Runs:    runService,
 	}
 	return mainApplication, func() {
+		cleanup6()
 		cleanup5()
 		cleanup4()
 		cleanup3()
