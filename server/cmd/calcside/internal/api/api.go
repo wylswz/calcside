@@ -276,6 +276,7 @@ func Handler(d Deps) http.Handler {
 	d.registerConnectionOAuthRoutes(r)
 	d.registerTriggerRoutes(r)
 	d.registerComputeRoutes(r)
+	d.registerAuthzRoutes(r)
 
 	// MCP: resolve the principal without rejecting (the handler maps
 	// 401/403); no session middleware means no CSRF surface.

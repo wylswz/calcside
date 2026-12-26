@@ -633,6 +633,7 @@ type Store interface {
 	ExtensionArtifactStore
 	ModuleStore
 	ComputeStore
+	AuthzStore
 
 	Tx(ctx context.Context, fn func(Store) error) error
 

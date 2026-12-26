@@ -165,3 +165,29 @@ Authorization decisions SHALL incorporate user and workspace suspension on every
 - **GIVEN** a workspace suspended by an operator
 - **WHEN** a member lists or runs its resources
 - **THEN** the requests are denied and no execution starts
+
+### Requirement: Pluggable Fine-Grained Authorization Engine (Local ReBAC and SpiceDB)
+
+Authorization decisions for `Subject × Permission × Resource` SHALL route through a pluggable `authz.Engine` abstraction supporting both an embedded store-backed ReBAC engine (`--authz-engine=local`) and SpiceDB HTTP API v1 (`--authz-engine=spicedb`). Backends MUST fail closed on error, and effective permissions MUST always be intersected with API key ceilings and bound scopes.
+
+#### Scenario: Resource-level grant confers least-privilege without workspace escalation
+
+- **GIVEN** a workspace viewer who cannot invoke or configure applications
+- **WHEN** a workspace owner grants `app_invoker` on `app_1` only
+- **THEN** the user can invoke `app_1`, remains forbidden from configuring `app_1`, and cannot invoke `app_2`
+
+#### Scenario: SpiceDB backend fails closed when unreachable
+
+- **GIVEN** `--authz-engine=spicedb` is configured and the SpiceDB endpoint returns 503
+- **WHEN** a permission check is evaluated
+- **THEN** the engine returns `false` with an error rather than falling back to allow
+
+### Requirement: Capability-Driven Console UI Authorization Contract
+
+The API SHALL expose `POST /api/v1/authz/check` for batched `Subject × Permission × Resource` evaluation backed by the same `access.Checker` and `authz.Engine` used by API routes. Console UI guards (`useCan` / `<Can>`) SHALL fail closed while loading or on error and SHALL NOT rely on client-only role trust to prevent privilege escalation.
+
+#### Scenario: Batch capability check reflects fine-grained grants and key ceilings
+
+- **GIVEN** a user with `app_invoker` on `app_1`
+- **WHEN** the Console calls `POST /api/v1/authz/check` for `invoke` and `configure` on `app_1`
+- **THEN** `invoke` returns `allowed: true` and `configure` returns `allowed: false`

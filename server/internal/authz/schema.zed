@@ -1,0 +1,76 @@
+// Calcside Zanzibar / SpiceDB Fine-Grained Authorization Schema
+//
+// Models workspaces, instances, applications, environments, connections,
+// secrets, and policies with inheritance from workspace roles plus
+// resource-level fine-grained grants.
+
+definition user {}
+
+definition workspace {
+	relation owner: user
+	relation editor: user
+	relation viewer: user
+
+	permission manage = owner
+	permission configure = owner + editor
+	permission run = owner + editor
+	permission view = owner + editor + viewer
+}
+
+definition instance {
+	relation workspace: workspace
+	relation share_editor: user
+	relation share_viewer: user
+
+	permission view = workspace->view + share_editor + share_viewer
+	permission run = workspace->run + share_editor
+	permission delete = workspace->run
+}
+
+definition application {
+	relation workspace: workspace
+	relation app_editor: user
+	relation app_invoker: user
+	relation app_viewer: user
+
+	permission view = workspace->view + app_editor + app_invoker + app_viewer
+	permission invoke = workspace->run + app_editor + app_invoker
+	permission run = workspace->run + app_editor + app_invoker
+	permission configure = workspace->configure + app_editor
+	permission deploy = workspace->configure + app_editor
+	permission manage_triggers = workspace->configure + app_editor
+}
+
+definition environment {
+	relation workspace: workspace
+	relation env_deployer: user
+	relation env_viewer: user
+
+	permission view = workspace->view + env_deployer + env_viewer
+	permission deploy = workspace->configure + env_deployer
+	permission configure = workspace->configure
+}
+
+definition connection {
+	relation workspace: workspace
+	relation conn_editor: user
+	relation conn_viewer: user
+
+	permission view = workspace->view + conn_editor + conn_viewer
+	permission configure = workspace->configure + conn_editor
+}
+
+definition secret {
+	relation workspace: workspace
+	relation secret_viewer: user
+
+	permission view = workspace->view + secret_viewer
+	permission configure = workspace->configure
+}
+
+definition policy {
+	relation workspace: workspace
+
+	permission view = workspace->view
+	permission configure = workspace->configure
+}

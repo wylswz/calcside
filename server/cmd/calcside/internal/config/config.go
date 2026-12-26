@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"calcside/cmd/calcside/internal/auth"
+	"calcside/internal/authz"
 	"calcside/internal/capability"
 	common "calcside/internal/config"
 	"calcside/internal/telemetry"
@@ -59,6 +60,7 @@ type Config struct {
 	ExtCacheDir            string
 	ExtFetchTimeout        time.Duration
 	OTel                   telemetry.Config
+	Authz                  authz.Config
 }
 
 // Parse builds the config from args like ["serve", "--addr", ...]. Flags
@@ -108,10 +110,14 @@ func Parse(args []string) (Config, error) {
 	fs.StringVar(&c.ExtCacheDir, "ext-cache-dir", common.EnvOr("EXT_CACHE_DIR", common.DefaultExtCacheDir()), "extension fetch cache dir")
 	fs.DurationVar(&c.ExtFetchTimeout, "ext-fetch-timeout", common.EnvDur("EXT_FETCH_TIMEOUT", 30*time.Second), "ext remote fetch timeout")
 	telemetry.RegisterFlags(fs, &c.OTel, "calcside-api")
+	authz.RegisterFlags(fs, &c.Authz)
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
 	if err := c.OTel.Normalize(); err != nil {
+		return c, err
+	}
+	if err := c.Authz.Normalize(); err != nil {
 		return c, err
 	}
 	for _, key := range []string{"CALCSIDE_BASE_URL", "CALCSIDE_ARTIFACT_CONSOLE_ORIGIN"} {

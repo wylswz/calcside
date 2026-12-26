@@ -29,6 +29,7 @@ import (
 	"calcside/cmd/calcside/internal/service/serving"
 	"calcside/cmd/calcside/internal/service/vault"
 	"calcside/cmd/calcside/internal/vaultcipher"
+	"calcside/internal/authz"
 	"calcside/internal/capability"
 	capext "calcside/internal/capability/ext"
 	capfs "calcside/internal/capability/fs"
@@ -56,6 +57,22 @@ func provideStore(ctx context.Context, cfg config.Config) (store.Store, func(), 
 		return nil, nil, fmt.Errorf("open store: %w", err)
 	}
 	return st, func() { _ = st.Close() }, nil
+}
+
+func provideAccessChecker(ctx context.Context, cfg config.Config, st store.Store) (*access.Checker, func(), error) {
+	var eng authz.Engine
+	switch cfg.Authz.Engine {
+	case "spicedb":
+		sdb, err := authz.NewSpiceDBEngine(ctx, cfg.Authz)
+		if err != nil {
+			return nil, nil, fmt.Errorf("init spicedb authz engine: %w", err)
+		}
+		slog.Info("authorization engine enabled", "engine", "spicedb", "endpoint", cfg.Authz.SpiceDBEndpoint)
+		eng = sdb
+	default:
+		eng = authz.NewLocalEngine(st)
+	}
+	return access.NewWithEngine(st, eng), func() { _ = eng.Close() }, nil
 }
 
 func provideRecorder(st store.Store) (*audit.Recorder, func()) {

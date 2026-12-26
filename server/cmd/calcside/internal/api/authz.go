@@ -1,0 +1,150 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
+	"calcside/cmd/calcside/internal/auth"
+	"calcside/cmd/calcside/internal/service/access"
+	"calcside/internal/authz"
+	"calcside/internal/types"
+)
+
+func (d Deps) registerAuthzRoutes(r *gin.Engine) {
+	// Active authorization engine status (Local ReBAC vs SpiceDB) + live health.
+	r.GET("/api/v1/authz/status", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		eng := d.Access.Engine()
+		healthy := eng.Health(c.Request.Context()) == nil
+		rawJSON{http.StatusOK, map[string]any{
+			"engine":  eng.Name(),
+			"healthy": healthy,
+		}}.write(c.Writer)
+	})
+
+	// Batch capability check: single source of truth for Console UI useCan / <Can> guards.
+	r.POST("/api/v1/authz/check", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		var body struct {
+			Checks []access.CapabilityCheckItem `json:"checks"`
+		}
+		if err := json.NewDecoder(c.Request.Body).Decode(&body); err != nil {
+			writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "invalid JSON body")
+			return
+		}
+		if len(body.Checks) > 100 {
+			writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "at most 100 checks per batch")
+			return
+		}
+		results, err := d.Access.BatchCan(c.Request.Context(), actorOf(p), body.Checks)
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusOK, map[string]any{
+			"engine":  d.Access.Engine().Name(),
+			"results": results,
+		}}.write(c.Writer)
+	})
+
+	// Owner-only live permission simulator for verifying zero privilege escalation.
+	r.POST("/api/v1/workspaces/:id/authz/simulate", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		var body struct {
+			SubjectID    string           `json:"subject_id"`
+			ResourceType string           `json:"resource_type"`
+			ResourceID   string           `json:"resource_id"`
+			Permission   authz.Permission `json:"permission"`
+		}
+		if err := json.NewDecoder(c.Request.Body).Decode(&body); err != nil {
+			writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "invalid JSON body")
+			return
+		}
+		allowed, err := d.Access.CheckSubject(c.Request.Context(), actorOf(p), c.Param("id"), body.SubjectID, authz.Resource{
+			Type: body.ResourceType,
+			ID:   body.ResourceID,
+		}, body.Permission)
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusOK, map[string]any{
+			"engine":  d.Access.Engine().Name(),
+			"allowed": allowed,
+		}}.write(c.Writer)
+	})
+
+	// Fine-grained Resource Grants CRUD (persisted + mirrored to SpiceDB).
+	r.GET("/api/v1/workspaces/:id/grants", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		grants, err := d.Access.ListGrants(c.Request.Context(), actorOf(p), c.Param("id"))
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusOK, map[string]any{"grants": grants}}.write(c.Writer)
+	})
+
+	r.POST("/api/v1/workspaces/:id/grants", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		var body struct {
+			ResourceType string `json:"resource_type"`
+			ResourceID   string `json:"resource_id"`
+			Relation     string `json:"relation"`
+			SubjectID    string `json:"subject_id"`
+			SubjectEmail string `json:"subject_email"`
+		}
+		if err := json.NewDecoder(c.Request.Body).Decode(&body); err != nil {
+			writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "invalid JSON body")
+			return
+		}
+		g, err := d.Access.Grant(c.Request.Context(), actorOf(p), access.CreateGrantInput{
+			WorkspaceID:  c.Param("id"),
+			ResourceType: body.ResourceType,
+			ResourceID:   body.ResourceID,
+			Relation:     body.Relation,
+			SubjectID:    body.SubjectID,
+			SubjectEmail: body.SubjectEmail,
+		})
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusCreated, g}.write(c.Writer)
+	})
+
+	r.DELETE("/api/v1/workspaces/:id/grants/:grantId", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		if err := d.Access.RevokeGrant(c.Request.Context(), actorOf(p), c.Param("id"), c.Param("grantId")); err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
+}

@@ -2,10 +2,10 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Layers } from 'lucide-react'
 import { api, currentWorkspace } from '../api'
+import { useCan } from '../authz'
 import { Button, Confirm, Field, Modal, ModalCancel, Notice, PageHeader, SwapLabel, inputCls } from '../components/ui'
 import { EmptyState, Select } from '../ui/core'
 import { fmtTime } from '../format'
-import { useRole } from '../workspace'
 
 export interface WorkspaceEnvironment {
   id: string
@@ -228,9 +228,8 @@ function EnvironmentModal({
 
 export default function Environments({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
-  const role = useRole()
-  const canEdit = role === 'owner' || role === 'editor'
   const wsId = workspaceId || currentWorkspace() || ''
+  const { allowed: canEdit } = useCan('workspace', wsId, 'configure')
   const [editing, setEditing] = useState<WorkspaceEnvironment | 'new' | null>(null)
   const [deleting, setDeleting] = useState<WorkspaceEnvironment | null>(null)
   const [delErr, setDelErr] = useState('')

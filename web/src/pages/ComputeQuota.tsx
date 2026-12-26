@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, currentWorkspace } from '../api'
+import { useCan } from '../authz'
 import { Button, Field, Notice, PageHeader, SwapLabel, inputCls } from '../components/ui'
-import { useRole } from '../workspace'
 import type { EngineProfile } from './Environments'
 
 export interface QuotaStatus {
@@ -49,9 +49,8 @@ function fmtBytes(n: number): string {
 
 export default function ComputeQuota({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
-  const role = useRole()
-  const isOwner = role === 'owner'
   const wsId = workspaceId || currentWorkspace() || ''
+  const { allowed: isOwner } = useCan('workspace', wsId, 'manage')
 
   const quotaQ = useQuery({
     queryKey: ['workspace-quota', wsId],
