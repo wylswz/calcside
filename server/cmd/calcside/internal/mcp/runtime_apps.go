@@ -15,6 +15,7 @@ import (
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/cmd/calcside/internal/service/application"
+	"calcside/cmd/calcside/internal/service/sandbox"
 	"calcside/internal/store"
 	"calcside/internal/types"
 )
@@ -193,14 +194,16 @@ func newRuntimeSingleAppServer(ctx context.Context, apps Applications, intrs Int
 				if err != nil {
 					return errText(err), nil, nil
 				}
+				reqs, _ := sandbox.ExtractCallerCredentialRequirements(cur.Application.Spec)
 				res, err := jsonText(map[string]any{
-					"id":                cur.Application.ID,
-					"name":              cur.Application.Name,
-					"status":            cur.Status,
-					"published_version": cur.Application.PublishedVersion,
-					"release_id":        cur.ReleaseID,
-					"input_schema":      json.RawMessage(publishedSchemaOf(cur)),
-					"output_schema":     json.RawMessage(specOr(publishedOutputSchemaOf(cur))),
+					"id":                 cur.Application.ID,
+					"name":               cur.Application.Name,
+					"status":             cur.Status,
+					"published_version":  cur.Application.PublishedVersion,
+					"release_id":         cur.ReleaseID,
+					"input_schema":       json.RawMessage(publishedSchemaOf(cur)),
+					"output_schema":      json.RawMessage(specOr(publishedOutputSchemaOf(cur))),
+					"caller_credentials": reqs,
 				})
 				return res, nil, err
 			})

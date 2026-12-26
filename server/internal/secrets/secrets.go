@@ -82,6 +82,27 @@ func (s *Set) Names() []string {
 // Lookup returns the secret for name or nil.
 func (s *Set) Lookup(name string) *Secret { return s.m[name] }
 
+// Clone returns a deep copy of the secret set so per-invocation caller
+// secrets can be added and wiped independently without mutating the
+// replica's shared workspace secret set.
+func (s *Set) Clone() *Set {
+	cp := NewSet()
+	if s == nil {
+		return cp
+	}
+	for name, sec := range s.m {
+		rules := make([]hostmatch.Rule, len(sec.rules))
+		copy(rules, sec.rules)
+		cp.Add(name, sec.value, rules)
+	}
+	for _, ex := range s.extra {
+		v := make([]byte, len(ex))
+		copy(v, ex)
+		cp.extra = append(cp.extra, v)
+	}
+	return cp
+}
+
 // WithRedactions returns a new Set sharing the receiver's entries plus
 // the extra values redacted by Redact/RedactBounded under a fixed
 // marker. The extras are unnamed: absent from Names and Lookup, never

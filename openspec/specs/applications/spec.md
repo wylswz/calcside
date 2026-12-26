@@ -182,6 +182,18 @@ The system SHALL serve `POST /api/v1/applications/{id}/invoke` from the applicat
 - **WHEN** a caller invokes with `{}`
 - **THEN** the request fails with `invalid_input` and the program does not run
 
+### Requirement: Applications support mixed workspace and caller-supplied credentials
+
+Each extension in an application spec SHALL support `credential_mode`: `workspace` (default), `caller`, or `workspace_or_caller`. Extensions marked `caller` SHALL embed no workspace secrets and SHALL require ephemeral credentials via `X-Calcside-Credentials` on invoke; `workspace` extensions SHALL reject caller overrides. Caller credentials SHALL be domain-checked, redacted, wiped on return, and never persisted.
+
+#### Scenario: Mixed workspace LLM and caller GitHub credentials
+
+- **GIVEN** a published application where `ext.llm` uses `workspace` credentials and `ext.github` uses `caller` credentials
+- **WHEN** a caller invokes the application without `X-Calcside-Credentials`
+- **THEN** the request fails before worker dispatch with `missing_caller_credentials` naming `github.token`
+- **WHEN** the caller supplies `github.token` in `X-Calcside-Credentials`
+- **THEN** the invocation succeeds with workspace LLM credentials and the caller's ephemeral GitHub token, and the token is wiped on return and absent from runs and audit
+
 ### Requirement: A returned stream is delivered as server-sent events
 
 When `main` returns a stream, the system SHALL deliver validated items over SSE with per-item redaction and backpressure. Ordinary JSON returns SHALL remain unchanged, and live stream handles SHALL never cross the worker or API boundary.

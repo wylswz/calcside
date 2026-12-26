@@ -426,6 +426,10 @@ func (s *Service) validateSpecWithModules(ctx context.Context, a service.Actor, 
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	rawSpec, err = s.applyCallerCredentials(ctx, rawSpec)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	rawSpec, err = s.applyEnvironment(ctx, a.WorkspaceID, rawSpec)
 	if err != nil {
 		return nil, nil, nil, nil, err
