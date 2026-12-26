@@ -57,6 +57,7 @@ func TestRouteCoverage(t *testing.T) {
 		"ListModuleVersions": true, "GetModuleVersion": true,
 		"CompareModuleVersions": true, "RestoreModuleVersion": true,
 		"GetModuleDebug": true, "SaveModuleDebug": true, "RunModuleDebug": true,
+		"GetConnection": true, "UpdateConnection": true, "DeleteConnection": true,
 	}
 	safe := map[string]bool{
 		"Healthz": true, "AuthConfig": true, "Me": true, "ChangePassword": true,
@@ -66,6 +67,7 @@ func TestRouteCoverage(t *testing.T) {
 		"ListWorkspaces": true, "CreateWorkspace": true, "ListPolicies": true,
 		"CreatePolicy": true, "ValidatePolicy": true, "ListSecrets": true,
 		"ListLLMProviders": true, "CreateLLMProvider": true,
+		"ListConnections": true, "CreateConnection": true,
 		"CreateSecret": true, "ArtifactConfig": true, "PreviewArtifact": true,
 		"ListApplications": true, "CreateApplication": true,
 		"ExportArtifacts": true, "InstanceCompletions": true,

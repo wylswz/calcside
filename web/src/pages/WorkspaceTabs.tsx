@@ -7,6 +7,7 @@ import Members from './Members'
 import WorkspaceGeneral from './WorkspaceGeneral'
 import Policies from './Policies'
 import Secrets from './Secrets'
+import Connections from './Connections'
 import Providers from './Providers'
 import Keys from './Keys'
 
@@ -14,8 +15,9 @@ const tabs = [
   { to: 'general', label: 'General' },
   { to: 'members', label: 'Members' },
   { to: 'policies', label: 'Policies' },
-  { to: 'secrets', label: 'Secrets' },
+  { to: 'connections', label: 'Connections' },
   { to: 'providers', label: 'LLM providers' },
+  { to: 'secrets', label: 'Secrets' },
   { to: 'keys', label: 'API keys' },
 ] as const
 
@@ -46,6 +48,7 @@ export default function WorkspaceTabs() {
           {tab === 'general' && <WorkspaceGeneral key={ws.id} ws={ws} />}
           {tab === 'members' && <Members ws={ws} />}
           {tab === 'policies' && <Policies bare />}
+          {tab === 'connections' && <Connections bare />}
           {tab === 'secrets' && <Secrets bare />}
           {tab === 'providers' && <Providers bare />}
           {tab === 'keys' && <Keys bare />}
@@ -67,7 +70,7 @@ export function WorkspaceRedirect() {
     if (id && data.find((w) => w.id === id)) {
       setWorkspace(id)
       // scoped lists cached under the previous workspace are stale
-      for (const k of ['instances', 'members', 'changes', 'keys', 'policies', 'secrets', 'llm-providers']) {
+      for (const k of ['instances', 'members', 'changes', 'keys', 'policies', 'connections', 'secrets', 'llm-providers']) {
         qc.invalidateQueries({ queryKey: [k] })
       }
     }

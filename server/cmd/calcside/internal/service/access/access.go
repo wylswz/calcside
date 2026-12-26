@@ -272,6 +272,18 @@ func (c *Checker) LLMProvider(ctx context.Context, a service.Actor, id string, a
 	return p, nil
 }
 
+// ExtensionConnection loads the connection and checks act in its workspace.
+func (c *Checker) ExtensionConnection(ctx context.Context, a service.Actor, id string, act Action) (*store.ExtensionConnection, error) {
+	conn, err := c.st.GetExtensionConnection(ctx, id)
+	if err != nil {
+		return nil, service.NotFound("connection not found")
+	}
+	if err := c.check(ctx, a, conn.WorkspaceID, act, service.NotFound("connection not found")); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
 // Secret loads the secret and checks act in its workspace.
 func (c *Checker) Secret(ctx context.Context, a service.Actor, id string, act Action) (*store.Secret, error) {
 	sec, err := c.st.GetSecret(ctx, id)

@@ -1903,6 +1903,101 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /api/v1/connections:
+    get:
+      operationId: listConnections
+      tags: [connections]
+      parameters:
+        - name: workspace
+          in: query
+          schema: { type: string, description: workspace id; omitted = personal workspace }
+        - name: extension
+          in: query
+          schema: { type: string, description: optional extension family filter, e.g. contrib/github }
+      responses:
+        '200':
+          description: workspace extension connections (metadata only, never secret values)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtensionConnectionsResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createConnection
+      tags: [connections]
+      parameters:
+        - name: workspace
+          in: query
+          schema: { type: string, description: workspace id; omitted = personal workspace }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExtensionConnectionRequest'
+      responses:
+        '201':
+          description: created connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtensionConnectionResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/v1/connections/{id}:
+    get:
+      operationId: getConnection
+      tags: [connections]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: extension connection metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtensionConnectionResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: updateConnection
+      tags: [connections]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExtensionConnectionUpdateRequest'
+      responses:
+        '200':
+          description: updated connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtensionConnectionResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteConnection
+      tags: [connections]
+      parameters: [{ $ref: '#/components/parameters/IdPath' }]
+      responses:
+        '200':
+          description: deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /api/v1/secrets:
     get:
       operationId: listSecrets
@@ -3357,6 +3452,70 @@ components:
         providers:
           type: array
           items: { $ref: '#/components/schemas/LLMProvider' }
+    ExtensionConnection:
+      type: object
+      required: [id, user_id, name, extension_family, source, auth_type, config, secret_fields, allowed_domains, created_at, updated_at]
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        name: { $ref: '#/components/schemas/PolicyName' }
+        extension_family: { type: string }
+        source: { type: string }
+        sum: { type: string }
+        auth_type: { type: string, enum: [static, oauth2] }
+        config:
+          type: object
+          additionalProperties: true
+        secret_fields:
+          type: array
+          items: { type: string }
+        allowed_domains:
+          type: array
+          items: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ExtensionConnectionRequest:
+      type: object
+      required: [name, source]
+      properties:
+        name: { $ref: '#/components/schemas/PolicyName' }
+        source: { type: string }
+        sum: { type: string }
+        auth_type: { type: string, enum: [static, oauth2] }
+        config:
+          type: object
+          additionalProperties: true
+        secrets:
+          type: object
+          additionalProperties: { type: string }
+        allowed_domains:
+          type: array
+          items: { type: string }
+    ExtensionConnectionUpdateRequest:
+      type: object
+      properties:
+        name: { $ref: '#/components/schemas/PolicyName' }
+        source: { type: string }
+        sum: { type: string }
+        config:
+          type: object
+          additionalProperties: true
+        secrets:
+          type: object
+          additionalProperties: { type: string }
+        allowed_domains:
+          type: array
+          items: { type: string }
+    ExtensionConnectionResponse:
+      type: object
+      properties:
+        connection: { $ref: '#/components/schemas/ExtensionConnection' }
+    ExtensionConnectionsResponse:
+      type: object
+      properties:
+        connections:
+          type: array
+          items: { $ref: '#/components/schemas/ExtensionConnection' }
     ValidatePolicyRequest:
       type: object
       required: [rego]

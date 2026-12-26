@@ -12,6 +12,7 @@ import (
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
+	"calcside/cmd/calcside/internal/service/connection"
 	"calcside/cmd/calcside/internal/service/iam"
 	"calcside/cmd/calcside/internal/service/llmprovider"
 	"calcside/cmd/calcside/internal/service/policy"
@@ -51,14 +52,14 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		return nil, nil, err
 	}
 	service := vault.New(store, cipher, checker)
-	recorder, cleanup3 := provideRecorder(store)
 	repository, err := provideExtRepo(cfg, store)
 	if err != nil {
-		cleanup3()
 		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
+	connectionService := connection.New(store, checker, cipher, repository)
+	recorder, cleanup3 := provideRecorder(store)
 	registry := provideRegistry(repository)
 	serverLimits := provideLimits(cfg)
 	v, err := provideGlobalPolicies(cfg)
@@ -68,7 +69,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		cleanup()
 		return nil, nil, err
 	}
-	options, err := provideSandboxOptions(ctx, cfg, store, runtime, service, recorder, registry, serverLimits, v, checker, repository)
+	options, err := provideSandboxOptions(ctx, cfg, store, runtime, service, connectionService, recorder, registry, serverLimits, v, checker, repository)
 	if err != nil {
 		cleanup3()
 		cleanup2()
@@ -149,6 +150,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		Workspace:   workspaceService,
 		Access:      checker,
 		LLMProvider: llmproviderService,
+		Connection:  connectionService,
 		Auth:        authService,
 		Basic:       basicLogin,
 		Web:         fs,

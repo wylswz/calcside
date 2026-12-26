@@ -21,6 +21,7 @@ import (
 	"calcside/cmd/calcside/internal/scheduler"
 	"calcside/cmd/calcside/internal/service/access"
 	appsvc "calcside/cmd/calcside/internal/service/application"
+	connectionsvc "calcside/cmd/calcside/internal/service/connection"
 	modsvc "calcside/cmd/calcside/internal/service/module"
 	policysvc "calcside/cmd/calcside/internal/service/policy"
 	runsvc "calcside/cmd/calcside/internal/service/run"
@@ -186,7 +187,7 @@ func provideGlobalPolicies(cfg config.Config) (map[string]string, error) {
 	return globalPolicies, nil
 }
 
-func provideSandboxOptions(ctx context.Context, cfg config.Config, st store.Store, rt runtime.Runtime, vaultSvc *vault.Service, rec sandbox.AuditSink, reg *capability.Registry, limits capability.ServerLimits, globalPolicies map[string]string, ac *access.Checker, repo *extensions.Repository) (sandbox.Options, error) {
+func provideSandboxOptions(ctx context.Context, cfg config.Config, st store.Store, rt runtime.Runtime, vaultSvc *vault.Service, connSvc *connectionsvc.Service, rec sandbox.AuditSink, reg *capability.Registry, limits capability.ServerLimits, globalPolicies map[string]string, ac *access.Checker, repo *extensions.Repository) (sandbox.Options, error) {
 	extOpts := repo.Options()
 	return sandbox.Options{
 		Store:               st,
@@ -197,6 +198,7 @@ func provideSandboxOptions(ctx context.Context, cfg config.Config, st store.Stor
 		Ext:                 &extOpts,
 		SpecPinner:          repo,
 		Manifests:           repo,
+		Connections:         connSvc,
 		Limits:              limits,
 		GlobalPolicies:      globalPolicies,
 		Access:              ac,
@@ -208,10 +210,11 @@ func provideSandboxOptions(ctx context.Context, cfg config.Config, st store.Stor
 			txRepo := repo.WithStore(tx)
 			txOpts := txRepo.Options()
 			return sandbox.BoundaryBindings{
-				Secrets:    vaultSvc.WithStore(tx),
-				SpecPinner: txRepo,
-				Manifests:  txRepo,
-				Ext:        &txOpts,
+				Secrets:     vaultSvc.WithStore(tx),
+				SpecPinner:  txRepo,
+				Manifests:   txRepo,
+				Connections: connSvc.WithStore(tx, txRepo),
+				Ext:         &txOpts,
 			}, nil
 		},
 	}, nil

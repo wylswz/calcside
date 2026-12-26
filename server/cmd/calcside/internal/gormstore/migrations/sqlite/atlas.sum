@@ -1,4 +1,4 @@
-h1:RQ6XrNV21O0DkWxh95D5LzYykHz1/DTMLs0leTsnt8w=
+h1:7rO/qYbDBLeox7hHsJehd7O56yCBOq8wyac+c7m/8tk=
 20261024133846_baseline.sql h1:WAcE961iBBEb2148LWqeBhV2SkveXnny/cb8jgtbAs8=
 20261027160000_serving_foundation.sql h1:DBffJjTRMQW6+P/bkN6ZlVWy71r8zbE3rTTJUrwJ8jc=
 20261028090000_applications.sql h1:0GJ3chB6Q1XIDXi8nLK/g43Kk34wS/T/ybVA6xS9Cts=
@@ -22,3 +22,4 @@ h1:RQ6XrNV21O0DkWxh95D5LzYykHz1/DTMLs0leTsnt8w=
 20261201124232_api_keys_develop.sql h1:Bf6Q692jIqDYX3zDpkQDo0NKACm+29IQhViA40uBTyg=
 20261201141113_api_keys_acl.sql h1:Un0doDE+SIyl7tf03aKcdEbR0Z9chD0zwkJSz3eiLew=
 20261205114650_code_test_cases.sql h1:YeVjhi4M1RDlmWwBwGviT96bEeqnu+pUTm5Y8LrJQYc=
+20261226021814_extension_connections.sql h1:BY0Gob+XWFDUVJ1fypTTRWd9hvdYUnNifojrM3X7QDk=

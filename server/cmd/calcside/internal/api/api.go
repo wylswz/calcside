@@ -26,6 +26,7 @@ import (
 	"calcside/cmd/calcside/internal/service/application"
 	auditsvc "calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
+	connectionsvc "calcside/cmd/calcside/internal/service/connection"
 	"calcside/cmd/calcside/internal/service/iam"
 	llmprovidersvc "calcside/cmd/calcside/internal/service/llmprovider"
 	modsvc "calcside/cmd/calcside/internal/service/module"
@@ -46,6 +47,7 @@ type Deps struct {
 	Vault       *vault.Service
 	Policy      *policysvc.Service
 	LLMProvider *llmprovidersvc.Service
+	Connection  *connectionsvc.Service
 	Audit       *auditsvc.Service
 	Catalog     *catalog.Service
 	Sandbox     *sandbox.Service

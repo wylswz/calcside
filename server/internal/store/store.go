@@ -50,6 +50,7 @@ const (
 	PrefixExecution   IDPrefix = "exe_"
 	PrefixPolicy      IDPrefix = "pol_"
 	PrefixLLMProvider IDPrefix = "llmp_"
+	PrefixConnection  IDPrefix = "conn_"
 	PrefixAudit       IDPrefix = "aud_"
 	PrefixSecret      IDPrefix = "sec_"
 )
@@ -368,6 +369,26 @@ type Policy struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// ExtensionConnection is a workspace-scoped named credential and
+// configuration binding for one extension (e.g. github-prod, slack-ops).
+// Secret values are stored encrypted and never returned in API responses.
+type ExtensionConnection struct {
+	ID               string          `json:"id"`
+	WorkspaceID      string          `json:"-"`
+	UserID           string          `json:"user_id"`
+	Name             string          `json:"name"`
+	ExtensionFamily  string          `json:"extension_family"`
+	Source           string          `json:"source"`
+	Sum              string          `json:"sum"`
+	AuthType         string          `json:"auth_type"`
+	Config           json.RawMessage `json:"config"`
+	EncryptedSecrets []byte          `json:"-"`
+	SecretFields     []string        `json:"secret_fields"`
+	AllowedDomains   []string        `json:"allowed_domains"`
+	CreatedAt        time.Time       `json:"created_at"`
+	UpdatedAt        time.Time       `json:"updated_at"`
+}
+
 // LLMProvider is a workspace-level named provider extension: an ext
 // source, its model catalogue and effective config, snapshotted into
 // instances whose llm capability ext selects it by name.
@@ -514,6 +535,13 @@ type Store interface {
 	ListLLMProviders(ctx context.Context, workspaceID string) ([]*LLMProvider, error)
 	UpdateLLMProvider(ctx context.Context, p *LLMProvider) error
 	DeleteLLMProvider(ctx context.Context, id string) error
+
+	CreateExtensionConnection(ctx context.Context, c *ExtensionConnection) error
+	GetExtensionConnection(ctx context.Context, id string) (*ExtensionConnection, error)
+	GetExtensionConnectionByName(ctx context.Context, workspaceID, name string) (*ExtensionConnection, error)
+	ListExtensionConnections(ctx context.Context, workspaceID, extensionFamily string) ([]*ExtensionConnection, error)
+	UpdateExtensionConnection(ctx context.Context, c *ExtensionConnection) error
+	DeleteExtensionConnection(ctx context.Context, id string) error
 
 	CreateSecret(ctx context.Context, s *Secret) error
 	GetSecret(ctx context.Context, id string) (*Secret, error)
