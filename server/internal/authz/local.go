@@ -26,6 +26,14 @@ func (e *LocalEngine) WriteRelationships(context.Context, []RelationshipUpdate) 
 	return nil
 }
 
+func (e *LocalEngine) resourceVisibility(ctx context.Context, res Resource) string {
+	v, err := e.st.GetResourceVisibility(ctx, res.Type, res.ID)
+	if err != nil || v == nil || v.Visibility == "" {
+		return store.VisibilityPrivate
+	}
+	return v.Visibility
+}
+
 func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error) {
 	if req.Subject.Type != SubjectUser || req.Subject.ID == "" || req.Resource.ID == "" {
 		return false, nil
@@ -50,11 +58,23 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 			}
 			return false, err
 		}
+		// Creator always has full access to their own private instance.
+		if in.UserID == userID {
+			return true, nil
+		}
 		role, err := e.workspaceRole(ctx, in.WorkspaceID, userID)
 		if err != nil {
 			return false, err
 		}
-		if workspaceRoleAllowsInstance(role, req.Permission) {
+		// Workspace owners retain governance access; other members require
+		// workspace-open visibility OR explicit share/grant.
+		vis := e.resourceVisibility(ctx, req.Resource)
+		if role == store.RoleOwner || ((vis == store.VisibilityWorkspace || vis == store.VisibilityPublic) && workspaceRoleAllowsInstance(role, req.Permission)) {
+			if workspaceRoleAllowsInstance(role, req.Permission) {
+				return true, nil
+			}
+		}
+		if vis == store.VisibilityPublic && req.Permission == PermView {
 			return true, nil
 		}
 		sh, serr := e.st.GetShare(ctx, in.ID, userID)
@@ -76,15 +96,25 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 			}
 			return false, err
 		}
+		// Creator always has full access to their own private application.
+		if app.UserID == userID {
+			return true, nil
+		}
 		role, err := e.workspaceRole(ctx, app.WorkspaceID, userID)
 		if err != nil {
 			return false, err
 		}
-		if workspaceRoleAllowsApp(role, req.Permission) {
+		vis := e.resourceVisibility(ctx, req.Resource)
+		if role == store.RoleOwner || ((vis == store.VisibilityWorkspace || vis == store.VisibilityPublic) && workspaceRoleAllowsApp(role, req.Permission)) {
+			if workspaceRoleAllowsApp(role, req.Permission) {
+				return true, nil
+			}
+		}
+		if vis == store.VisibilityPublic && (req.Permission == PermView || req.Permission == PermInvoke || req.Permission == PermRun) {
 			return true, nil
 		}
-		// Workspace-level release_manager grants publish/deploy on all workspace apps.
-		if req.Permission == PermPublish || req.Permission == PermDeploy {
+		// Workspace-level release_manager grants publish/deploy on open/shared apps.
+		if (vis == store.VisibilityWorkspace || vis == store.VisibilityPublic) && (req.Permission == PermPublish || req.Permission == PermDeploy) {
 			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: app.WorkspaceID}, userID, PermPublish); ok {
 				return true, nil
 			}

@@ -207,3 +207,13 @@ Managing user permissions (`workspace:manage_grants`) SHALL itself be a delegabl
 - **GIVEN** a workspace viewer
 - **WHEN** the viewer calls `GET /api/v1/workspaces/:id/authz/me` and attempts `GET /api/v1/workspaces/:id/authz/users/:otherId`
 - **THEN** the self-inspection returns their full 11-domain effective permission matrix while inspecting another member is denied with forbidden
+
+### Requirement: Private-by-Default Resource Ownership and Explicit Sharing
+
+Newly created resources (such as applications and instances) SHALL default to `private` visibility — accessible only to their creator, workspace owners, and explicitly shared users. Creators or `workspace:manage_grants` administrators SHALL be able to share a resource with specific users at a fine-grained relation or open visibility to `workspace` or `public`.
+
+#### Scenario: Private resource is hidden from peers until shared or opened
+
+- **GIVEN** a newly created application owned by `creator` in a shared workspace
+- **WHEN** a peer workspace editor checks access before sharing, after an `app_invoker` share, and after visibility is opened to `workspace`
+- **THEN** access is denied while private, limited to invoke while shared as `app_invoker`, and open to workspace editors once visibility is set to `workspace`

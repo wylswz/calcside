@@ -16,8 +16,8 @@ import Keys from './Keys'
 
 const tabs = [
   { to: 'general', label: 'General' },
-  { to: 'members', label: 'Members' },
-  { to: 'access', label: 'Access control' },
+  { to: 'members', label: 'Users' },
+  { to: 'access', label: 'Permissions' },
   { to: 'environments', label: 'Environments' },
   { to: 'compute', label: 'Compute & quota' },
   { to: 'policies', label: 'Policies' },

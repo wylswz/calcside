@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ShieldCheck } from 'lucide-react'
+import { ShieldCheck, UserPlus, X } from 'lucide-react'
 import { api, currentWorkspace } from '../api'
 import { Can, Permission, ResourceType, useCan } from '../authz'
 import { Button, Confirm, Field, Modal, ModalCancel, Notice, PageHeader, SwapLabel, inputCls } from '../components/ui'
@@ -52,58 +52,100 @@ interface AuthzStatus {
   healthy: boolean
 }
 
-const RELATIONS_BY_RESOURCE: Record<string, { value: string; label: string }[]> = {
-  workspace: [
-    { value: 'iam_admin', label: 'iam_admin — manage user permissions, members & API keys' },
-    { value: 'env_admin', label: 'env_admin — create, edit & delete environments' },
-    { value: 'compute_admin', label: 'compute_admin — manage workspace compute quota' },
-    { value: 'app_creator', label: 'app_creator — create new applications' },
-    { value: 'notebook_creator', label: 'notebook_creator — create new notebooks / instances' },
-    { value: 'release_manager', label: 'release_manager — publish & deploy releases' },
-    { value: 'sec_admin', label: 'sec_admin — manage workspace secrets' },
-    { value: 'ext_admin', label: 'ext_admin — manage extensions & connections' },
-    { value: 'llm_admin', label: 'llm_admin — manage LLM providers' },
-    { value: 'policy_admin', label: 'policy_admin — manage Rego policies' },
-    { value: 'module_admin', label: 'module_admin — manage shared modules' },
-    { value: 'approver', label: 'approver — resolve human-in-the-loop interrupts' },
-    { value: 'auditor', label: 'auditor — view audit logs' },
-  ],
-  application: [
-    { value: 'app_invoker', label: 'app_invoker — view & invoke only' },
-    { value: 'app_developer', label: 'app_developer — edit & test (cannot publish)' },
-    { value: 'app_releaser', label: 'app_releaser — publish, deploy & manage triggers' },
-    { value: 'app_admin', label: 'app_admin — full control including delete' },
-    { value: 'app_viewer', label: 'app_viewer — read-only' },
-  ],
-  environment: [
-    { value: 'env_deployer', label: 'env_deployer — view & deploy releases' },
-    { value: 'env_admin', label: 'env_admin — configure env vars & allowed engines' },
-    { value: 'env_viewer', label: 'env_viewer — read-only' },
-  ],
-  connection: [
-    { value: 'conn_user', label: 'conn_user — bind in applications' },
-    { value: 'conn_admin', label: 'conn_admin — manage secrets & OAuth' },
-    { value: 'conn_viewer', label: 'conn_viewer — read-only' },
-  ],
-  secret: [
-    { value: 'secret_user', label: 'secret_user — reference in specs' },
-    { value: 'secret_admin', label: 'secret_admin — rotate & delete' },
-    { value: 'secret_viewer', label: 'secret_viewer — metadata only' },
-  ],
-  instance: [
-    { value: 'share_editor', label: 'share_editor — view, run & write files' },
-    { value: 'share_viewer', label: 'share_viewer — read-only' },
-  ],
+interface CatalogPermission {
+  permission: Permission
+  domain: string
+  label: string
+  description: string
+  grant_relation?: string
 }
 
-function groupByDomain(perms: EffectivePermission[]): [string, EffectivePermission[]][] {
-  const map = new Map<string, EffectivePermission[]>()
-  for (const p of perms) {
+function groupByDomain<T extends { domain: string }>(items: T[]): [string, T[]][] {
+  const map = new Map<string, T[]>()
+  for (const p of items) {
     const list = map.get(p.domain) ?? []
     list.push(p)
     map.set(p.domain, list)
   }
   return Array.from(map.entries())
+}
+
+// Modal for Permission → Users direction: invite/add a user into a specific permission.
+function AddUserToPermissionModal({
+  workspaceId,
+  relation,
+  permissionLabel,
+  members,
+  existingUserIds,
+  onClose,
+}: {
+  workspaceId: string
+  relation: string
+  permissionLabel: string
+  members: MemberItem[]
+  existingUserIds: Set<string>
+  onClose: () => void
+}) {
+  const qc = useQueryClient()
+  const eligible = members.filter((m) => !existingUserIds.has(m.user_id))
+  const [subjectId, setSubjectId] = useState(eligible[0]?.user_id ?? '')
+  const [err, setErr] = useState('')
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.post<ResourceGrant>(`/api/v1/workspaces/${workspaceId}/grants`, {
+        resource_type: 'workspace',
+        resource_id: workspaceId,
+        relation,
+        subject_id: subjectId,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['workspace-grants'] })
+      qc.invalidateQueries({ queryKey: ['authz-user'] })
+      qc.invalidateQueries({ queryKey: ['authz-me'] })
+      qc.invalidateQueries({ queryKey: ['authz-check'] })
+      onClose()
+    },
+    onError: (e: Error) => setErr(e.message),
+  })
+
+  return (
+    <Modal
+      title={`Add user to "${permissionLabel}"`}
+      onClose={onClose}
+      footer={
+        <>
+          <ModalCancel />
+          <Button
+            variant="primary"
+            disabled={!subjectId || save.isPending}
+            onClick={() => { setErr(''); save.mutate() }}
+          >
+            <SwapLabel show={save.isPending ? 'Adding…' : 'Add user'} options={['Add user', 'Adding…']} />
+          </Button>
+        </>
+      }
+    >
+      {err && <Notice tone="warning">{err}</Notice>}
+      <p className="text-xs text-sec">
+        Assign workspace relation <code className="font-mono">{relation}</code> to grant <strong className="text-ink">{permissionLabel}</strong>.
+      </p>
+      {eligible.length === 0 ? (
+        <Notice tone="neutral">All workspace users already hold this permission grant.</Notice>
+      ) : (
+        <Field label="Select user">
+          <Select
+            value={subjectId}
+            onChange={setSubjectId}
+            options={eligible.map((m) => ({
+              value: m.user_id,
+              label: `${m.name || m.email} (${m.email}) — ${m.role}`,
+            }))}
+          />
+        </Field>
+      )}
+    </Modal>
+  )
 }
 
 function PermissionMatrixTable({
@@ -195,115 +237,15 @@ function PermissionMatrixTable({
   )
 }
 
-function GrantModal({ workspaceId, onClose }: { workspaceId: string; onClose: () => void }) {
-  const qc = useQueryClient()
-  const [resourceType, setResourceType] = useState<string>('application')
-  const [resourceId, setResourceId] = useState('')
-  const [relation, setRelation] = useState('app_invoker')
-  const [subjectEmail, setSubjectEmail] = useState('')
-  const [err, setErr] = useState('')
-
-  const relOptions = RELATIONS_BY_RESOURCE[resourceType] ?? []
-
-  const save = useMutation({
-    mutationFn: () =>
-      api.post<ResourceGrant>(`/api/v1/workspaces/${workspaceId}/grants`, {
-        resource_type: resourceType,
-        resource_id: resourceType === 'workspace' ? workspaceId : resourceId.trim(),
-        relation,
-        subject_email: subjectEmail.trim(),
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['workspace-grants'] })
-      qc.invalidateQueries({ queryKey: ['authz-me'] })
-      qc.invalidateQueries({ queryKey: ['authz-user'] })
-      qc.invalidateQueries({ queryKey: ['authz-check'] })
-      onClose()
-    },
-    onError: (e: Error) => setErr(e.message),
-  })
-
-  const valid =
-    (resourceType === 'workspace' || resourceId.trim() !== '') &&
-    subjectEmail.trim() !== '' &&
-    relation !== ''
-
-  return (
-    <Modal
-      title="Grant fine-grained permission"
-      onClose={onClose}
-      wide
-      footer={
-        <>
-          <ModalCancel />
-          <Button
-            variant="primary"
-            disabled={!valid || save.isPending}
-            onClick={() => { setErr(''); save.mutate() }}
-          >
-            <SwapLabel show={save.isPending ? 'Granting…' : 'Grant access'} options={['Grant access', 'Granting…']} />
-          </Button>
-        </>
-      }
-    >
-      {err && <Notice tone="warning">{err}</Notice>}
-      <p className="text-xs text-sec">
-        Delegate workspace-level administration (such as <code className="font-mono">iam_admin</code>, <code className="font-mono">env_admin</code>, <code className="font-mono">compute_admin</code>) or single-resource permissions without elevating the user&apos;s workspace role.
-      </p>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <Field label="Resource type">
-          <Select
-            value={resourceType}
-            onChange={(v) => {
-              setResourceType(v)
-              const next = RELATIONS_BY_RESOURCE[v]?.[0]?.value ?? ''
-              setRelation(next)
-            }}
-            options={[
-              { value: 'workspace', label: 'Workspace (delegated capability)' },
-              { value: 'application', label: 'Application' },
-              { value: 'environment', label: 'Environment' },
-              { value: 'connection', label: 'Extension connection' },
-              { value: 'secret', label: 'Secret' },
-              { value: 'instance', label: 'Instance / Notebook' },
-            ]}
-          />
-        </Field>
-        <Field label="Relation">
-          <Select value={relation} onChange={setRelation} options={relOptions} />
-        </Field>
-      </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <Field label="Resource ID">
-          <input
-            className={inputCls + ' font-mono'}
-            value={resourceType === 'workspace' ? workspaceId : resourceId}
-            disabled={resourceType === 'workspace'}
-            onChange={(e) => setResourceId(e.target.value)}
-            placeholder="app_... / env_... / conn_..."
-          />
-        </Field>
-        <Field label="Subject email">
-          <input
-            className={inputCls}
-            value={subjectEmail}
-            onChange={(e) => setSubjectEmail(e.target.value)}
-            placeholder="alice@company.com"
-          />
-        </Field>
-      </div>
-    </Modal>
-  )
-}
-
 export default function AccessControl({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
   const wsId = workspaceId || currentWorkspace() || ''
   const { allowed: canManageGrants } = useCan('workspace', wsId, 'manage_grants')
 
-  const [section, setSection] = useState<'me' | 'users' | 'grants'>('me')
+  // Default to "by-permission" for admins (Permission → Users) or "me" for non-admins.
+  const [section, setSection] = useState<'by-permission' | 'by-user' | 'me' | 'simulator'>('by-permission')
   const [selectedUserId, setSelectedUserId] = useState('')
-  const [grantOpen, setGrantOpen] = useState(false)
+  const [addTarget, setAddTarget] = useState<{ relation: string; label: string } | null>(null)
   const [revoking, setRevoking] = useState<ResourceGrant | null>(null)
   const [busyRel, setBusyRel] = useState('')
   const [toggleErr, setToggleErr] = useState('')
@@ -320,6 +262,11 @@ export default function AccessControl({ bare = false, workspaceId }: { bare?: bo
     queryFn: () => api.get<AuthzStatus>('/api/v1/authz/status'),
   })
 
+  const catalogQ = useQuery({
+    queryKey: ['authz-catalog'],
+    queryFn: () => api.get<{ permissions: CatalogPermission[] }>('/api/v1/authz/catalog'),
+  })
+
   const myPermsQ = useQuery({
     queryKey: ['authz-me', wsId],
     enabled: !!wsId,
@@ -332,19 +279,19 @@ export default function AccessControl({ bare = false, workspaceId }: { bare?: bo
     queryFn: () => api.get<{ members: MemberItem[] }>(`/api/v1/workspaces/${wsId}/members`),
   })
 
+  const grantsQ = useQuery({
+    queryKey: ['workspace-grants', wsId],
+    enabled: !!wsId,
+    queryFn: () => api.get<{ grants: ResourceGrant[] }>(`/api/v1/workspaces/${wsId}/grants`),
+  })
+
   const members = membersQ.data?.members ?? []
   const effectiveUserId = selectedUserId || members[0]?.user_id || myPermsQ.data?.user_id || ''
 
   const userPermsQ = useQuery({
     queryKey: ['authz-user', wsId, effectiveUserId],
-    enabled: !!wsId && !!effectiveUserId && canManageGrants && section === 'users',
+    enabled: !!wsId && !!effectiveUserId && canManageGrants && section === 'by-user',
     queryFn: () => api.get<UserPermissionsView>(`/api/v1/workspaces/${wsId}/authz/users/${effectiveUserId}`),
-  })
-
-  const grantsQ = useQuery({
-    queryKey: ['workspace-grants', wsId],
-    enabled: !!wsId,
-    queryFn: () => api.get<{ grants: ResourceGrant[] }>(`/api/v1/workspaces/${wsId}/grants`),
   })
 
   const toggleGrant = useMutation({
@@ -395,91 +342,163 @@ export default function AccessControl({ bare = false, workspaceId }: { bare?: bo
 
   const status = statusQ.data
   const grants = grantsQ.data?.grants ?? []
+  const catalog = (catalogQ.data?.permissions ?? []).filter((p) => !!p.grant_relation)
+
+  // Group workspace-level grants by relation for the "By permission" view.
+  const grantsByRel = new Map<string, ResourceGrant[]>()
+  for (const g of grants) {
+    if (g.resource_type === 'workspace') {
+      const list = grantsByRel.get(g.relation) ?? []
+      list.push(g)
+      grantsByRel.set(g.relation, list)
+    }
+  }
+
+  const activeSection = !canManageGrants && (section === 'by-permission' || section === 'by-user') ? 'me' : section
 
   return (
     <div className={bare ? 'space-y-5' : 'max-w-5xl mx-auto space-y-5'}>
       <PageHeader
-        title="Access control"
+        title="Permissions"
         actions={
-          <div className="flex items-center gap-2">
-            {status && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-line bg-surface text-xs font-mono text-sec">
-                <span className={'w-1.5 h-1.5 rounded-full ' + (status.healthy ? 'bg-live' : 'bg-danger')} />
-                {status.engine === 'spicedb' ? 'SpiceDB ReBAC' : 'Local ReBAC'}
-              </span>
-            )}
-            <Can resourceType="workspace" resourceId={wsId} permission="manage_grants">
-              <Button variant="primary" size="sm" onClick={() => setGrantOpen(true)}>
-                Grant access
-              </Button>
-            </Can>
-          </div>
+          status ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-line bg-surface text-xs font-mono text-sec">
+              <span className={'w-1.5 h-1.5 rounded-full ' + (status.healthy ? 'bg-live' : 'bg-danger')} />
+              {status.engine === 'spicedb' ? 'SpiceDB ReBAC' : 'Local ReBAC'}
+            </span>
+          ) : undefined
         }
       >
-        Fine-grained 11-domain ReBAC access control. Every user can inspect their own effective permissions; users with <code className="font-mono">manage_grants</code> can delegate and audit permissions for any workspace member.
+        Bidirectional fine-grained permission management: invite users directly into any permission, or select a user to manage all of their permissions. Individual resources default to private and can be shared from each resource.
       </PageHeader>
 
       <div className="flex items-center gap-1 border-b border-line">
+        {canManageGrants && (
+          <button
+            type="button"
+            onClick={() => setSection('by-permission')}
+            className={
+              'px-3 py-2 text-xs font-medium border-b-2 -mb-px cursor-pointer ' +
+              (activeSection === 'by-permission' ? 'border-accent text-ink' : 'border-transparent text-sec hover:text-ink')
+            }
+          >
+            By permission
+          </button>
+        )}
+        {canManageGrants && (
+          <button
+            type="button"
+            onClick={() => setSection('by-user')}
+            className={
+              'px-3 py-2 text-xs font-medium border-b-2 -mb-px cursor-pointer ' +
+              (activeSection === 'by-user' ? 'border-accent text-ink' : 'border-transparent text-sec hover:text-ink')
+            }
+          >
+            By user
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setSection('me')}
           className={
             'px-3 py-2 text-xs font-medium border-b-2 -mb-px cursor-pointer ' +
-            (section === 'me' ? 'border-accent text-ink' : 'border-transparent text-sec hover:text-ink')
+            (activeSection === 'me' ? 'border-accent text-ink' : 'border-transparent text-sec hover:text-ink')
           }
         >
           My permissions
         </button>
-        {canManageGrants && (
-          <button
-            type="button"
-            onClick={() => setSection('users')}
-            className={
-              'px-3 py-2 text-xs font-medium border-b-2 -mb-px cursor-pointer ' +
-              (section === 'users' ? 'border-accent text-ink' : 'border-transparent text-sec hover:text-ink')
-            }
-          >
-            Manage user permissions
-          </button>
-        )}
         <button
           type="button"
-          onClick={() => setSection('grants')}
+          onClick={() => setSection('simulator')}
           className={
             'px-3 py-2 text-xs font-medium border-b-2 -mb-px cursor-pointer ' +
-            (section === 'grants' ? 'border-accent text-ink' : 'border-transparent text-sec hover:text-ink')
+            (activeSection === 'simulator' ? 'border-accent text-ink' : 'border-transparent text-sec hover:text-ink')
           }
         >
-          All grants ({grants.length})
+          Grants & simulator ({grants.length})
         </button>
       </div>
 
-      {section === 'me' && myPermsQ.data && (
-        <div className="space-y-4">
-          <div className="p-3.5 rounded-lg border border-line bg-surface flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-medium text-ink">{myPermsQ.data.name || myPermsQ.data.email || myPermsQ.data.user_id}</div>
-              <div className="text-xs font-mono text-mute">{myPermsQ.data.email || myPermsQ.data.user_id}</div>
+      {/* Direction 1: Permission -> Users */}
+      {activeSection === 'by-permission' && canManageGrants && (
+        <div className="space-y-3">
+          {groupByDomain(catalog).map(([domain, items]) => (
+            <div key={domain} className="border border-line rounded-lg overflow-hidden bg-surface">
+              <div className="px-4 py-2 bg-paper/60 border-b border-line text-xs font-medium text-ink">
+                {domain}
+              </div>
+              <div className="divide-y divide-line">
+                {items.map((item) => {
+                  const rel = item.grant_relation!
+                  const assigned = grantsByRel.get(rel) ?? []
+                  return (
+                    <div key={item.permission} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium text-ink">{item.label}</span>
+                          <code className="text-[11px] font-mono text-mute">{rel}</code>
+                        </div>
+                        <div className="text-xs text-sec">{item.description}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {assigned.length === 0 ? (
+                            <span className="text-[11px] text-mute">No delegated users (workspace role defaults only)</span>
+                          ) : (
+                            assigned.map((g) => (
+                              <span
+                                key={g.id}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs border border-accent/40 bg-accent/10 text-ink"
+                              >
+                                <button
+                                  type="button"
+                                  className="hover:underline cursor-pointer"
+                                  title="Inspect this user's permissions"
+                                  onClick={() => {
+                                    setSelectedUserId(g.subject_id)
+                                    setSection('by-user')
+                                  }}
+                                >
+                                  {g.subject_name || g.subject_email || g.subject_id}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Revoke ${rel} from ${g.subject_email || g.subject_id}`}
+                                  className="text-mute hover:text-ink cursor-pointer"
+                                  onClick={() => setRevoking(g)}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                      <div className="shrink-0">
+                        <Button
+                          size="xs"
+                          onClick={() => setAddTarget({ relation: rel, label: item.label })}
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            <UserPlus className="w-3 h-3" />
+                            Add user
+                          </span>
+                        </Button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded text-xs font-mono border border-accent/40 bg-accent/10 text-ink">
-                role: {myPermsQ.data.role || 'member'}
-              </span>
-              <span className="px-2 py-0.5 rounded text-xs font-mono border border-line bg-paper text-sec tabular-nums">
-                {myPermsQ.data.permissions.filter((p) => p.allowed).length} / {myPermsQ.data.permissions.length} permissions active
-              </span>
-            </div>
-          </div>
-          <PermissionMatrixTable view={myPermsQ.data} />
+          ))}
         </div>
       )}
 
-      {section === 'users' && canManageGrants && (
+      {/* Direction 2: User -> Permissions */}
+      {activeSection === 'by-user' && canManageGrants && (
         <div className="space-y-4">
           {toggleErr && <Notice tone="warning">{toggleErr}</Notice>}
           <div className="p-3.5 rounded-lg border border-line bg-surface flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-[260px] flex-1">
-              <Field label="Select workspace member">
+              <Field label="Select user to manage permissions">
                 <Select
                   value={effectiveUserId}
                   onChange={setSelectedUserId}
@@ -507,15 +526,36 @@ export default function AccessControl({ bare = false, workspaceId }: { bare?: bo
         </div>
       )}
 
-      {section === 'grants' && (
+      {/* Self-inspection: My permissions */}
+      {activeSection === 'me' && myPermsQ.data && (
+        <div className="space-y-4">
+          <div className="p-3.5 rounded-lg border border-line bg-surface flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-medium text-ink">{myPermsQ.data.name || myPermsQ.data.email || myPermsQ.data.user_id}</div>
+              <div className="text-xs font-mono text-mute">{myPermsQ.data.email || myPermsQ.data.user_id}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded text-xs font-mono border border-accent/40 bg-accent/10 text-ink">
+                role: {myPermsQ.data.role || 'member'}
+              </span>
+              <span className="px-2 py-0.5 rounded text-xs font-mono border border-line bg-paper text-sec tabular-nums">
+                {myPermsQ.data.permissions.filter((p) => p.allowed).length} / {myPermsQ.data.permissions.length} permissions active
+              </span>
+            </div>
+          </div>
+          <PermissionMatrixTable view={myPermsQ.data} />
+        </div>
+      )}
+
+      {/* Grants ledger & Live Simulator */}
+      {activeSection === 'simulator' && (
         <div className="space-y-5">
           {grantsQ.error && <Notice tone="warning">{(grantsQ.error as Error).message}</Notice>}
           {grants.length === 0 && !grantsQ.isLoading ? (
             <EmptyState
               icon={<ShieldCheck className="w-5 h-5" />}
               title="No explicit grants yet"
-              description="Delegate workspace capabilities (such as iam_admin, env_admin, compute_admin) or single-resource permissions."
-              action={canManageGrants ? <Button variant="primary" size="sm" onClick={() => setGrantOpen(true)}>Grant access</Button> : undefined}
+              description="Use By permission, By user, or the Share button on any resource to grant fine-grained access."
             />
           ) : (
             <div className="border border-line rounded-lg overflow-hidden bg-surface">
@@ -609,8 +649,6 @@ export default function AccessControl({ bare = false, workspaceId }: { bare?: bo
                       { value: 'publish', label: 'publish' },
                       { value: 'deploy', label: 'deploy' },
                       { value: 'invoke', label: 'invoke' },
-                      { value: 'manage_secrets', label: 'manage_secrets' },
-                      { value: 'manage_connections', label: 'manage_connections' },
                     ]}
                   />
                 </Field>
@@ -644,7 +682,16 @@ export default function AccessControl({ bare = false, workspaceId }: { bare?: bo
         </div>
       )}
 
-      {grantOpen && <GrantModal workspaceId={wsId} onClose={() => setGrantOpen(false)} />}
+      {addTarget && (
+        <AddUserToPermissionModal
+          workspaceId={wsId}
+          relation={addTarget.relation}
+          permissionLabel={addTarget.label}
+          members={members}
+          existingUserIds={new Set((grantsByRel.get(addTarget.relation) ?? []).map((g) => g.subject_id))}
+          onClose={() => setAddTarget(null)}
+        />
+      )}
 
       {revoking && (
         <Confirm

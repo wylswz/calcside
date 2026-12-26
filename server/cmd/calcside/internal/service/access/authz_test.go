@@ -220,3 +220,75 @@ func TestDelegatedIAMAdminAndSelfPermissionInspection(t *testing.T) {
 		t.Fatalf("app_releaser should be allowed to publish app: %v", err)
 	}
 }
+
+func TestPrivateByDefaultAndResourceSharing(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, "sqlite", storetest.SQLite(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, _ := st.UpsertUserByEmail(ctx, "owner@team.com", "Owner", "")
+	creator, _ := st.UpsertUserByEmail(ctx, "creator@team.com", "Creator", "")
+	peer, _ := st.UpsertUserByEmail(ctx, "peer@team.com", "Peer Editor", "")
+	wsID := store.PersonalWorkspaceID(owner.ID)
+	_ = st.AddMember(ctx, &store.Member{WorkspaceID: wsID, UserID: creator.ID, Role: store.RoleEditor})
+	_ = st.AddMember(ctx, &store.Member{WorkspaceID: wsID, UserID: peer.ID, Role: store.RoleEditor})
+
+	app := &store.Application{
+		ID: store.NewID(store.PrefixApplication), WorkspaceID: wsID, UserID: creator.ID,
+		Name: "private-draft", Version: 1,
+		Sections: []store.ApplicationSection{{ID: "main", Code: "def main(input): return input"}},
+		Spec:     json.RawMessage(`{}`),
+	}
+	if err := st.CreateApplication(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+
+	checker := access.New(st)
+	creatorActor := service.Actor{UserID: creator.ID, WorkspaceID: wsID, Kind: types.AuthSession}
+	peerActor := service.Actor{UserID: peer.ID, WorkspaceID: wsID, Kind: types.AuthSession}
+	appRes := authz.Resource{Type: authz.ResourceApplication, ID: app.ID}
+
+	// 1. Private by default: creator sees it, peer editor does NOT!
+	sh, err := checker.GetResourceSharing(ctx, creatorActor, authz.ResourceApplication, app.ID)
+	if err != nil || sh.Visibility != store.VisibilityPrivate {
+		t.Fatalf("expected private default visibility, got %+v err=%v", sh, err)
+	}
+	if ok, _ := checker.Can(ctx, creatorActor, appRes, authz.PermView); !ok {
+		t.Fatalf("creator must see their own private app")
+	}
+	if ok, _ := checker.Can(ctx, peerActor, appRes, authz.PermView); ok {
+		t.Fatalf("peer editor must NOT see creator's private app by default")
+	}
+
+	// 2. Creator explicitly shares app with peer as app_invoker -> peer can view & invoke, NOT delete.
+	g, err := checker.ShareResource(ctx, creatorActor, authz.ResourceApplication, app.ID, "app_invoker", peer.ID, "")
+	if err != nil {
+		t.Fatalf("ShareResource: %v", err)
+	}
+	if ok, _ := checker.Can(ctx, peerActor, appRes, authz.PermInvoke); !ok {
+		t.Fatalf("shared peer should be able to invoke")
+	}
+	if ok, _ := checker.Can(ctx, peerActor, appRes, authz.PermDelete); ok {
+		t.Fatalf("app_invoker share must NOT grant delete")
+	}
+
+	// 3. Revoke share -> peer loses access again.
+	if err := checker.RevokeResourceShare(ctx, creatorActor, authz.ResourceApplication, app.ID, g.ID); err != nil {
+		t.Fatalf("RevokeResourceShare: %v", err)
+	}
+	if ok, _ := checker.Can(ctx, peerActor, appRes, authz.PermView); ok {
+		t.Fatalf("revoked peer should lose access to private app")
+	}
+
+	// 4. Creator opens visibility to workspace -> peer editor now sees and can configure it!
+	sh2, err := checker.SetResourceVisibility(ctx, creatorActor, authz.ResourceApplication, app.ID, store.VisibilityWorkspace)
+	if err != nil || sh2.Visibility != store.VisibilityWorkspace {
+		t.Fatalf("SetResourceVisibility workspace: %+v err=%v", sh2, err)
+	}
+	if ok, _ := checker.Can(ctx, peerActor, appRes, authz.PermConfigure); !ok {
+		t.Fatalf("peer editor should be able to access workspace-open app")
+	}
+}

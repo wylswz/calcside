@@ -189,4 +189,76 @@ func (d Deps) registerAuthzRoutes(r *gin.Engine) {
 		}
 		c.Status(http.StatusNoContent)
 	})
+
+	// Unified per-resource visibility (private by default | workspace | public) & user sharing.
+	r.GET("/api/v1/resources/:type/:id/sharing", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		v, err := d.Access.GetResourceSharing(c.Request.Context(), actorOf(p), c.Param("type"), c.Param("id"))
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusOK, v}.write(c.Writer)
+	})
+
+	r.PUT("/api/v1/resources/:type/:id/visibility", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		var body struct {
+			Visibility string `json:"visibility"`
+		}
+		if err := json.NewDecoder(c.Request.Body).Decode(&body); err != nil {
+			writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "invalid JSON body")
+			return
+		}
+		v, err := d.Access.SetResourceVisibility(c.Request.Context(), actorOf(p), c.Param("type"), c.Param("id"), body.Visibility)
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusOK, v}.write(c.Writer)
+	})
+
+	r.POST("/api/v1/resources/:type/:id/shares", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		var body struct {
+			Relation     string `json:"relation"`
+			SubjectID    string `json:"subject_id"`
+			SubjectEmail string `json:"subject_email"`
+		}
+		if err := json.NewDecoder(c.Request.Body).Decode(&body); err != nil {
+			writeErr(c.Writer, http.StatusBadRequest, types.ErrCodeBadRequest, "invalid JSON body")
+			return
+		}
+		g, err := d.Access.ShareResource(c.Request.Context(), actorOf(p), c.Param("type"), c.Param("id"), body.Relation, body.SubjectID, body.SubjectEmail)
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusCreated, g}.write(c.Writer)
+	})
+
+	r.DELETE("/api/v1/resources/:type/:id/shares/:grantId", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		if err := d.Access.RevokeResourceShare(c.Request.Context(), actorOf(p), c.Param("type"), c.Param("id"), c.Param("grantId")); err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
 }

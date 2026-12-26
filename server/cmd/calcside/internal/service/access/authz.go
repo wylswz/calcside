@@ -474,3 +474,265 @@ func newGrantID() string {
 	_, _ = rand.Read(b[:])
 	return "grt_" + hex.EncodeToString(b[:])
 }
+
+// ResourceSharingView describes who owns a resource, its visibility
+// (private by default | workspace | public), and who has explicit grants.
+type ResourceSharingView struct {
+	ResourceType     string      `json:"resource_type"`
+	ResourceID       string      `json:"resource_id"`
+	WorkspaceID      string      `json:"workspace_id"`
+	OwnerID          string      `json:"owner_id"`
+	Visibility       string      `json:"visibility"`
+	CanManageSharing bool        `json:"can_manage_sharing"`
+	Grants           []GrantView `json:"grants"`
+}
+
+func (c *Checker) resolveResourceMeta(ctx context.Context, resType, resID string) (wsID, ownerID string, err error) {
+	switch resType {
+	case authz.ResourceApplication:
+		app, err := c.st.GetApplication(ctx, resID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "", "", service.NotFound("application not found")
+			}
+			return "", "", service.Internal(err)
+		}
+		return app.WorkspaceID, app.UserID, nil
+	case authz.ResourceInstance:
+		in, err := c.st.GetInstance(ctx, resID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "", "", service.NotFound("instance not found")
+			}
+			return "", "", service.Internal(err)
+		}
+		return in.WorkspaceID, in.UserID, nil
+	case authz.ResourceEnvironment:
+		env, err := c.st.GetEnvironment(ctx, resID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "", "", service.NotFound("environment not found")
+			}
+			return "", "", service.Internal(err)
+		}
+		return env.WorkspaceID, "", nil
+	case authz.ResourceConnection:
+		conn, err := c.st.GetExtensionConnection(ctx, resID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "", "", service.NotFound("connection not found")
+			}
+			return "", "", service.Internal(err)
+		}
+		return conn.WorkspaceID, conn.UserID, nil
+	case authz.ResourceSecret:
+		sec, err := c.st.GetSecret(ctx, resID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "", "", service.NotFound("secret not found")
+			}
+			return "", "", service.Internal(err)
+		}
+		return sec.WorkspaceID, sec.UserID, nil
+	default:
+		return "", "", service.BadRequest("unsupported shareable resource type %q", resType)
+	}
+}
+
+func (c *Checker) canManageResourceSharing(ctx context.Context, a service.Actor, wsID, ownerID string) bool {
+	if a.UserID != "" && ownerID != "" && a.UserID == ownerID {
+		return true
+	}
+	ok, _ := c.Can(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermManageGrants)
+	return ok
+}
+
+// GetResourceSharing returns visibility (private by default) and explicit
+// shares for a resource.
+func (c *Checker) GetResourceSharing(ctx context.Context, a service.Actor, resType, resID string) (*ResourceSharingView, error) {
+	wsID, ownerID, err := c.resolveResourceMeta(ctx, resType, resID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Authorize(ctx, a, authz.Resource{Type: resType, ID: resID}, authz.PermView, service.NotFound("resource not found")); err != nil {
+		return nil, err
+	}
+	vis := store.VisibilityPrivate
+	if rv, verr := c.st.GetResourceVisibility(ctx, resType, resID); verr == nil && rv != nil && rv.Visibility != "" {
+		vis = rv.Visibility
+		if rv.OwnerID != "" {
+			ownerID = rv.OwnerID
+		}
+	}
+	rows, err := c.st.ListResourceGrantsByResource(ctx, resType, resID)
+	if err != nil {
+		return nil, service.Internal(err)
+	}
+	grants := make([]GrantView, 0, len(rows))
+	for _, r := range rows {
+		gv := GrantView{ResourceGrant: r}
+		if u, uerr := c.st.GetUser(ctx, r.SubjectID); uerr == nil && u != nil {
+			gv.SubjectEmail = u.Email
+			gv.SubjectName = u.Name
+		}
+		grants = append(grants, gv)
+	}
+	return &ResourceSharingView{
+		ResourceType:     resType,
+		ResourceID:       resID,
+		WorkspaceID:      wsID,
+		OwnerID:          ownerID,
+		Visibility:       vis,
+		CanManageSharing: c.canManageResourceSharing(ctx, a, wsID, ownerID),
+		Grants:           grants,
+	}, nil
+}
+
+// SetResourceVisibility updates a resource's visibility (private | workspace | public).
+// Allowed for the resource's creator or anyone holding workspace:manage_grants.
+func (c *Checker) SetResourceVisibility(ctx context.Context, a service.Actor, resType, resID, visibility string) (*ResourceSharingView, error) {
+	wsID, ownerID, err := c.resolveResourceMeta(ctx, resType, resID)
+	if err != nil {
+		return nil, err
+	}
+	if !c.canManageResourceSharing(ctx, a, wsID, ownerID) {
+		return nil, service.Forbidden("only the resource owner or a permissions admin can change visibility")
+	}
+	vis := strings.ToLower(strings.TrimSpace(visibility))
+	if vis != store.VisibilityPrivate && vis != store.VisibilityWorkspace && vis != store.VisibilityPublic {
+		return nil, service.BadRequest("visibility must be private, workspace, or public")
+	}
+	if ownerID == "" {
+		ownerID = a.UserID
+	}
+	if err := c.st.UpsertResourceVisibility(ctx, &store.ResourceVisibility{
+		ResourceType: resType,
+		ResourceID:   resID,
+		WorkspaceID:  wsID,
+		OwnerID:      ownerID,
+		Visibility:   vis,
+		UpdatedAt:    time.Now().UTC(),
+	}); err != nil {
+		return nil, service.Internal(err)
+	}
+	// Mirror workspace_open relation to SpiceDB when opening/closing workspace access.
+	op := authz.OpDelete
+	if vis == store.VisibilityWorkspace || vis == store.VisibilityPublic {
+		op = authz.OpTouch
+	}
+	_ = c.Engine().WriteRelationships(ctx, []authz.RelationshipUpdate{{
+		Op: op,
+		Relationship: authz.Relationship{
+			Resource: authz.Resource{Type: resType, ID: resID},
+			Relation: "workspace",
+			Subject:  authz.Subject{Type: authz.ResourceWorkspace, ID: wsID},
+		},
+	}})
+	return c.GetResourceSharing(ctx, a, resType, resID)
+}
+
+// ShareResource grants a specific user access to a resource. Allowed for
+// the resource's creator or anyone holding workspace:manage_grants.
+func (c *Checker) ShareResource(ctx context.Context, a service.Actor, resType, resID, relation, subjectID, subjectEmail string) (*GrantView, error) {
+	wsID, ownerID, err := c.resolveResourceMeta(ctx, resType, resID)
+	if err != nil {
+		return nil, err
+	}
+	if !c.canManageResourceSharing(ctx, a, wsID, ownerID) {
+		return nil, service.Forbidden("only the resource owner or a permissions admin can share this resource")
+	}
+	rel := strings.ToLower(strings.TrimSpace(relation))
+	if !authz.ValidRelationForResource(resType, rel) {
+		return nil, service.BadRequest("invalid relation %q for resource type %q", rel, resType)
+	}
+	sid := strings.TrimSpace(subjectID)
+	var subjectUser *store.User
+	if sid == "" && strings.TrimSpace(subjectEmail) != "" {
+		u, err := c.st.GetUserByEmail(ctx, strings.TrimSpace(subjectEmail))
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, service.BadRequest("user not found for email %q", subjectEmail)
+			}
+			return nil, service.Internal(err)
+		}
+		subjectUser = u
+		sid = u.ID
+	} else if sid != "" {
+		u, err := c.st.GetUser(ctx, sid)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, service.BadRequest("subject user not found")
+			}
+			return nil, service.Internal(err)
+		}
+		subjectUser = u
+	} else {
+		return nil, service.BadRequest("subject_id or subject_email is required")
+	}
+
+	g := &store.ResourceGrant{
+		ID:           newGrantID(),
+		WorkspaceID:  wsID,
+		ResourceType: resType,
+		ResourceID:   resID,
+		Relation:     rel,
+		SubjectID:    sid,
+		GrantedBy:    a.UserID,
+		CreatedAt:    time.Now().UTC(),
+	}
+	if err := c.st.CreateResourceGrant(ctx, g); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return nil, service.Conflict("share already exists")
+		}
+		return nil, service.Internal(err)
+	}
+	if err := c.Engine().WriteRelationships(ctx, []authz.RelationshipUpdate{{
+		Op: authz.OpTouch,
+		Relationship: authz.Relationship{
+			Resource: authz.Resource{Type: resType, ID: resID},
+			Relation: rel,
+			Subject:  authz.UserSubject(sid),
+		},
+	}}); err != nil {
+		_ = c.st.DeleteResourceGrant(ctx, g.ID)
+		return nil, service.Internal(err)
+	}
+	gv := &GrantView{ResourceGrant: g}
+	if subjectUser != nil {
+		gv.SubjectEmail = subjectUser.Email
+		gv.SubjectName = subjectUser.Name
+	}
+	return gv, nil
+}
+
+// RevokeResourceShare removes a user's share on a resource.
+func (c *Checker) RevokeResourceShare(ctx context.Context, a service.Actor, resType, resID, grantID string) error {
+	wsID, ownerID, err := c.resolveResourceMeta(ctx, resType, resID)
+	if err != nil {
+		return err
+	}
+	if !c.canManageResourceSharing(ctx, a, wsID, ownerID) {
+		return service.Forbidden("only the resource owner or a permissions admin can revoke shares")
+	}
+	g, err := c.st.GetResourceGrant(ctx, grantID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return service.NotFound("share not found")
+		}
+		return service.Internal(err)
+	}
+	if g.ResourceType != resType || g.ResourceID != resID {
+		return service.NotFound("share not found")
+	}
+	if err := c.Engine().WriteRelationships(ctx, []authz.RelationshipUpdate{{
+		Op: authz.OpDelete,
+		Relationship: authz.Relationship{
+			Resource: authz.Resource{Type: g.ResourceType, ID: g.ResourceID},
+			Relation: g.Relation,
+			Subject:  authz.UserSubject(g.SubjectID),
+		},
+	}}); err != nil {
+		return service.Internal(err)
+	}
+	return c.st.DeleteResourceGrant(ctx, g.ID)
+}

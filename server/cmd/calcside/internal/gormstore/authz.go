@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"calcside/internal/store"
 )
@@ -121,4 +122,48 @@ func (d *sqlDB) DeleteResourceGrant(ctx context.Context, id string) error {
 		return store.ErrNotFound
 	}
 	return nil
+}
+
+type resourceVisibilityRow struct {
+	ResourceType string    `gorm:"primaryKey;column:resource_type"`
+	ResourceID   string    `gorm:"primaryKey;column:resource_id"`
+	WorkspaceID  string    `gorm:"column:workspace_id"`
+	OwnerID      string    `gorm:"column:owner_id"`
+	Visibility   string    `gorm:"column:visibility"`
+	UpdatedAt    time.Time `gorm:"column:updated_at"`
+}
+
+func (resourceVisibilityRow) TableName() string { return "resource_visibility" }
+
+func (d *sqlDB) GetResourceVisibility(ctx context.Context, resourceType, resourceID string) (*store.ResourceVisibility, error) {
+	var row resourceVisibilityRow
+	if err := d.g.WithContext(ctx).First(&row, "resource_type = ? AND resource_id = ?", resourceType, resourceID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, store.ErrNotFound
+		}
+		return nil, err
+	}
+	return &store.ResourceVisibility{
+		ResourceType: row.ResourceType,
+		ResourceID:   row.ResourceID,
+		WorkspaceID:  row.WorkspaceID,
+		OwnerID:      row.OwnerID,
+		Visibility:   row.Visibility,
+		UpdatedAt:    row.UpdatedAt,
+	}, nil
+}
+
+func (d *sqlDB) UpsertResourceVisibility(ctx context.Context, v *store.ResourceVisibility) error {
+	row := resourceVisibilityRow{
+		ResourceType: v.ResourceType,
+		ResourceID:   v.ResourceID,
+		WorkspaceID:  v.WorkspaceID,
+		OwnerID:      v.OwnerID,
+		Visibility:   v.Visibility,
+		UpdatedAt:    v.UpdatedAt,
+	}
+	return d.g.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "resource_type"}, {Name: "resource_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"owner_id", "visibility", "updated_at"}),
+	}).Create(&row).Error
 }
