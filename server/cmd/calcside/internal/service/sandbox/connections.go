@@ -26,6 +26,14 @@ func connSecretName(alias, field string) string {
 	return "EXT_CONN_" + strings.ToUpper(hex.EncodeToString(sum[:24]))
 }
 
+// ResolveSpecConnections resolves all capabilities.ext.<alias>.connection
+// secrets from a published/pinned spec for replica preparation.
+func ResolveSpecConnections(ctx context.Context, resolver ConnectionResolver, wsID string, raw []byte) ([]runtime.Secret, error) {
+	s := &Service{connections: resolver}
+	_, secs, err := s.applyConnections(ctx, wsID, raw, true)
+	return secs, err
+}
+
 // applyConnections inspects capabilities.ext[alias].connection references,
 // validates that each connection matches the extension's family, merges
 // non-secret config defaults, injects deterministic {{secrets.EXT_CONN_...}}

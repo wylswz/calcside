@@ -17,6 +17,7 @@ import (
 	"calcside/cmd/calcside/internal/service/llmprovider"
 	"calcside/cmd/calcside/internal/service/policy"
 	"calcside/cmd/calcside/internal/service/sandbox"
+	"calcside/cmd/calcside/internal/service/trigger"
 	"calcside/cmd/calcside/internal/service/vault"
 	"calcside/cmd/calcside/internal/service/workspace"
 	"context"
@@ -86,6 +87,21 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	catalogService := catalog.New(registry, catalogProvider)
 	workspaceService := workspace.New(store, checker)
 	llmproviderService := llmprovider.New(store, checker, repository)
+	runService, err := provideRunService(store, runtime, sandboxService, checker, recorder, cipher, cfg)
+	if err != nil {
+		cleanup3()
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	applicationService, err := provideApplicationService(store, runtime, sandboxService, checker, recorder, cfg, runService)
+	if err != nil {
+		cleanup3()
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	triggerService := trigger.New(store, checker, cipher, applicationService)
 	authService, cleanup4 := provideAuth(cfg, store)
 	basicLogin, err := provideBasic(ctx, cfg, authService)
 	if err != nil {
@@ -113,24 +129,6 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		return nil, nil, err
 	}
 	string2 := cfg.ConsoleOrigin
-	runService, err := provideRunService(store, runtime, sandboxService, checker, recorder, cipher, cfg)
-	if err != nil {
-		cleanup5()
-		cleanup4()
-		cleanup3()
-		cleanup2()
-		cleanup()
-		return nil, nil, err
-	}
-	applicationService, err := provideApplicationService(store, runtime, sandboxService, checker, recorder, cfg, runService)
-	if err != nil {
-		cleanup5()
-		cleanup4()
-		cleanup3()
-		cleanup2()
-		cleanup()
-		return nil, nil, err
-	}
 	moduleService, err := provideModuleService(store, checker, registry, repository, sandboxService)
 	if err != nil {
 		cleanup5()
@@ -152,6 +150,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		Access:        checker,
 		LLMProvider:   llmproviderService,
 		Connection:    connectionService,
+		Trigger:       triggerService,
 		Auth:          authService,
 		Basic:         basicLogin,
 		Web:           fs,
@@ -172,7 +171,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		cleanup()
 		return nil, nil, err
 	}
-	servingService, err := provideServingService(store, service, v, scheduler)
+	servingService, err := provideServingService(store, service, connectionService, v, scheduler)
 	if err != nil {
 		cleanup5()
 		cleanup4()

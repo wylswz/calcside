@@ -51,6 +51,8 @@ const (
 	PrefixPolicy      IDPrefix = "pol_"
 	PrefixLLMProvider IDPrefix = "llmp_"
 	PrefixConnection  IDPrefix = "conn_"
+	PrefixTrigger     IDPrefix = "trg_"
+	PrefixDelivery    IDPrefix = "tdv_"
 	PrefixAudit       IDPrefix = "aud_"
 	PrefixSecret      IDPrefix = "sec_"
 )
@@ -369,6 +371,40 @@ type Policy struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// ApplicationTrigger binds an external event source (webhook or
+// subscription/polling) to an application's live release.
+type ApplicationTrigger struct {
+	ID              string          `json:"id"`
+	WorkspaceID     string          `json:"-"`
+	ApplicationID   string          `json:"application_id"`
+	UserID          string          `json:"user_id"`
+	Name            string          `json:"name"`
+	Provider        string          `json:"provider"`
+	Mode            string          `json:"mode"`
+	ConnectionID    string          `json:"connection_id,omitempty"`
+	Config          json.RawMessage `json:"config"`
+	EncryptedSecret []byte          `json:"-"`
+	Cursor          string          `json:"cursor,omitempty"`
+	Enabled         bool            `json:"enabled"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+// TriggerDelivery records one inbound event received by a trigger and its
+// dispatch outcome (including idempotency deduplication and run_id).
+type TriggerDelivery struct {
+	ID            string    `json:"id"`
+	TriggerID     string    `json:"trigger_id"`
+	WorkspaceID   string    `json:"-"`
+	ApplicationID string    `json:"application_id"`
+	DeliveryID    string    `json:"delivery_id"`
+	EventType     string    `json:"event_type"`
+	Status        string    `json:"status"`
+	RunID         string    `json:"run_id,omitempty"`
+	ErrorMessage  string    `json:"error_message,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 // ExtensionConnection is a workspace-scoped named credential and
 // configuration binding for one extension (e.g. github-prod, slack-ops).
 // Secret values are stored encrypted and never returned in API responses.
@@ -542,6 +578,16 @@ type Store interface {
 	ListExtensionConnections(ctx context.Context, workspaceID, extensionFamily string) ([]*ExtensionConnection, error)
 	UpdateExtensionConnection(ctx context.Context, c *ExtensionConnection) error
 	DeleteExtensionConnection(ctx context.Context, id string) error
+
+	CreateApplicationTrigger(ctx context.Context, t *ApplicationTrigger) error
+	GetApplicationTrigger(ctx context.Context, id string) (*ApplicationTrigger, error)
+	ListApplicationTriggers(ctx context.Context, workspaceID, applicationID string) ([]*ApplicationTrigger, error)
+	UpdateApplicationTrigger(ctx context.Context, t *ApplicationTrigger) error
+	DeleteApplicationTrigger(ctx context.Context, id string) error
+
+	RecordTriggerDelivery(ctx context.Context, d *TriggerDelivery) error
+	UpdateTriggerDelivery(ctx context.Context, id, status, runID, errMsg string) error
+	ListTriggerDeliveries(ctx context.Context, triggerID string, limit int) ([]*TriggerDelivery, error)
 
 	CreateSecret(ctx context.Context, s *Secret) error
 	GetSecret(ctx context.Context, id string) (*Secret, error)
