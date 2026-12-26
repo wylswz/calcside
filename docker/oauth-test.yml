@@ -1,0 +1,40 @@
+# Local third-party open-source OAuth 2.0 server for testing Calcside
+# extension OAuth flows end-to-end (authorize -> callback -> token exchange
+# -> refresh_token).
+#
+# Usage:
+#   docker compose -f docker/oauth-test.yml up -d
+#
+# Then configure an OAuth2 extension connection in Calcside with:
+#   Authorization URL: http://localhost:8099/default/authorize
+#   Token URL:         http://localhost:8099/default/token
+#   Client ID:         calcside-dev
+#   Client Secret:     calcside-dev-secret
+#   Redirect URL:      <copied from Calcside Connections UI>
+services:
+  mock-oauth2:
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    ports:
+      - "8099:8080"
+    environment:
+      JSON_CONFIG: |
+        {
+          "interactiveLogin": true,
+          "httpServer": "NettyWrapper",
+          "tokenCallbacks": [
+            {
+              "issuerId": "default",
+              "tokenExpiry": 120,
+              "requestMappings": [
+                {
+                  "requestParam": "scope",
+                  "match": "*",
+                  "claims": {
+                    "sub": "dev-user",
+                    "scope": "repo read:user"
+                  }
+                }
+              ]
+            }
+          ]
+        }

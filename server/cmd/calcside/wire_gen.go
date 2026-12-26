@@ -112,6 +112,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		cleanup()
 		return nil, nil, err
 	}
+	string2 := cfg.ConsoleOrigin
 	runService, err := provideRunService(store, runtime, sandboxService, checker, recorder, cipher, cfg)
 	if err != nil {
 		cleanup5()
@@ -141,25 +142,26 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 	}
 	renderer := provideRenderClient(cfg)
 	deps := api.Deps{
-		IAM:         iamService,
-		Vault:       service,
-		Policy:      policyService,
-		Audit:       auditService,
-		Catalog:     catalogService,
-		Sandbox:     sandboxService,
-		Workspace:   workspaceService,
-		Access:      checker,
-		LLMProvider: llmproviderService,
-		Connection:  connectionService,
-		Auth:        authService,
-		Basic:       basicLogin,
-		Web:         fs,
-		Anonymous:   user,
-		Previews:    artifactPreviews,
-		Application: applicationService,
-		Run:         runService,
-		Module:      moduleService,
-		Render:      renderer,
+		IAM:           iamService,
+		Vault:         service,
+		Policy:        policyService,
+		Audit:         auditService,
+		Catalog:       catalogService,
+		Sandbox:       sandboxService,
+		Workspace:     workspaceService,
+		Access:        checker,
+		LLMProvider:   llmproviderService,
+		Connection:    connectionService,
+		Auth:          authService,
+		Basic:         basicLogin,
+		Web:           fs,
+		Anonymous:     user,
+		Previews:      artifactPreviews,
+		ConsoleOrigin: string2,
+		Application:   applicationService,
+		Run:           runService,
+		Module:        moduleService,
+		Render:        renderer,
 	}
 	googleFlow, err := provideGoogle(ctx, cfg)
 	if err != nil {

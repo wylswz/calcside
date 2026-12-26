@@ -302,3 +302,8 @@ config:
     type: int
     doc: Maximum file size returned by get_file
     default: 262144
+oauth:
+  authorization_url: https://github.com/login/oauth/authorize
+  token_url: https://github.com/login/oauth/access_token
+  default_scopes: [repo, read:user]
+  token_field: token

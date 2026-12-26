@@ -43,20 +43,21 @@ const maxBodyBytes = 1 << 20
 
 // Deps wires the API.
 type Deps struct {
-	IAM         *iam.Service
-	Vault       *vault.Service
-	Policy      *policysvc.Service
-	LLMProvider *llmprovidersvc.Service
-	Connection  *connectionsvc.Service
-	Audit       *auditsvc.Service
-	Catalog     *catalog.Service
-	Sandbox     *sandbox.Service
-	Application *application.Service
-	Module      *modsvc.Service
-	Run         *runsvc.Service
-	Workspace   *workspacesvc.Service
-	Access      *access.Checker
-	Previews    *ArtifactPreviews
+	IAM           *iam.Service
+	Vault         *vault.Service
+	Policy        *policysvc.Service
+	LLMProvider   *llmprovidersvc.Service
+	Connection    *connectionsvc.Service
+	Audit         *auditsvc.Service
+	Catalog       *catalog.Service
+	Sandbox       *sandbox.Service
+	Application   *application.Service
+	Module        *modsvc.Service
+	Run           *runsvc.Service
+	Workspace     *workspacesvc.Service
+	Access        *access.Checker
+	Previews      *ArtifactPreviews
+	ConsoleOrigin string
 	// Render is the optional calcside-render client for MCP images
 	// (EP-0024); nil disables image output.
 	Render mcpapi.Renderer
@@ -238,6 +239,7 @@ func Handler(d Deps) http.Handler {
 	if d.Basic != nil {
 		raw.POST("/basic/login", gin.WrapH(d.Basic))
 	}
+	d.registerConnectionOAuthRoutes(r)
 
 	// MCP: resolve the principal without rejecting (the handler maps
 	// 401/403); no session middleware means no CSRF surface.

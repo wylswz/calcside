@@ -125,3 +125,13 @@ The system SHALL provide workspace-scoped extension connections under `/api/v1/c
 - **GIVEN** a workspace connection `github-prod` configured for `contrib/github@0.2.0` with a sealed `token`
 - **WHEN** an instance spec configures `capabilities.ext.github` with `connection: "github-prod"`
 - **THEN** the runtime receives the decrypted token scoped to the connection's `allowed_domains` and the persisted spec contains no plaintext
+
+### Requirement: Extension connections support OAuth 2.0 authorization and refresh
+
+The system SHALL allow extension manifests to declare optional `oauth` metadata and SHALL support `auth_type: oauth2` connections using Authorization Code + PKCE. Exchanged access and refresh tokens SHALL be stored encrypted in the connection and automatically refreshed with concurrency protection before expiry during runtime credential resolution.
+
+#### Scenario: An OAuth connection refreshes an expiring token once under concurrency
+
+- **GIVEN** an authorized OAuth 2.0 connection whose access token is within the refresh window
+- **WHEN** concurrent runtime requests resolve that connection
+- **THEN** the refresh token is exchanged once and all callers receive the fresh access token

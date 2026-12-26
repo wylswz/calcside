@@ -10,10 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
@@ -33,25 +36,43 @@ type ExtPinner interface {
 }
 
 type Service struct {
-	st     store.Store
-	access *access.Checker
-	cipher *vaultcipher.Cipher
-	pinner ExtPinner
+	st          store.Store
+	access      *access.Checker
+	cipher      *vaultcipher.Cipher
+	pinner      ExtPinner
+	httpClient  *http.Client
+	now         func() time.Time
+	refreshMu   sync.Mutex
+	refreshLock map[string]*sync.Mutex
 }
 
 func New(st store.Store, ac *access.Checker, cipher *vaultcipher.Cipher, pinner ExtPinner) *Service {
-	return &Service{st: st, access: ac, cipher: cipher, pinner: pinner}
+	return &Service{
+		st:          st,
+		access:      ac,
+		cipher:      cipher,
+		pinner:      pinner,
+		httpClient:  &http.Client{Timeout: 15 * time.Second},
+		now:         time.Now,
+		refreshLock: map[string]*sync.Mutex{},
+	}
 }
 
 // WithStore returns a shallow clone bound to a transaction store.
 func (s *Service) WithStore(st store.Store, pinner ExtPinner) *Service {
-	cp := *s
-	cp.st = st
-	cp.access = access.New(st)
+	cp := &Service{
+		st:          st,
+		access:      access.New(st),
+		cipher:      s.cipher,
+		pinner:      s.pinner,
+		httpClient:  s.httpClient,
+		now:         s.now,
+		refreshLock: map[string]*sync.Mutex{},
+	}
 	if pinner != nil {
 		cp.pinner = pinner
 	}
-	return &cp
+	return cp
 }
 
 type CreateRequest struct {
@@ -130,7 +151,7 @@ func (s *Service) Create(ctx context.Context, a service.Actor, req CreateRequest
 	if err != nil {
 		return nil, err
 	}
-	nonSecretCfg, secretVals, secretFields, domains, err := s.preparePayload(manifest, req.Config, req.Secrets, nil, req.AllowedDomains)
+	nonSecretCfg, secretVals, secretFields, domains, err := s.preparePayload(manifest, authType, req.Config, req.Secrets, nil, req.AllowedDomains)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +223,7 @@ func (s *Service) Update(ctx context.Context, a service.Actor, id string, req Up
 	if req.AllowedDomains != nil {
 		domainsIn = *req.AllowedDomains
 	}
-	nonSecretCfg, secretVals, secretFields, domains, err := s.preparePayload(manifest, rawCfg, req.Secrets, existingSecrets, domainsIn)
+	nonSecretCfg, secretVals, secretFields, domains, err := s.preparePayload(manifest, c.AuthType, rawCfg, req.Secrets, existingSecrets, domainsIn)
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +288,11 @@ func (s *Service) ResolveByName(ctx context.Context, wsID, name string, decrypt 
 		if err != nil {
 			return nil, err
 		}
+		if c.AuthType == "oauth2" {
+			if err := s.maybeRefreshOAuth(ctx, c, cfg, opened); err != nil {
+				return nil, err
+			}
+		}
 		res.Secrets = opened
 	}
 	return res, nil
@@ -290,7 +316,24 @@ func (s *Service) inspectExtension(ctx context.Context, source, sum string) (str
 	return canonical, pinned, m, nil
 }
 
-func (s *Service) preparePayload(m *capext.CapabilityManifest, rawCfg json.RawMessage, incomingSecrets, existingSecrets map[string]string, allowedDomains []string) (map[string]any, map[string]string, []string, []string, error) {
+var oauthConfigKeys = map[string]bool{
+	"oauth_authorization_url": true,
+	"oauth_token_url":         true,
+	"oauth_scopes":            true,
+	"oauth_token_field":       true,
+	"oauth_status":            true,
+	"oauth_expires_at":        true,
+	"oauth_granted_scopes":    true,
+}
+
+var oauthSecretKeys = map[string]bool{
+	"oauth_client_id":     true,
+	"oauth_client_secret": true,
+	"oauth_access_token":  true,
+	"oauth_refresh_token": true,
+}
+
+func (s *Service) preparePayload(m *capext.CapabilityManifest, authType string, rawCfg json.RawMessage, incomingSecrets, existingSecrets map[string]string, allowedDomains []string) (map[string]any, map[string]string, []string, []string, error) {
 	cfgIn := map[string]any{}
 	if len(rawCfg) > 0 && string(rawCfg) != "null" {
 		if err := json.Unmarshal(rawCfg, &cfgIn); err != nil {
@@ -303,6 +346,10 @@ func (s *Service) preparePayload(m *capext.CapabilityManifest, rawCfg json.RawMe
 	}
 	nonSecret := map[string]any{}
 	for k, v := range cfgIn {
+		if authType == "oauth2" && oauthConfigKeys[k] {
+			nonSecret[k] = v
+			continue
+		}
 		cf, ok := fieldByName[k]
 		if !ok {
 			return nil, nil, nil, nil, service.BadRequest("unknown config field %q for extension %s", k, m.Name)
@@ -312,15 +359,45 @@ func (s *Service) preparePayload(m *capext.CapabilityManifest, rawCfg json.RawMe
 		}
 		nonSecret[k] = v
 	}
+	if authType == "oauth2" {
+		if m.OAuth != nil {
+			if _, ok := nonSecret["oauth_authorization_url"]; !ok && m.OAuth.AuthorizationURL != "" {
+				nonSecret["oauth_authorization_url"] = m.OAuth.AuthorizationURL
+			}
+			if _, ok := nonSecret["oauth_token_url"]; !ok && m.OAuth.TokenURL != "" {
+				nonSecret["oauth_token_url"] = m.OAuth.TokenURL
+			}
+			if _, ok := nonSecret["oauth_scopes"]; !ok && len(m.OAuth.DefaultScopes) > 0 {
+				nonSecret["oauth_scopes"] = strings.Join(m.OAuth.DefaultScopes, " ")
+			}
+			if _, ok := nonSecret["oauth_token_field"]; !ok && m.OAuth.TokenField != "" {
+				nonSecret["oauth_token_field"] = m.OAuth.TokenField
+			}
+		}
+		if _, ok := nonSecret["oauth_token_field"]; !ok {
+			nonSecret["oauth_token_field"] = "token"
+		}
+		if _, ok := nonSecret["oauth_status"]; !ok {
+			nonSecret["oauth_status"] = "pending"
+		}
+	}
 	mergedSecrets := map[string]string{}
 	for k, v := range existingSecrets {
-		if cf, ok := fieldByName[k]; ok && cf.Type == "secret" && v != "" {
+		if v == "" {
+			continue
+		}
+		if authType == "oauth2" && oauthSecretKeys[k] {
+			mergedSecrets[k] = v
+			continue
+		}
+		if cf, ok := fieldByName[k]; ok && cf.Type == "secret" {
 			mergedSecrets[k] = v
 		}
 	}
 	for k, v := range incomingSecrets {
+		isOAuthSec := authType == "oauth2" && oauthSecretKeys[k]
 		cf, ok := fieldByName[k]
-		if !ok || cf.Type != "secret" {
+		if !isOAuthSec && (!ok || cf.Type != "secret") {
 			return nil, nil, nil, nil, service.BadRequest("field %q is not a secret config field for extension %s", k, m.Name)
 		}
 		if len(v) > secrets.MaxValueBytes {
@@ -332,8 +409,14 @@ func (s *Service) preparePayload(m *capext.CapabilityManifest, rawCfg json.RawMe
 			mergedSecrets[k] = v
 		}
 	}
+	// Only expose non-internal extension secret fields in SecretFields
+	// so sandbox injection binds the extension's actual secret fields
+	// (never oauth_client_secret / oauth_refresh_token).
 	secretFields := make([]string, 0, len(mergedSecrets))
 	for k := range mergedSecrets {
+		if oauthSecretKeys[k] {
+			continue
+		}
 		secretFields = append(secretFields, k)
 	}
 	sort.Strings(secretFields)
