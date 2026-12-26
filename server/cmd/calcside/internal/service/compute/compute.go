@@ -15,6 +15,7 @@ import (
 
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
+	"calcside/internal/authz"
 	"calcside/internal/engine"
 	"calcside/internal/store"
 	"calcside/internal/types"
@@ -187,7 +188,7 @@ func (s *Service) ListEnvironments(ctx context.Context, a service.Actor, workspa
 
 // CreateEnvironment creates a new environment in a workspace.
 func (s *Service) CreateEnvironment(ctx context.Context, a service.Actor, in CreateEnvironmentInput) (*store.Environment, error) {
-	if err := s.access.Workspace(ctx, a, in.WorkspaceID, access.Configure); err != nil {
+	if err := s.access.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: in.WorkspaceID}, authz.PermManageEnvironments, service.NotFound("workspace not found")); err != nil {
 		return nil, err
 	}
 	name := strings.ToLower(strings.TrimSpace(in.Name))
@@ -238,7 +239,7 @@ func (s *Service) UpdateEnvironment(ctx context.Context, a service.Actor, id str
 		}
 		return nil, service.Internal(err)
 	}
-	if err := s.access.Workspace(ctx, a, env.WorkspaceID, access.Configure); err != nil {
+	if err := s.access.Authorize(ctx, a, authz.Resource{Type: authz.ResourceEnvironment, ID: env.ID}, authz.PermConfigure, service.NotFound("environment not found")); err != nil {
 		return nil, err
 	}
 	if in.Name != nil {
@@ -302,7 +303,7 @@ func (s *Service) DeleteEnvironment(ctx context.Context, a service.Actor, id str
 		}
 		return service.Internal(err)
 	}
-	if err := s.access.Workspace(ctx, a, env.WorkspaceID, access.Configure); err != nil {
+	if err := s.access.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: env.WorkspaceID}, authz.PermManageEnvironments, service.NotFound("environment not found")); err != nil {
 		return err
 	}
 	deps, err := s.store.ListWorkspaceDeployments(ctx, env.WorkspaceID)
@@ -331,9 +332,10 @@ func (s *Service) GetQuota(ctx context.Context, a service.Actor, workspaceID str
 	return s.computeQuotaStatus(ctx, workspaceID)
 }
 
-// UpdateQuota updates a workspace's compute quota ceilings (owner-only).
+// UpdateQuota updates a workspace's compute quota ceilings
+// (requires workspace:manage_compute_quota — owner or compute_admin).
 func (s *Service) UpdateQuota(ctx context.Context, a service.Actor, workspaceID string, in UpdateQuotaInput) (*QuotaStatus, error) {
-	if err := s.access.Workspace(ctx, a, workspaceID, access.Manage); err != nil {
+	if err := s.access.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: workspaceID}, authz.PermManageComputeQuota, service.NotFound("workspace not found")); err != nil {
 		return nil, err
 	}
 	if in.MaxEngineUnits < 1 || in.MaxEngineUnits > 10000 {
@@ -446,8 +448,14 @@ func (s *Service) ListDeployments(ctx context.Context, a service.Actor, appID st
 // with the selected EngineSize, enforcing environment allowed_engine_sizes and
 // workspace quota ceilings.
 func (s *Service) Deploy(ctx context.Context, a service.Actor, appID string, in DeployInput) (*DeploymentView, error) {
-	app, err := s.access.Application(ctx, a, appID, access.Configure)
+	app, err := s.store.GetApplication(ctx, appID)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, service.NotFound("application not found")
+		}
+		return nil, service.Internal(err)
+	}
+	if err := s.access.Authorize(ctx, a, authz.Resource{Type: authz.ResourceApplication, ID: app.ID}, authz.PermDeploy, service.NotFound("application not found")); err != nil {
 		return nil, err
 	}
 	env, err := s.store.GetEnvironment(ctx, strings.TrimSpace(in.EnvironmentID))
@@ -459,6 +467,9 @@ func (s *Service) Deploy(ctx context.Context, a service.Actor, appID string, in 
 	}
 	if env.WorkspaceID != app.WorkspaceID {
 		return nil, service.BadRequest("environment belongs to a different workspace")
+	}
+	if err := s.access.Authorize(ctx, a, authz.Resource{Type: authz.ResourceEnvironment, ID: env.ID}, authz.PermDeploy, service.NotFound("environment not found")); err != nil {
+		return nil, err
 	}
 	sizeID := strings.ToLower(strings.TrimSpace(in.EngineSize))
 	if sizeID == "" {

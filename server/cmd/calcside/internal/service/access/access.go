@@ -173,7 +173,15 @@ func (c *Checker) InstanceCreate(ctx context.Context, a service.Actor, wsID stri
 		}
 		return c.checkCeiling(ctx, a, wsID, Run, Run, service.NotFound("workspace not found"))
 	}
-	return c.Workspace(ctx, a, wsID, Run)
+	if err := c.Workspace(ctx, a, wsID, Run); err != nil {
+		if !a.ViaKey() {
+			if aerr := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermCreateInstance, service.NotFound("workspace not found")); aerr == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // ApplicationCreate authorizes creating an application in the workspace.
@@ -184,7 +192,15 @@ func (c *Checker) ApplicationCreate(ctx context.Context, a service.Actor, wsID s
 		}
 		return c.checkCeiling(ctx, a, wsID, Configure, Configure, service.NotFound("workspace not found"))
 	}
-	return c.Workspace(ctx, a, wsID, Configure)
+	if err := c.Workspace(ctx, a, wsID, Configure); err != nil {
+		if !a.ViaKey() {
+			if aerr := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermCreateApplication, service.NotFound("workspace not found")); aerr == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // Workspace checks act on a workspace itself.
@@ -428,15 +444,22 @@ func (c *Checker) Application(ctx context.Context, a service.Actor, id string, a
 }
 
 // ApplicationRelease authorizes changing what an application serves
-// (publish, rollback) or deleting it: Configure, and never by API key —
-// a develop key edits and tests the draft, the human ships it.
+// (publish, rollback) or deleting it: requires application:publish (never
+// by API key — a develop key edits and tests the draft, the human ships it).
 func (c *Checker) ApplicationRelease(ctx context.Context, a service.Actor, id string) (*store.Application, error) {
-	row, err := c.Application(ctx, a, id, Configure)
-	if err != nil {
-		return nil, err
-	}
 	if a.ViaKey() {
 		return nil, service.Forbidden("publish, rollback and delete require a console session")
+	}
+	hidden := service.NotFound("application not found")
+	row, err := c.st.GetApplication(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, hidden
+		}
+		return nil, service.Internal(err)
+	}
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceApplication, ID: row.ID}, authz.PermPublish, hidden); err != nil {
+		return nil, err
 	}
 	return row, nil
 }

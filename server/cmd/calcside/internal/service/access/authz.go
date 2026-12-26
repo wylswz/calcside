@@ -36,7 +36,7 @@ type GrantView struct {
 	SubjectName  string `json:"subject_name,omitempty"`
 }
 
-// CreateGrantInput requests a fine-grained resource-level grant.
+// CreateGrantInput requests a fine-grained resource-level or workspace-level grant.
 type CreateGrantInput struct {
 	WorkspaceID  string
 	ResourceType string
@@ -44,6 +44,31 @@ type CreateGrantInput struct {
 	Relation     string
 	SubjectID    string
 	SubjectEmail string
+}
+
+// EffectivePermission is one evaluated permission point in a user's
+// workspace permission matrix.
+type EffectivePermission struct {
+	Permission    authz.Permission `json:"permission"`
+	Domain        string           `json:"domain"`
+	Label         string           `json:"label"`
+	Description   string           `json:"description"`
+	GrantRelation string           `json:"grant_relation,omitempty"`
+	Allowed       bool             `json:"allowed"`
+}
+
+// UserPermissionsView summarizes a user's workspace role, all evaluated
+// workspace-level permission points across the 11 domains, and their
+// explicit fine-grained grants.
+type UserPermissionsView struct {
+	WorkspaceID string                `json:"workspace_id"`
+	UserID      string                `json:"user_id"`
+	Email       string                `json:"email,omitempty"`
+	Name        string                `json:"name,omitempty"`
+	Role        string                `json:"role"`
+	Engine      string                `json:"engine"`
+	Permissions []EffectivePermission `json:"permissions"`
+	Grants      []GrantView           `json:"grants"`
 }
 
 // actionToPerm maps an Action level to its canonical authz.Permission.
@@ -67,13 +92,21 @@ func actionToPerm(act Action) authz.Permission {
 // underlying user holds a stronger ReBAC relation).
 func permissionAction(p authz.Permission) Action {
 	switch p {
-	case authz.PermView:
+	case authz.PermView, authz.PermViewCompute, authz.PermViewSecrets,
+		authz.PermViewLLMProviders, authz.PermViewPolicies, authz.PermViewModules,
+		authz.PermViewAudit:
 		return View
-	case authz.PermRun, authz.PermInvoke, authz.PermDelete:
+	case authz.PermRun, authz.PermInvoke, authz.PermDelete, authz.PermUse,
+		authz.PermWriteFiles, authz.PermCreateInstance, authz.PermResolveInterrupt:
 		return Run
-	case authz.PermConfigure, authz.PermDeploy, authz.PermManageTriggers:
+	case authz.PermConfigure, authz.PermEdit, authz.PermDeploy, authz.PermPublish,
+		authz.PermManageTriggers, authz.PermShare, authz.PermCreateApplication,
+		authz.PermManageEnvironments, authz.PermManageSecrets, authz.PermManageExtensions,
+		authz.PermManageConnections, authz.PermManageLLMProviders, authz.PermManagePolicies,
+		authz.PermManageModules:
 		return Configure
-	case authz.PermManage:
+	case authz.PermManage, authz.PermManageSettings, authz.PermManageMembers,
+		authz.PermManageGrants, authz.PermManageComputeQuota, authz.PermManageAPIKeys:
 		return Manage
 	default:
 		return Manage
@@ -120,7 +153,6 @@ func (c *Checker) BatchCan(ctx context.Context, a service.Actor, items []Capabil
 	if len(items) == 0 {
 		return out, nil
 	}
-	// Pre-filter items that are statically denied by key ceilings or invalid types.
 	pendingIdx := make([]int, 0, len(items))
 	pendingReqs := make([]authz.CheckRequest, 0, len(items))
 	for i, it := range items {
@@ -164,26 +196,6 @@ func (c *Checker) BatchCan(ctx context.Context, a service.Actor, items []Capabil
 	return out, nil
 }
 
-// CheckSubject allows workspace owners (Manage) to simulate/verify
-// whether any subject holds a permission on a resource in their workspace.
-func (c *Checker) CheckSubject(ctx context.Context, a service.Actor, wsID, subjectID string, res authz.Resource, perm authz.Permission) (bool, error) {
-	if err := c.Workspace(ctx, a, wsID, Manage); err != nil {
-		return false, err
-	}
-	if !authz.ValidResourceType(res.Type) || strings.TrimSpace(res.ID) == "" || strings.TrimSpace(subjectID) == "" {
-		return false, service.BadRequest("subject_id, resource_type, and resource_id are required")
-	}
-	ok, err := c.Engine().Check(ctx, authz.CheckRequest{
-		Subject:    authz.UserSubject(strings.TrimSpace(subjectID)),
-		Permission: perm,
-		Resource:   res,
-	})
-	if err != nil {
-		return false, service.Internal(err)
-	}
-	return ok, nil
-}
-
 // Authorize is a uniform Policy Enforcement Point (PEP) for any
 // fine-grained resource: returns nil if allowed, 403 Forbidden if
 // visible (has PermView) but unauthorized for perm, or hiddenErr (404)
@@ -208,9 +220,113 @@ func (c *Checker) Authorize(ctx context.Context, a service.Actor, res authz.Reso
 	return hiddenErr
 }
 
+// MyPermissions returns the calling user's own effective permissions
+// matrix in wsID. Every workspace member can inspect their own permissions.
+func (c *Checker) MyPermissions(ctx context.Context, a service.Actor, wsID string) (*UserPermissionsView, error) {
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermView, service.NotFound("workspace not found")); err != nil {
+		return nil, err
+	}
+	return c.buildUserPermissions(ctx, wsID, a.UserID)
+}
+
+// UserPermissions returns a target user's effective permissions matrix
+// in wsID. Callers may inspect themselves, or any user if they hold
+// workspace:manage_grants.
+func (c *Checker) UserPermissions(ctx context.Context, a service.Actor, wsID, targetUserID string) (*UserPermissionsView, error) {
+	if targetUserID == a.UserID {
+		return c.MyPermissions(ctx, a, wsID)
+	}
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermManageGrants, service.NotFound("workspace not found")); err != nil {
+		return nil, err
+	}
+	return c.buildUserPermissions(ctx, wsID, targetUserID)
+}
+
+func (c *Checker) buildUserPermissions(ctx context.Context, wsID, userID string) (*UserPermissionsView, error) {
+	wsRes := authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}
+	reqs := make([]authz.CheckRequest, len(authz.WorkspacePermissionCatalog))
+	for i, desc := range authz.WorkspacePermissionCatalog {
+		reqs[i] = authz.CheckRequest{
+			Subject:    authz.UserSubject(userID),
+			Permission: desc.Permission,
+			Resource:   wsRes,
+		}
+	}
+	allowed, err := c.Engine().BatchCheck(ctx, reqs)
+	if err != nil {
+		return nil, service.Internal(err)
+	}
+	perms := make([]EffectivePermission, len(authz.WorkspacePermissionCatalog))
+	for i, desc := range authz.WorkspacePermissionCatalog {
+		perms[i] = EffectivePermission{
+			Permission:    desc.Permission,
+			Domain:        desc.Domain,
+			Label:         desc.Label,
+			Description:   desc.Description,
+			GrantRelation: desc.GrantRel,
+			Allowed:       allowed[i],
+		}
+	}
+
+	var roleStr string
+	if m, merr := c.st.GetMember(ctx, wsID, userID); merr == nil && m != nil {
+		roleStr = string(m.Role)
+	}
+	var email, name string
+	if u, uerr := c.st.GetUser(ctx, userID); uerr == nil && u != nil {
+		email = u.Email
+		name = u.Name
+	}
+
+	allGrants, err := c.st.ListWorkspaceResourceGrants(ctx, wsID)
+	if err != nil {
+		return nil, service.Internal(err)
+	}
+	userGrants := make([]GrantView, 0)
+	for _, g := range allGrants {
+		if g.SubjectID == userID {
+			userGrants = append(userGrants, GrantView{
+				ResourceGrant: g,
+				SubjectEmail:  email,
+				SubjectName:   name,
+			})
+		}
+	}
+	return &UserPermissionsView{
+		WorkspaceID: wsID,
+		UserID:      userID,
+		Email:       email,
+		Name:        name,
+		Role:        roleStr,
+		Engine:      c.Engine().Name(),
+		Permissions: perms,
+		Grants:      userGrants,
+	}, nil
+}
+
+// CheckSubject allows anyone with workspace:manage_grants to simulate
+// whether any subject holds a permission on a resource.
+func (c *Checker) CheckSubject(ctx context.Context, a service.Actor, wsID, subjectID string, res authz.Resource, perm authz.Permission) (bool, error) {
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermManageGrants, service.NotFound("workspace not found")); err != nil {
+		return false, err
+	}
+	if !authz.ValidResourceType(res.Type) || strings.TrimSpace(res.ID) == "" || strings.TrimSpace(subjectID) == "" {
+		return false, service.BadRequest("subject_id, resource_type, and resource_id are required")
+	}
+	ok, err := c.Engine().Check(ctx, authz.CheckRequest{
+		Subject:    authz.UserSubject(strings.TrimSpace(subjectID)),
+		Permission: perm,
+		Resource:   res,
+	})
+	if err != nil {
+		return false, service.Internal(err)
+	}
+	return ok, nil
+}
+
 // ListGrants lists all fine-grained resource grants in a workspace.
 func (c *Checker) ListGrants(ctx context.Context, a service.Actor, wsID string) ([]GrantView, error) {
-	if err := c.Workspace(ctx, a, wsID, View); err != nil {
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermView, service.NotFound("workspace not found")); err != nil {
 		return nil, err
 	}
 	rows, err := c.st.ListWorkspaceResourceGrants(ctx, wsID)
@@ -229,15 +345,23 @@ func (c *Checker) ListGrants(ctx context.Context, a service.Actor, wsID string) 
 	return out, nil
 }
 
-// Grant creates a fine-grained resource-level permission grant (owner-only)
-// and writes the corresponding Zanzibar tuple to the active authz.Engine.
+// Grant creates a fine-grained resource-level or workspace-level grant.
+// Requires workspace:manage_grants (held by workspace owners AND
+// delegated iam_admin users — managing user permissions is itself a
+// permission). Mirrors the Zanzibar tuple to authz.Engine atomically.
 func (c *Checker) Grant(ctx context.Context, a service.Actor, in CreateGrantInput) (*GrantView, error) {
-	if err := c.Workspace(ctx, a, in.WorkspaceID, Manage); err != nil {
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: in.WorkspaceID}, authz.PermManageGrants, service.NotFound("workspace not found")); err != nil {
 		return nil, err
 	}
 	resType := strings.ToLower(strings.TrimSpace(in.ResourceType))
 	resID := strings.TrimSpace(in.ResourceID)
 	rel := strings.ToLower(strings.TrimSpace(in.Relation))
+	if resType == authz.ResourceWorkspace && resID == "" {
+		resID = in.WorkspaceID
+	}
+	if resType == authz.ResourceWorkspace && resID != in.WorkspaceID {
+		return nil, service.BadRequest("workspace grant must target the current workspace")
+	}
 	if !authz.ValidRelationForResource(resType, rel) {
 		return nil, service.BadRequest("invalid relation %q for resource type %q", rel, resType)
 	}
@@ -286,7 +410,6 @@ func (c *Checker) Grant(ctx context.Context, a service.Actor, in CreateGrantInpu
 		}
 		return nil, service.Internal(err)
 	}
-	// Mirror tuple to SpiceDB (or no-op for LocalEngine).
 	if err := c.Engine().WriteRelationships(ctx, []authz.RelationshipUpdate{
 		{
 			Op: authz.OpTouch,
@@ -297,7 +420,6 @@ func (c *Checker) Grant(ctx context.Context, a service.Actor, in CreateGrantInpu
 			},
 		},
 	}); err != nil {
-		// Roll back store grant so store and SpiceDB never diverge.
 		_ = c.st.DeleteResourceGrant(ctx, g.ID)
 		return nil, service.Internal(err)
 	}
@@ -310,10 +432,10 @@ func (c *Checker) Grant(ctx context.Context, a service.Actor, in CreateGrantInpu
 	return v, nil
 }
 
-// RevokeGrant deletes a fine-grained resource grant (owner-only) and
-// removes the corresponding Zanzibar tuple from the active authz.Engine.
+// RevokeGrant deletes a fine-grained grant (requires workspace:manage_grants)
+// and removes the corresponding Zanzibar tuple from authz.Engine.
 func (c *Checker) RevokeGrant(ctx context.Context, a service.Actor, wsID, grantID string) error {
-	if err := c.Workspace(ctx, a, wsID, Manage); err != nil {
+	if err := c.Authorize(ctx, a, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermManageGrants, service.NotFound("workspace not found")); err != nil {
 		return err
 	}
 	g, err := c.st.GetResourceGrant(ctx, grantID)

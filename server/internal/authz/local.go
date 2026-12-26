@@ -10,9 +10,7 @@ import (
 
 // LocalEngine is the default zero-dependency ReBAC evaluator backed
 // directly by Calcside's store (workspace memberships + instance shares +
-// fine-grained resource_grants). It implements the exact same semantics
-// as schema.zed so switching between LocalEngine and SpiceDBEngine
-// preserves identical authorization decisions.
+// fine-grained resource_grants). It mirrors schema.zed semantics 1:1.
 type LocalEngine struct {
 	st store.Store
 }
@@ -25,7 +23,6 @@ func (e *LocalEngine) Name() string                 { return "local" }
 func (e *LocalEngine) Health(context.Context) error { return nil }
 func (e *LocalEngine) Close() error                 { return nil }
 func (e *LocalEngine) WriteRelationships(context.Context, []RelationshipUpdate) error {
-	// LocalEngine reads directly from authoritative store tables.
 	return nil
 }
 
@@ -40,7 +37,10 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		return workspaceRoleAllows(role, req.Permission), nil
+		if workspaceRoleAllows(role, req.Permission) {
+			return true, nil
+		}
+		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
 
 	case ResourceInstance:
 		in, err := e.st.GetInstance(ctx, req.Resource.ID)
@@ -59,7 +59,7 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 		}
 		sh, serr := e.st.GetShare(ctx, in.ID, userID)
 		if serr == nil && sh != nil {
-			if sh.Role == store.RoleEditor && (req.Permission == PermView || req.Permission == PermRun) {
+			if sh.Role == store.RoleEditor && (req.Permission == PermView || req.Permission == PermRun || req.Permission == PermWriteFiles) {
 				return true, nil
 			}
 			if sh.Role == store.RoleViewer && req.Permission == PermView {
@@ -83,6 +83,12 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 		if workspaceRoleAllowsApp(role, req.Permission) {
 			return true, nil
 		}
+		// Workspace-level release_manager grants publish/deploy on all workspace apps.
+		if req.Permission == PermPublish || req.Permission == PermDeploy {
+			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: app.WorkspaceID}, userID, PermPublish); ok {
+				return true, nil
+			}
+		}
 		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
 
 	case ResourceEnvironment:
@@ -99,6 +105,16 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 		}
 		if workspaceRoleAllowsEnv(role, req.Permission) {
 			return true, nil
+		}
+		if req.Permission == PermConfigure {
+			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: env.WorkspaceID}, userID, PermManageEnvironments); ok {
+				return true, nil
+			}
+		}
+		if req.Permission == PermDeploy {
+			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: env.WorkspaceID}, userID, PermPublish); ok {
+				return true, nil
+			}
 		}
 		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
 
@@ -117,6 +133,11 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 		if workspaceRoleAllowsResource(role, req.Permission) {
 			return true, nil
 		}
+		if req.Permission == PermConfigure || req.Permission == PermManage {
+			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: conn.WorkspaceID}, userID, PermManageConnections); ok {
+				return true, nil
+			}
+		}
 		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
 
 	case ResourceSecret:
@@ -134,6 +155,11 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 		if workspaceRoleAllowsResource(role, req.Permission) {
 			return true, nil
 		}
+		if req.Permission == PermConfigure || req.Permission == PermManage {
+			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: sec.WorkspaceID}, userID, PermManageSecrets); ok {
+				return true, nil
+			}
+		}
 		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
 
 	case ResourcePolicy:
@@ -148,7 +174,57 @@ func (e *LocalEngine) Check(ctx context.Context, req CheckRequest) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		return workspaceRoleAllowsResource(role, req.Permission), nil
+		if workspaceRoleAllowsResource(role, req.Permission) {
+			return true, nil
+		}
+		if req.Permission == PermConfigure || req.Permission == PermManage {
+			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: pol.WorkspaceID}, userID, PermManagePolicies); ok {
+				return true, nil
+			}
+		}
+		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
+
+	case ResourceLLMProvider:
+		prov, err := e.st.GetLLMProvider(ctx, req.Resource.ID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		role, err := e.workspaceRole(ctx, prov.WorkspaceID, userID)
+		if err != nil {
+			return false, err
+		}
+		if workspaceRoleAllowsResource(role, req.Permission) {
+			return true, nil
+		}
+		if req.Permission == PermManage || req.Permission == PermConfigure {
+			if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: prov.WorkspaceID}, userID, PermManageLLMProviders); ok {
+				return true, nil
+			}
+		}
+		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
+
+	case ResourceModule:
+		mod, err := e.st.GetModule(ctx, req.Resource.ID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		role, err := e.workspaceRole(ctx, mod.WorkspaceID, userID)
+		if err != nil {
+			return false, err
+		}
+		if workspaceRoleAllowsResource(role, req.Permission) {
+			return true, nil
+		}
+		if ok, _ := e.checkGrant(ctx, Resource{Type: ResourceWorkspace, ID: mod.WorkspaceID}, userID, PermManageModules); ok {
+			return true, nil
+		}
+		return e.checkGrant(ctx, req.Resource, userID, req.Permission)
 
 	default:
 		return false, nil
@@ -215,9 +291,19 @@ func workspaceRoleAllows(role types.Role, perm Permission) bool {
 	case store.RoleOwner:
 		return true
 	case store.RoleEditor:
-		return perm == PermView || perm == PermRun || perm == PermConfigure || perm == PermDeploy || perm == PermInvoke || perm == PermManageTriggers
+		switch perm {
+		case PermManage, PermManageSettings, PermManageMembers, PermManageGrants, PermManageComputeQuota:
+			return false
+		default:
+			return true
+		}
 	case store.RoleViewer:
-		return perm == PermView
+		switch perm {
+		case PermView, PermViewCompute, PermViewSecrets, PermViewLLMProviders, PermViewPolicies, PermViewModules:
+			return true
+		default:
+			return false
+		}
 	default:
 		return false
 	}
@@ -226,7 +312,7 @@ func workspaceRoleAllows(role types.Role, perm Permission) bool {
 func workspaceRoleAllowsInstance(role types.Role, perm Permission) bool {
 	switch role {
 	case store.RoleOwner, store.RoleEditor:
-		return perm == PermView || perm == PermRun || perm == PermDelete
+		return perm == PermView || perm == PermRun || perm == PermWriteFiles || perm == PermShare || perm == PermDelete
 	case store.RoleViewer:
 		return perm == PermView
 	default:
@@ -237,7 +323,7 @@ func workspaceRoleAllowsInstance(role types.Role, perm Permission) bool {
 func workspaceRoleAllowsApp(role types.Role, perm Permission) bool {
 	switch role {
 	case store.RoleOwner, store.RoleEditor:
-		return perm == PermView || perm == PermRun || perm == PermInvoke || perm == PermConfigure || perm == PermDeploy || perm == PermManageTriggers
+		return perm == PermView || perm == PermEdit || perm == PermConfigure || perm == PermPublish || perm == PermDeploy || perm == PermInvoke || perm == PermRun || perm == PermManageTriggers || perm == PermDelete
 	case store.RoleViewer:
 		return perm == PermView
 	default:
@@ -259,7 +345,7 @@ func workspaceRoleAllowsEnv(role types.Role, perm Permission) bool {
 func workspaceRoleAllowsResource(role types.Role, perm Permission) bool {
 	switch role {
 	case store.RoleOwner, store.RoleEditor:
-		return perm == PermView || perm == PermConfigure
+		return perm == PermView || perm == PermUse || perm == PermEdit || perm == PermPublish || perm == PermConfigure || perm == PermManage || perm == PermDelete
 	case store.RoleViewer:
 		return perm == PermView
 	default:
@@ -269,10 +355,48 @@ func workspaceRoleAllowsResource(role types.Role, perm Permission) bool {
 
 func relationGrantsPerm(resourceType, rel string, perm Permission) bool {
 	switch resourceType {
+	case ResourceWorkspace:
+		if perm == PermView || perm == PermViewCompute {
+			return ValidRelationForResource(ResourceWorkspace, rel)
+		}
+		switch rel {
+		case "iam_admin":
+			return perm == PermManageGrants || perm == PermManageMembers || perm == PermManageAPIKeys || perm == PermViewAudit
+		case "env_admin":
+			return perm == PermManageEnvironments
+		case "compute_admin":
+			return perm == PermManageComputeQuota
+		case "sec_admin":
+			return perm == PermViewSecrets || perm == PermManageSecrets
+		case "ext_admin":
+			return perm == PermManageExtensions || perm == PermManageConnections
+		case "llm_admin":
+			return perm == PermViewLLMProviders || perm == PermManageLLMProviders
+		case "policy_admin":
+			return perm == PermViewPolicies || perm == PermManagePolicies
+		case "module_admin":
+			return perm == PermViewModules || perm == PermManageModules
+		case "app_creator":
+			return perm == PermCreateApplication
+		case "notebook_creator":
+			return perm == PermCreateInstance
+		case "release_manager":
+			return perm == PermPublish || perm == PermDeploy
+		case "auditor":
+			return perm == PermViewAudit
+		case "approver":
+			return perm == PermResolveInterrupt
+		}
 	case ResourceApplication:
 		switch rel {
+		case "app_admin":
+			return perm == PermView || perm == PermEdit || perm == PermConfigure || perm == PermPublish || perm == PermDeploy || perm == PermInvoke || perm == PermRun || perm == PermManageTriggers || perm == PermDelete
 		case "app_editor":
-			return perm == PermView || perm == PermRun || perm == PermInvoke || perm == PermConfigure || perm == PermDeploy || perm == PermManageTriggers
+			return perm == PermView || perm == PermEdit || perm == PermConfigure || perm == PermPublish || perm == PermDeploy || perm == PermInvoke || perm == PermRun || perm == PermManageTriggers
+		case "app_developer":
+			return perm == PermView || perm == PermEdit || perm == PermConfigure || perm == PermInvoke || perm == PermRun
+		case "app_releaser":
+			return perm == PermView || perm == PermPublish || perm == PermDeploy || perm == PermInvoke || perm == PermRun || perm == PermManageTriggers
 		case "app_invoker":
 			return perm == PermView || perm == PermRun || perm == PermInvoke
 		case "app_viewer":
@@ -280,6 +404,8 @@ func relationGrantsPerm(resourceType, rel string, perm Permission) bool {
 		}
 	case ResourceEnvironment:
 		switch rel {
+		case "env_admin":
+			return perm == PermView || perm == PermConfigure || perm == PermDeploy
 		case "env_deployer":
 			return perm == PermView || perm == PermDeploy
 		case "env_viewer":
@@ -287,21 +413,43 @@ func relationGrantsPerm(resourceType, rel string, perm Permission) bool {
 		}
 	case ResourceConnection:
 		switch rel {
-		case "conn_editor":
-			return perm == PermView || perm == PermConfigure
+		case "conn_admin", "conn_editor":
+			return perm == PermView || perm == PermUse || perm == PermConfigure || perm == PermManage
+		case "conn_user":
+			return perm == PermView || perm == PermUse
 		case "conn_viewer":
 			return perm == PermView
 		}
 	case ResourceInstance:
 		switch rel {
 		case "share_editor":
-			return perm == PermView || perm == PermRun
+			return perm == PermView || perm == PermRun || perm == PermWriteFiles
 		case "share_viewer":
 			return perm == PermView
 		}
 	case ResourceSecret:
-		if rel == "secret_viewer" {
+		switch rel {
+		case "secret_admin":
+			return perm == PermView || perm == PermUse || perm == PermConfigure || perm == PermManage
+		case "secret_user":
+			return perm == PermView || perm == PermUse
+		case "secret_viewer":
 			return perm == PermView
+		}
+	case ResourceLLMProvider:
+		if rel == "llm_admin" {
+			return perm == PermView || perm == PermUse || perm == PermManage
+		}
+	case ResourcePolicy:
+		if rel == "policy_admin" {
+			return perm == PermView || perm == PermConfigure || perm == PermManage
+		}
+	case ResourceModule:
+		switch rel {
+		case "module_editor":
+			return perm == PermView || perm == PermEdit
+		case "module_publisher":
+			return perm == PermView || perm == PermPublish
 		}
 	}
 	return false

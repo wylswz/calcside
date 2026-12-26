@@ -191,3 +191,19 @@ The API SHALL expose `POST /api/v1/authz/check` for batched `Subject × Permissi
 - **GIVEN** a user with `app_invoker` on `app_1`
 - **WHEN** the Console calls `POST /api/v1/authz/check` for `invoke` and `configure` on `app_1`
 - **THEN** `invoke` returns `allowed: true` and `configure` returns `allowed: false`
+
+### Requirement: Delegable Permission Administration and Self-Inspection
+
+Managing user permissions (`workspace:manage_grants`) SHALL itself be a delegable fine-grained permission (held by workspace owners and delegated `iam_admin` subjects) rather than hardcoded to owners. Every workspace member SHALL be able to inspect their own effective permissions across all 11 domains (`GET /api/v1/workspaces/:id/authz/me`), while inspecting or modifying another member's permissions SHALL require `workspace:manage_grants`.
+
+#### Scenario: Delegated IAM admin manages permissions without gaining compute quota control
+
+- **GIVEN** a workspace viewer granted `iam_admin` on the workspace
+- **WHEN** the user grants `app_developer` on an application to another member and checks `manage_compute_quota`
+- **THEN** the grant succeeds while `manage_compute_quota` remains denied
+
+#### Scenario: Any workspace member can inspect their own permissions
+
+- **GIVEN** a workspace viewer
+- **WHEN** the viewer calls `GET /api/v1/workspaces/:id/authz/me` and attempts `GET /api/v1/workspaces/:id/authz/users/:otherId`
+- **THEN** the self-inspection returns their full 11-domain effective permission matrix while inspecting another member is denied with forbidden

@@ -28,6 +28,48 @@ func (d Deps) registerAuthzRoutes(r *gin.Engine) {
 		}}.write(c.Writer)
 	})
 
+	// Canonical workspace permission catalog across all 11 domains.
+	r.GET("/api/v1/authz/catalog", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		rawJSON{http.StatusOK, map[string]any{
+			"permissions": authz.WorkspacePermissionCatalog,
+		}}.write(c.Writer)
+	})
+
+	// Self-inspection: every workspace member can inspect their own effective permissions.
+	r.GET("/api/v1/workspaces/:id/authz/me", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		view, err := d.Access.MyPermissions(c.Request.Context(), actorOf(p), c.Param("id"))
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusOK, view}.write(c.Writer)
+	})
+
+	// Admin per-user permission inspection (requires workspace:manage_grants or self).
+	r.GET("/api/v1/workspaces/:id/authz/users/:userId", d.authMiddleware(), func(c *gin.Context) {
+		p := auth.FromContext(c.Request.Context())
+		if p == nil {
+			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
+			return
+		}
+		view, err := d.Access.UserPermissions(c.Request.Context(), actorOf(p), c.Param("id"), c.Param("userId"))
+		if err != nil {
+			fail(err).write(c.Writer)
+			return
+		}
+		rawJSON{http.StatusOK, view}.write(c.Writer)
+	})
+
 	// Batch capability check: single source of truth for Console UI useCan / <Can> guards.
 	r.POST("/api/v1/authz/check", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())

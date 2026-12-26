@@ -229,7 +229,7 @@ function EnvironmentModal({
 export default function Environments({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
   const wsId = workspaceId || currentWorkspace() || ''
-  const { allowed: canEdit } = useCan('workspace', wsId, 'configure')
+  const { allowed: canEdit } = useCan('workspace', wsId, 'manage_environments')
   const [editing, setEditing] = useState<WorkspaceEnvironment | 'new' | null>(null)
   const [deleting, setDeleting] = useState<WorkspaceEnvironment | null>(null)
   const [delErr, setDelErr] = useState('')

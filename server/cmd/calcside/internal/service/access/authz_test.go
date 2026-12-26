@@ -133,3 +133,90 @@ func TestFineGrainedGrantsPreventPrivilegeEscalation(t *testing.T) {
 		t.Fatalf("revoked grant should immediately deny invoke on app1")
 	}
 }
+
+func TestDelegatedIAMAdminAndSelfPermissionInspection(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, "sqlite", storetest.SQLite(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, _ := st.UpsertUserByEmail(ctx, "owner@corp.com", "Owner", "")
+	iamUser, _ := st.UpsertUserByEmail(ctx, "iam@corp.com", "IAM Admin", "")
+	devUser, _ := st.UpsertUserByEmail(ctx, "dev@corp.com", "Developer", "")
+	wsID := store.PersonalWorkspaceID(owner.ID)
+	_ = st.AddMember(ctx, &store.Member{WorkspaceID: wsID, UserID: iamUser.ID, Role: store.RoleViewer})
+	_ = st.AddMember(ctx, &store.Member{WorkspaceID: wsID, UserID: devUser.ID, Role: store.RoleViewer})
+
+	app := &store.Application{
+		ID: store.NewID(store.PrefixApplication), WorkspaceID: wsID, UserID: owner.ID,
+		Name: "payroll-app", Version: 1,
+		Sections: []store.ApplicationSection{{ID: "main", Code: "def main(input): return input"}},
+		Spec:     json.RawMessage(`{}`),
+	}
+	if err := st.CreateApplication(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+
+	checker := access.New(st)
+	ownerActor := service.Actor{UserID: owner.ID, WorkspaceID: wsID, Kind: types.AuthSession}
+	iamActor := service.Actor{UserID: iamUser.ID, WorkspaceID: wsID, Kind: types.AuthSession}
+	devActor := service.Actor{UserID: devUser.ID, WorkspaceID: wsID, Kind: types.AuthSession}
+
+	// 1. Every user (even a viewer) can inspect their own effective permissions.
+	devSelf, err := checker.MyPermissions(ctx, devActor, wsID)
+	if err != nil {
+		t.Fatalf("dev MyPermissions: %v", err)
+	}
+	if len(devSelf.Permissions) != len(authz.WorkspacePermissionCatalog) {
+		t.Fatalf("expected %d permissions in self view, got %d", len(authz.WorkspacePermissionCatalog), len(devSelf.Permissions))
+	}
+	// Viewer cannot inspect another user's permissions.
+	if _, err := checker.UserPermissions(ctx, devActor, wsID, owner.ID); err == nil {
+		t.Fatalf("viewer must not inspect another user's permissions")
+	}
+
+	// 2. Owner delegates `iam_admin` to iamUser -> managing user permissions is itself a permission!
+	if _, err := checker.Grant(ctx, ownerActor, access.CreateGrantInput{
+		WorkspaceID: wsID, ResourceType: authz.ResourceWorkspace, ResourceID: wsID,
+		Relation: "iam_admin", SubjectID: iamUser.ID,
+	}); err != nil {
+		t.Fatalf("grant iam_admin: %v", err)
+	}
+
+	// 3. Delegated iamUser CAN inspect devUser's permissions and grant devUser `app_developer` on payroll-app,
+	//    and CANNOT change compute quota (`manage_compute_quota` remains denied!).
+	if _, err := checker.UserPermissions(ctx, iamActor, wsID, devUser.ID); err != nil {
+		t.Fatalf("delegated iam_admin should inspect devUser permissions: %v", err)
+	}
+	okQuota, _ := checker.Can(ctx, iamActor, authz.Resource{Type: authz.ResourceWorkspace, ID: wsID}, authz.PermManageComputeQuota)
+	if okQuota {
+		t.Fatalf("iam_admin must NOT have manage_compute_quota")
+	}
+	if _, err := checker.Grant(ctx, iamActor, access.CreateGrantInput{
+		WorkspaceID: wsID, ResourceType: authz.ResourceApplication, ResourceID: app.ID,
+		Relation: "app_developer", SubjectID: devUser.ID,
+	}); err != nil {
+		t.Fatalf("delegated iam_admin should be able to grant app_developer: %v", err)
+	}
+
+	// 4. devUser with `app_developer` CAN edit/configure payroll-app, but CANNOT publish/release it!
+	if _, err := checker.Application(ctx, devActor, app.ID, access.Configure); err != nil {
+		t.Fatalf("app_developer should edit app: %v", err)
+	}
+	if _, err := checker.ApplicationRelease(ctx, devActor, app.ID); err == nil {
+		t.Fatalf("app_developer must NOT be allowed to publish/release app")
+	}
+
+	// 5. Delegating `app_releaser` grants publish permission.
+	if _, err := checker.Grant(ctx, iamActor, access.CreateGrantInput{
+		WorkspaceID: wsID, ResourceType: authz.ResourceApplication, ResourceID: app.ID,
+		Relation: "app_releaser", SubjectID: devUser.ID,
+	}); err != nil {
+		t.Fatalf("grant app_releaser: %v", err)
+	}
+	if _, err := checker.ApplicationRelease(ctx, devActor, app.ID); err != nil {
+		t.Fatalf("app_releaser should be allowed to publish app: %v", err)
+	}
+}

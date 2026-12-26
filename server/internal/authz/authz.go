@@ -18,7 +18,7 @@ import (
 //go:embed schema.zed
 var SchemaZed string
 
-// Resource type constants.
+// Resource type constants across all 11 domains.
 const (
 	ResourceWorkspace   = "workspace"
 	ResourceInstance    = "instance"
@@ -26,7 +26,9 @@ const (
 	ResourceEnvironment = "environment"
 	ResourceConnection  = "connection"
 	ResourceSecret      = "secret"
+	ResourceLLMProvider = "llm_provider"
 	ResourcePolicy      = "policy"
+	ResourceModule      = "module"
 )
 
 // Subject type constants.
@@ -34,25 +36,110 @@ const (
 	SubjectUser = "user"
 )
 
-// Permission constants.
+// Permission constants covering all 11 domains (both workspace-level
+// creation/governance and resource-level operations).
 type Permission string
 
 const (
-	PermView           Permission = "view"
-	PermRun            Permission = "run"
-	PermInvoke         Permission = "invoke"
-	PermConfigure      Permission = "configure"
-	PermDeploy         Permission = "deploy"
-	PermManage         Permission = "manage"
-	PermDelete         Permission = "delete"
-	PermManageTriggers Permission = "manage_triggers"
+	// Common / aggregate permissions
+	PermView      Permission = "view"
+	PermRun       Permission = "run"
+	PermEdit      Permission = "edit"
+	PermUse       Permission = "use"
+	PermConfigure Permission = "configure"
+	PermManage    Permission = "manage"
+	PermDelete    Permission = "delete"
+
+	// 1. Workspace & Governance
+	PermManageSettings Permission = "manage_settings"
+	PermManageMembers  Permission = "manage_members"
+	PermManageGrants   Permission = "manage_grants"
+	PermViewAudit      Permission = "view_audit"
+
+	// 2. Notebooks / Instances
+	PermCreateInstance Permission = "create_instance"
+	PermWriteFiles     Permission = "write_files"
+	PermShare          Permission = "share"
+
+	// 3. Applications
+	PermCreateApplication Permission = "create_application"
+	PermInvoke            Permission = "invoke"
+	PermPublish           Permission = "publish"
+	PermDeploy            Permission = "deploy"
+	PermManageTriggers    Permission = "manage_triggers"
+
+	// 4. Environments
+	PermManageEnvironments Permission = "manage_environments"
+
+	// 5. Compute & Quota
+	PermViewCompute        Permission = "view_compute"
+	PermManageComputeQuota Permission = "manage_compute_quota"
+
+	// 6. Secrets
+	PermViewSecrets   Permission = "view_secrets"
+	PermManageSecrets Permission = "manage_secrets"
+
+	// 7. Extensions & Connections
+	PermManageExtensions  Permission = "manage_extensions"
+	PermManageConnections Permission = "manage_connections"
+
+	// 8. LLM Providers
+	PermViewLLMProviders   Permission = "view_llm_providers"
+	PermManageLLMProviders Permission = "manage_llm_providers"
+
+	// 9. Policies
+	PermViewPolicies   Permission = "view_policies"
+	PermManagePolicies Permission = "manage_policies"
+
+	// 10. Modules
+	PermViewModules   Permission = "view_modules"
+	PermManageModules Permission = "manage_modules"
+
+	// 11. API Keys & Interrupts
+	PermManageAPIKeys    Permission = "manage_api_keys"
+	PermResolveInterrupt Permission = "resolve_interrupt"
 )
+
+// PermissionDescriptor documents one workspace-level permission point
+// for self-inspection ("My permissions") and admin permission management.
+type PermissionDescriptor struct {
+	Permission  Permission `json:"permission"`
+	Domain      string     `json:"domain"`
+	Label       string     `json:"label"`
+	Description string     `json:"description"`
+	GrantRel    string     `json:"grant_relation,omitempty"`
+}
+
+// WorkspacePermissionCatalog lists every fine-grained workspace-level
+// permission point in display order.
+var WorkspacePermissionCatalog = []PermissionDescriptor{
+	{Permission: PermManageGrants, Domain: "Workspace & IAM", Label: "Manage user permissions", Description: "Grant or revoke fine-grained permissions and simulate access for workspace users.", GrantRel: "iam_admin"},
+	{Permission: PermManageMembers, Domain: "Workspace & IAM", Label: "Manage workspace members", Description: "Invite, update roles, or remove members in the workspace.", GrantRel: "iam_admin"},
+	{Permission: PermManageSettings, Domain: "Workspace & IAM", Label: "Manage workspace settings", Description: "Rename or delete the workspace.", GrantRel: ""},
+	{Permission: PermViewAudit, Domain: "Workspace & IAM", Label: "View audit logs", Description: "Inspect execution and capability audit trails.", GrantRel: "auditor"},
+	{Permission: PermCreateInstance, Domain: "Notebooks & Instances", Label: "Create notebooks / instances", Description: "Spin up new interactive notebook instances.", GrantRel: "notebook_creator"},
+	{Permission: PermCreateApplication, Domain: "Applications", Label: "Create applications", Description: "Author new applications in the workspace.", GrantRel: "app_creator"},
+	{Permission: PermPublish, Domain: "Applications", Label: "Publish & release applications", Description: "Publish, roll back, and deploy application releases.", GrantRel: "release_manager"},
+	{Permission: PermManageEnvironments, Domain: "Environments", Label: "Manage environments", Description: "Create, edit, or delete Dev/Debug/Deploy environments and env vars.", GrantRel: "env_admin"},
+	{Permission: PermViewCompute, Domain: "Compute & Quota", Label: "View compute & engine profiles", Description: "Inspect engine sizes (XS–XL) and workspace quota utilization.", GrantRel: ""},
+	{Permission: PermManageComputeQuota, Domain: "Compute & Quota", Label: "Manage compute quota", Description: "Adjust workspace engine-unit, deployment, and instance ceilings.", GrantRel: "compute_admin"},
+	{Permission: PermViewSecrets, Domain: "Secrets", Label: "View secrets metadata", Description: "List secret names and allowed domains (never plaintext).", GrantRel: "sec_admin"},
+	{Permission: PermManageSecrets, Domain: "Secrets", Label: "Manage secrets", Description: "Create, rotate, or delete workspace secrets.", GrantRel: "sec_admin"},
+	{Permission: PermManageExtensions, Domain: "Extensions & Connections", Label: "Manage extensions", Description: "Manage workspace extension catalog admissions and versions.", GrantRel: "ext_admin"},
+	{Permission: PermManageConnections, Domain: "Extensions & Connections", Label: "Manage extension connections", Description: "Create, edit, OAuth-authorize, or delete per-extension connections.", GrantRel: "ext_admin"},
+	{Permission: PermManageLLMProviders, Domain: "LLM Providers", Label: "Manage LLM providers", Description: "Configure model providers, API keys, and model lists.", GrantRel: "llm_admin"},
+	{Permission: PermManagePolicies, Domain: "Policies & Modules", Label: "Manage Rego policies", Description: "Author or update workspace Rego compliance policies.", GrantRel: "policy_admin"},
+	{Permission: PermManageModules, Domain: "Policies & Modules", Label: "Manage shared modules", Description: "Create, edit, publish, or delete shared Starlark modules.", GrantRel: "module_admin"},
+	{Permission: PermManageAPIKeys, Domain: "API Keys & Approvals", Label: "Manage API keys", Description: "Create or revoke workspace and bound API keys.", GrantRel: "iam_admin"},
+	{Permission: PermResolveInterrupt, Domain: "API Keys & Approvals", Label: "Approve / resolve interrupts", Description: "Approve or resume human-in-the-loop application interrupts.", GrantRel: "approver"},
+}
 
 // ValidResourceType reports whether t is a supported fine-grained resource type.
 func ValidResourceType(t string) bool {
 	switch t {
 	case ResourceWorkspace, ResourceInstance, ResourceApplication,
-		ResourceEnvironment, ResourceConnection, ResourceSecret, ResourcePolicy:
+		ResourceEnvironment, ResourceConnection, ResourceSecret,
+		ResourceLLMProvider, ResourcePolicy, ResourceModule:
 		return true
 	default:
 		return false
@@ -63,16 +150,35 @@ func ValidResourceType(t string) bool {
 // grant relation for resourceType (preventing invalid SpiceDB tuples).
 func ValidRelationForResource(resourceType, rel string) bool {
 	switch resourceType {
+	case ResourceWorkspace:
+		switch rel {
+		case "iam_admin", "env_admin", "compute_admin", "sec_admin",
+			"ext_admin", "llm_admin", "policy_admin", "module_admin",
+			"app_creator", "notebook_creator", "release_manager",
+			"auditor", "approver":
+			return true
+		}
+		return false
 	case ResourceApplication:
-		return rel == "app_viewer" || rel == "app_invoker" || rel == "app_editor"
+		switch rel {
+		case "app_viewer", "app_invoker", "app_developer", "app_releaser", "app_editor", "app_admin":
+			return true
+		}
+		return false
 	case ResourceEnvironment:
-		return rel == "env_viewer" || rel == "env_deployer"
+		return rel == "env_viewer" || rel == "env_deployer" || rel == "env_admin"
 	case ResourceConnection:
-		return rel == "conn_viewer" || rel == "conn_editor"
+		return rel == "conn_viewer" || rel == "conn_user" || rel == "conn_editor" || rel == "conn_admin"
 	case ResourceInstance:
 		return rel == "share_viewer" || rel == "share_editor"
 	case ResourceSecret:
-		return rel == "secret_viewer"
+		return rel == "secret_viewer" || rel == "secret_user" || rel == "secret_admin"
+	case ResourceLLMProvider:
+		return rel == "llm_admin"
+	case ResourcePolicy:
+		return rel == "policy_admin"
+	case ResourceModule:
+		return rel == "module_editor" || rel == "module_publisher"
 	default:
 		return false
 	}

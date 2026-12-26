@@ -50,7 +50,7 @@ function fmtBytes(n: number): string {
 export default function ComputeQuota({ bare = false, workspaceId }: { bare?: boolean; workspaceId?: string }) {
   const qc = useQueryClient()
   const wsId = workspaceId || currentWorkspace() || ''
-  const { allowed: isOwner } = useCan('workspace', wsId, 'manage')
+  const { allowed: isOwner } = useCan('workspace', wsId, 'manage_compute_quota')
 
   const quotaQ = useQuery({
     queryKey: ['workspace-quota', wsId],
