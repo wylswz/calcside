@@ -133,16 +133,18 @@ function AddUserToPermissionModal({
       {eligible.length === 0 ? (
         <Notice tone="neutral">All workspace users already hold this permission grant.</Notice>
       ) : (
-        <Field label="Select user">
-          <Select
-            value={subjectId}
-            onChange={setSubjectId}
-            options={eligible.map((m) => ({
-              value: m.user_id,
-              label: `${m.name || m.email} (${m.email}) — ${m.role}`,
-            }))}
-          />
-        </Field>
+        <div className="w-full">
+          <Field label="Select user">
+            <Select
+              value={subjectId}
+              onChange={setSubjectId}
+              options={eligible.map((m) => ({
+                value: m.user_id,
+                label: `${m.name || m.email} (${m.email}) — ${m.role}`,
+              }))}
+            />
+          </Field>
+        </div>
       )}
     </Modal>
   )

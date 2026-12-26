@@ -187,35 +187,39 @@ export function ResourceShareModal({
         </div>
 
         {canManage && (
-          <div className="p-3.5 rounded-lg border border-line bg-paper/50 space-y-3">
+          <div className="p-3.5 rounded-lg border border-line bg-paper/50 space-y-2.5">
             <div className="text-xs font-medium text-ink">Share with a specific user</div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <Field label="User">
-                <Select
-                  value={selectedUserId}
-                  onChange={setSelectedUserId}
-                  options={[
-                    { value: '', label: 'Select a workspace user…' },
-                    ...members.map((m) => ({
-                      value: m.user_id,
-                      label: `${m.name || m.email} (${m.email})`,
-                    })),
-                  ]}
-                />
-              </Field>
-              <Field label="Access level">
-                <Select value={relation} onChange={setRelation} options={relOptions} />
-              </Field>
-            </div>
-            <div className="flex justify-end">
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!selectedUserId || !relation || addShare.isPending}
-                onClick={() => addShare.mutate()}
-              >
-                <SwapLabel show={addShare.isPending ? 'Sharing…' : 'Share'} options={['Share', 'Sharing…']} />
-              </Button>
+            <div className="flex flex-col sm:flex-row sm:items-end gap-2.5">
+              <div className="flex-1 min-w-0">
+                <Field label="User">
+                  <Select
+                    value={selectedUserId}
+                    onChange={setSelectedUserId}
+                    options={[
+                      { value: '', label: 'Select a workspace user…' },
+                      ...members.map((m) => ({
+                        value: m.user_id,
+                        label: `${m.name || m.email} (${m.email})`,
+                      })),
+                    ]}
+                  />
+                </Field>
+              </div>
+              <div className="flex-1 min-w-0">
+                <Field label="Access level">
+                  <Select value={relation} onChange={setRelation} options={relOptions} />
+                </Field>
+              </div>
+              <div className="shrink-0">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={!selectedUserId || !relation || addShare.isPending}
+                  onClick={() => addShare.mutate()}
+                >
+                  <SwapLabel show={addShare.isPending ? 'Sharing…' : 'Share'} options={['Share', 'Sharing…']} />
+                </Button>
+              </div>
             </div>
           </div>
         )}

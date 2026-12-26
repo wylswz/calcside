@@ -40,6 +40,11 @@ services:
       # demand through the private render service (EP-0024).
       CALCSIDE_RENDER_URL: http://render:8091
       CALCSIDE_RENDER_KEY: ${CALCSIDE_RENDER_KEY:?run `make docker-env` first, or set CALCSIDE_RENDER_KEY}
+      # Fine-grained ReBAC authorization engine: "local" (default) or "spicedb"
+      # (start SpiceDB with `docker compose --profile spicedb up -d`).
+      CALCSIDE_AUTHZ_ENGINE: ${CALCSIDE_AUTHZ_ENGINE:-local}
+      CALCSIDE_AUTHZ_SPICEDB_ENDPOINT: ${CALCSIDE_AUTHZ_SPICEDB_ENDPOINT:-http://spicedb:8443}
+      CALCSIDE_AUTHZ_SPICEDB_TOKEN: ${CALCSIDE_AUTHZ_SPICEDB_TOKEN:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -140,6 +145,25 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  # Optional SpiceDB Zanzibar authorization engine (enable with
+  # `docker compose --profile spicedb up -d` and CALCSIDE_AUTHZ_ENGINE=spicedb).
+  spicedb:
+    image: authzed/spicedb:v1.42.0
+    profiles: ["spicedb"]
+    command:
+      - serve
+      - --http-enabled
+      - --http-addr=:8443
+      - --grpc-preshared-key=${CALCSIDE_AUTHZ_SPICEDB_TOKEN:?set CALCSIDE_AUTHZ_SPICEDB_TOKEN in docker/.env}
+      - --datastore-engine=${SPICEDB_DATASTORE_ENGINE:-memory}
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=127.0.0.1:50051"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
       start_period: 5s
     restart: unless-stopped
 

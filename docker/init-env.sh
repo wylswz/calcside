@@ -10,11 +10,13 @@ if [ ! -f "$env_file" ]; then
   shared_key="$(openssl rand -base64 32)"
   secret_key="$(openssl rand -base64 32)"
   render_key="$(openssl rand -base64 32)"
+  spicedb_token="$(openssl rand -hex 24)"
 
   sed \
     -e "s|^CALCSIDE_WORKER_SHARED_KEY=$|CALCSIDE_WORKER_SHARED_KEY=$shared_key|" \
     -e "s|^# CALCSIDE_SECRET_KEY=$|CALCSIDE_SECRET_KEY=$secret_key|" \
     -e "s|^CALCSIDE_RENDER_KEY=$|CALCSIDE_RENDER_KEY=$render_key|" \
+    -e "s|^CALCSIDE_AUTHZ_SPICEDB_TOKEN=$|CALCSIDE_AUTHZ_SPICEDB_TOKEN=$spicedb_token|" \
     "$dir/.env.example" > "$env_file"
 
   echo "wrote docker/.env (gitignored)"
