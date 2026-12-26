@@ -36,7 +36,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		wire.Bind(new(runsvc.AuditSink), new(*audit.Recorder)),
 		provideSandboxOptions, sandbox.New, vault.New,
 		wire.Bind(new(iam.SpecValidator), new(*sandbox.Service)),
-		wire.FieldsOf(new(config.Config), "MaxInstancesPerUser"),
+		wire.FieldsOf(new(config.Config), "MaxInstancesPerUser", "ConsoleOrigin"),
 		access.New,
 		wire.Value(time.Now), iam.New,
 		policysvc.New,
@@ -47,7 +47,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		workspacesvc.New, auditsvc.New, provideExtCatalog, catalog.New,
 		provideAuth, provideBasic, provideAnonymous, provideGoogle, provideWeb, provideArtifacts,
 		provideRenderClient,
-		wire.Struct(new(api.Deps), "IAM", "Vault", "Policy", "Audit", "Catalog", "Sandbox", "Workspace", "Access", "LLMProvider", "Connection", "Auth", "Basic", "Web", "Anonymous", "Previews", "Application", "Run", "Module", "Render"),
+		wire.Struct(new(api.Deps), "IAM", "Vault", "Policy", "Audit", "Catalog", "Sandbox", "Workspace", "Access", "LLMProvider", "Connection", "Auth", "Basic", "Web", "Anonymous", "Previews", "ConsoleOrigin", "Application", "Run", "Module", "Render"),
 		provideApplicationService, provideRunService, provideServingService, provideModuleService, provideServer, wire.Struct(new(application), "*"),
 	)
 	return nil, nil, nil

@@ -45,11 +45,13 @@ function ConnectionForm({ conn, entries, onClose }: {
   const initialEntry = findExtension(entries, initialSource)
   const [name, setName] = useState(conn?.name ?? '')
   const [source, setSource] = useState(initialSource)
+  const [authType, setAuthType] = useState<'static' | 'oauth2'>(conn?.auth_type ?? 'static')
   const [config, setConfig] = useState<Record<string, unknown>>(() => conn ? { ...(conn.config ?? {}) } : nonSecretDefaults(initialEntry))
   const [secrets, setSecrets] = useState<Record<string, string>>({})
   const [domains, setDomains] = useState((conn?.allowed_domains ?? []).join(', '))
   const [err, setErr] = useState('')
   const entry = findExtension(entries, source)
+  const redirectURL = `${window.location.origin}/api/v1/oauth/connections/callback`
 
   const save = useMutation({
     mutationFn: () => {
@@ -62,6 +64,7 @@ function ConnectionForm({ conn, entries, onClose }: {
         name,
         source,
         sum: entry?.sum,
+        auth_type: authType,
         config,
         ...(Object.keys(secretPayload).length > 0 ? { secrets: secretPayload } : {}),
         ...(domList.length > 0 ? { allowed_domains: domList } : {}),
@@ -121,8 +124,52 @@ function ConnectionForm({ conn, entries, onClose }: {
           </Field>
         </div>
 
+        {!conn && (
+          <Field label="Authentication mode">
+            <Select
+              ariaLabel="Authentication mode"
+              className="w-full"
+              value={authType}
+              onChange={(v) => setAuthType(v === 'oauth2' ? 'oauth2' : 'static')}
+              options={[
+                { value: 'static', label: 'Static secret / API token' },
+                { value: 'oauth2', label: 'OAuth 2.0 (Authorization Code + PKCE)' },
+              ]}
+            />
+          </Field>
+        )}
+
+        {authType === 'oauth2' && (
+          <div className="space-y-3 rounded-[4px] border border-line p-3">
+            <div className="text-xs">
+              <span className="mb-1 block font-medium text-ink">Redirect URL (configure this on your OAuth provider)</span>
+              <code className="block break-all rounded-[3px] border border-line bg-bg px-2 py-1.5 font-mono text-sec">{redirectURL}</code>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="OAuth Client ID">
+                <input className={inputCls + ' font-mono text-xs'} value={secrets.oauth_client_id ?? ''} onChange={(e) => setSecrets((s) => ({ ...s, oauth_client_id: e.target.value }))} placeholder={conn ? 'Leave blank to keep existing' : 'client_id'} />
+              </Field>
+              <Field label="OAuth Client Secret">
+                <input type="password" autoComplete="new-password" className={inputCls + ' font-mono text-xs'} value={secrets.oauth_client_secret ?? ''} onChange={(e) => setSecrets((s) => ({ ...s, oauth_client_secret: e.target.value }))} placeholder={conn ? 'Leave blank to keep existing' : 'client_secret'} />
+              </Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Authorization URL (optional; uses extension default)">
+                <input className={inputCls + ' font-mono text-xs'} value={String(config.oauth_authorization_url ?? '')} onChange={(e) => setConfig((c) => ({ ...c, oauth_authorization_url: e.target.value }))} placeholder="https://github.com/login/oauth/authorize" />
+              </Field>
+              <Field label="Token URL (optional; uses extension default)">
+                <input className={inputCls + ' font-mono text-xs'} value={String(config.oauth_token_url ?? '')} onChange={(e) => setConfig((c) => ({ ...c, oauth_token_url: e.target.value }))} placeholder="https://github.com/login/oauth/access_token" />
+              </Field>
+            </div>
+            <Field label="Scopes (space-separated; optional)">
+              <input className={inputCls + ' font-mono text-xs'} value={String(config.oauth_scopes ?? '')} onChange={(e) => setConfig((c) => ({ ...c, oauth_scopes: e.target.value }))} placeholder="repo read:user" />
+            </Field>
+          </div>
+        )}
+
         {(entry?.config ?? []).map((f) => {
           if (f.type === 'secret') {
+            if (authType === 'oauth2') return null
             const alreadySet = conn?.secret_fields?.includes(f.name) ?? false
             return (
               <Field key={f.name} label={`${f.name} (secret)${alreadySet ? ' · configured' : ''}`}>
@@ -190,6 +237,14 @@ export default function Connections({ bare = false }: { bare?: boolean }) {
     mutationFn: (id: string) => api.del(`/api/v1/connections/${id}`),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['connections'] }); setDeleting(null) },
   })
+  const startOAuth = useMutation({
+    mutationFn: (id: string) => api.post<{ authorize_url: string }>(`/api/v1/connections/${id}/oauth/start`, {}),
+    onSuccess: (r) => { window.location.assign(r.authorize_url) },
+  })
+  const revokeOAuth = useMutation({
+    mutationFn: (id: string) => api.post(`/api/v1/connections/${id}/oauth/revoke`, {}),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['connections'] }) },
+  })
 
   const connections = connResp?.connections ?? []
   const extensions = (extResp?.extensions ?? []).filter((e) => !e.interface)
@@ -221,6 +276,7 @@ export default function Connections({ bare = false }: { bare?: boolean }) {
                   <span className="font-mono font-medium text-ink">{c.name}</span>
                   <Tag>{c.extension_family}</Tag>
                   <Tag>{c.auth_type}</Tag>
+                  {c.auth_type === 'oauth2' && <Tag>{String(c.config?.oauth_status ?? 'pending')}</Tag>}
                   {c.secret_fields.length > 0 && <Tag>{c.secret_fields.length} secret{c.secret_fields.length === 1 ? '' : 's'}</Tag>}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-mute">
@@ -231,6 +287,16 @@ export default function Connections({ bare = false }: { bare?: boolean }) {
               </div>
               {canConfigure && (
                 <div className="flex items-center gap-2">
+                  {c.auth_type === 'oauth2' && (
+                    <>
+                      <Button variant="primary" disabled={startOAuth.isPending} onClick={() => startOAuth.mutate(c.id)}>
+                        <SwapLabel show={c.config?.oauth_status === 'connected' ? 'Re-authorize' : 'Authorize'} options={['Authorize', 'Re-authorize']} />
+                      </Button>
+                      {c.config?.oauth_status === 'connected' && (
+                        <Button disabled={revokeOAuth.isPending} onClick={() => revokeOAuth.mutate(c.id)}>Disconnect</Button>
+                      )}
+                    </>
+                  )}
                   <Button onClick={() => setEditing(c)}>Edit</Button>
                   <Button variant="danger" onClick={() => setDeleting(c)}>Delete</Button>
                 </div>

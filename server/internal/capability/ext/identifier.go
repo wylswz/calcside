@@ -129,6 +129,17 @@ type CapabilityManifest struct {
 	Dependencies []types.CapabilityName `yaml:"dependencies"`
 	Ops          []OpSpec               `yaml:"ops"`
 	Config       []ConfigField          `yaml:"config"`
+	OAuth        *OAuthSpec             `yaml:"oauth,omitempty"`
+}
+
+// OAuthSpec declares optional OAuth 2.0 Authorization Code metadata for
+// workspace connections binding this extension.
+type OAuthSpec struct {
+	AuthorizationURL string   `yaml:"authorization_url" json:"authorization_url"`
+	TokenURL         string   `yaml:"token_url" json:"token_url"`
+	DefaultScopes    []string `yaml:"default_scopes,omitempty" json:"default_scopes,omitempty"`
+	TokenField       string   `yaml:"token_field,omitempty" json:"token_field,omitempty"`
+	PKCE             *bool    `yaml:"pkce,omitempty" json:"pkce,omitempty"`
 }
 
 // OpSpec declares one exported operation. Params holds the positional
