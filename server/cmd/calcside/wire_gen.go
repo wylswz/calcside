@@ -171,7 +171,7 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		cleanup()
 		return nil, nil, err
 	}
-	servingService, err := provideServingService(store, service, v, scheduler)
+	servingService, err := provideServingService(store, service, connectionService, v, scheduler)
 	if err != nil {
 		cleanup5()
 		cleanup4()

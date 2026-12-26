@@ -800,6 +800,11 @@ func (s *Service) ReleaseBoundary(ctx context.Context, a service.Actor, rel *sto
 			return nil, service.Errf(types.ErrCodeBadSpec, "%s", err.Error())
 		}
 	}
+	if _, connSecrets, err := s.applyConnections(ctx, a.WorkspaceID, rel.Spec, true); err != nil {
+		return nil, err
+	} else if len(connSecrets) > 0 {
+		resolved = append(resolved, connSecrets...)
+	}
 	// Global policy union matches the scheduler's namespacing exactly:
 	// the release's own global snapshot under release/ and the current
 	// server set under server/ — neither may shadow the other.

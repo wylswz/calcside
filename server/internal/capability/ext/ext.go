@@ -464,7 +464,7 @@ func (f factory) New(cfgAny any, env capability.InstanceEnv) (starlark.Value, io
 				continue
 			}
 			name := secretRefName(ac.config[cf.Name])
-			if name == "" {
+			if name == "" || strings.HasPrefix(name, "EXT_CALLER_") {
 				continue
 			}
 			if !env.TestOnly && (env.Secrets == nil || env.Secrets.Lookup(name) == nil) {

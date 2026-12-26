@@ -26,8 +26,8 @@ func (d Deps) connectionOAuthRedirectURL(r *http.Request) string {
 }
 
 func (d Deps) registerConnectionOAuthRoutes(r *gin.Engine) {
-	// Session-authenticated start & revoke endpoints (CSRF-safe: require session cookie, never API key).
-	r.POST("/api/v1/connections/:id/oauth/start", d.resolveOnly(), func(c *gin.Context) {
+	// Session-authenticated start & revoke endpoints (CSRF-safe: require session/dev auth, never API key).
+	r.POST("/api/v1/connections/:id/oauth/start", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
@@ -49,7 +49,7 @@ func (d Deps) registerConnectionOAuthRoutes(r *gin.Engine) {
 		rawJSON{http.StatusOK, res}.write(c.Writer)
 	})
 
-	r.POST("/api/v1/connections/:id/oauth/revoke", d.resolveOnly(), func(c *gin.Context) {
+	r.POST("/api/v1/connections/:id/oauth/revoke", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
@@ -72,7 +72,7 @@ func (d Deps) registerConnectionOAuthRoutes(r *gin.Engine) {
 	})
 
 	// OAuth 2.0 redirect callback from third-party provider.
-	r.GET(connectionOAuthCallbackPath, d.resolveOnly(), func(c *gin.Context) {
+	r.GET(connectionOAuthCallbackPath, d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil || p.ViaKey() {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "console session required to complete oauth")

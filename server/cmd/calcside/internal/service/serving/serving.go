@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"calcside/internal/placement"
+	"calcside/cmd/calcside/internal/service/sandbox"
 	"calcside/internal/runtime"
 	"calcside/internal/store"
 )
@@ -62,6 +63,9 @@ type Options struct {
 	// Secrets resolves release vault refs at prepare time; may be nil
 	// only when no release can carry secrets.
 	Secrets SecretResolver
+	// Connections resolves workspace extension connections referenced by
+	// published releases at replica prepare time.
+	Connections sandbox.ConnectionResolver
 	// Scheduler owns placement and replica claims over the shared
 	// registered-node membership. Optional when DisableAutoReconcile is true.
 	Scheduler Reconciler
@@ -534,6 +538,13 @@ func (s *Service) PrepareReplica(ctx context.Context, req *runtime.NodePrepareRe
 			return nil, errInternal
 		}
 		secrets = resolved
+	}
+	if s.o.Connections != nil {
+		connSecs, err := sandbox.ResolveSpecConnections(ctx, s.o.Connections, inst.WorkspaceID, rel.Spec)
+		if err != nil {
+			return nil, errInternal
+		}
+		secrets = append(secrets, connSecs...)
 	}
 	// Policy union: server modules are added under a namespaced key —
 	// they can never shadow or override the release's own snapshot.

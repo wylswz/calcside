@@ -26,7 +26,7 @@ func (d Deps) publicOriginFor(r *http.Request) string {
 
 func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 	// Authenticated trigger management routes.
-	r.GET("/api/v1/applications/:id/triggers", d.resolveOnly(), func(c *gin.Context) {
+	r.GET("/api/v1/applications/:id/triggers", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
@@ -53,7 +53,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 		rawJSON{http.StatusOK, map[string]any{"triggers": out}}.write(c.Writer)
 	})
 
-	r.POST("/api/v1/applications/:id/triggers", d.resolveOnly(), func(c *gin.Context) {
+	r.POST("/api/v1/applications/:id/triggers", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
@@ -90,7 +90,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 		rawJSON{http.StatusCreated, res}.write(c.Writer)
 	})
 
-	r.PUT("/api/v1/triggers/:id", d.resolveOnly(), func(c *gin.Context) {
+	r.PUT("/api/v1/triggers/:id", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
@@ -123,7 +123,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 		rawJSON{http.StatusOK, map[string]any{"trigger": tr}}.write(c.Writer)
 	})
 
-	r.DELETE("/api/v1/triggers/:id", d.resolveOnly(), func(c *gin.Context) {
+	r.DELETE("/api/v1/triggers/:id", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")
@@ -140,7 +140,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 		rawJSON{http.StatusOK, map[string]any{"ok": true}}.write(c.Writer)
 	})
 
-	r.GET("/api/v1/triggers/:id/deliveries", d.resolveOnly(), func(c *gin.Context) {
+	r.GET("/api/v1/triggers/:id/deliveries", d.authMiddleware(), func(c *gin.Context) {
 		p := auth.FromContext(c.Request.Context())
 		if p == nil {
 			writeErr(c.Writer, http.StatusUnauthorized, types.ErrCodeUnauthorized, "authentication required")

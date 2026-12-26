@@ -275,10 +275,10 @@ func provideWeb() fs.FS {
 
 // provideServingService is the API-side persistent control plane. It
 // owns SQL; workers never touch the database.
-func provideServingService(st store.Store, secrets sandbox.SecretResolver,
+func provideServingService(st store.Store, secrets sandbox.SecretResolver, connSvc *connectionsvc.Service,
 	globalPolicies map[string]string, sch *scheduler.Scheduler) (*serving.Service, error) {
 	return serving.New(serving.Options{
-		Store: st, Secrets: secrets, Scheduler: sch,
+		Store: st, Secrets: secrets, Connections: connSvc, Scheduler: sch,
 		GlobalPolicies: globalPolicies,
 	})
 }
