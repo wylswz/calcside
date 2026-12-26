@@ -12,8 +12,14 @@ ops:
     doc: List a provider's model ids.
     params: [provider]
   - name: respond
-    doc: Chat completion; returns {text, finish_reason, usage:{input_tokens,output_tokens}}
+    doc: Chat completion with optional tool calling; options may include tools and tool_choice; returns {text, tool_calls, finish_reason, usage:{input_tokens,output_tokens}}
     params: [provider, messages, model, options]
+  - name: extension_tools
+    doc: Build normalized LLM tool definitions from granted extensions' manifests; optional alias and ops filters.
+    params: [alias, ops]
+  - name: tool_result
+    doc: Build a normalized tool-role message {role:"tool", tool_call_id, name, content} for multi-turn tool loops.
+    params: [tool_call_id, name, content]
   - name: structured
     doc: Completion parsed as JSON conforming to schema; options such as max_tokens bound output length to stay inside the exec deadline; returns the parsed value
     params: [provider, messages, schema, model, options]

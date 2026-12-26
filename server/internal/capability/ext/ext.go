@@ -447,7 +447,10 @@ func (f factory) New(cfgAny any, env capability.InstanceEnv) (starlark.Value, io
 			if err != nil {
 				return nil, nil, err
 			}
-			extra = starlark.StringDict{providerRegistryProp: pv}
+			extra = starlark.StringDict{
+				providerRegistryProp:     pv,
+				"extension_tool_schemas": buildExtensionToolSchemas(v),
+			}
 		}
 		globals, err := ac.mod.init(env.Context, env.Bindings, ac.config, env.MaxSteps, extra)
 		if err != nil {
@@ -655,6 +658,9 @@ func opBuiltin(alias string, op OpSpec, fn starlark.Value, ac aliasCfg, gate *ca
 					}
 					if ac.mod.Commit != "" {
 						meta["commit"] = ac.mod.Commit
+					}
+					if err == nil && ac.llmExt {
+						extractLLMAuditMeta(v, meta)
 					}
 					s, isStream := v.(*stream.Stream)
 					if err != nil || !isStream {

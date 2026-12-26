@@ -12,15 +12,59 @@ def _split(messages):
     system = ""
     contents = []
     for m in messages:
-        if m["role"] == "system":
+        role = m.get("role", "user")
+        if role == "system":
             if system != "":
                 system += "\n"
             system += m["content"]
-        elif m["role"] == "assistant":
-            contents.append({"role": "model", "parts": [{"text": m["content"]}]})
+        elif role == "tool":
+            content = m.get("content", "")
+            resp = content if type(content) == "dict" else {"result": content}
+            part = {"functionResponse": {"name": m.get("name", ""), "response": resp}}
+            if len(contents) > 0 and contents[-1]["role"] == "user" and "functionResponse" in contents[-1]["parts"][0]:
+                contents[-1]["parts"].append(part)
+            else:
+                contents.append({"role": "user", "parts": [part]})
+        elif role == "assistant":
+            parts = []
+            txt = m.get("content", "")
+            if txt != "":
+                parts.append({"text": txt})
+            for tc in m.get("tool_calls") or []:
+                args = tc.get("arguments", {})
+                if type(args) == "string":
+                    args = json.decode(args)
+                parts.append({"functionCall": {"name": tc["name"], "args": args}})
+            if len(parts) == 0:
+                parts.append({"text": ""})
+            contents.append({"role": "model", "parts": parts})
         else:
             contents.append({"role": "user", "parts": [{"text": m["content"]}]})
     return system, contents
+
+
+def _format_tools(tools):
+    decls = []
+    for t in tools:
+        decl = {
+            "name": t["name"],
+            "description": t.get("description", ""),
+        }
+        params = t.get("parameters")
+        if params != None:
+            decl["parameters"] = params
+        decls.append(decl)
+    return [{"functionDeclarations": decls}]
+
+
+def _format_tool_choice(tc):
+    if type(tc) == "dict" and "name" in tc:
+        return {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tc["name"]]}}
+    if tc == "required":
+        return {"functionCallingConfig": {"mode": "ANY"}}
+    if tc == "none":
+        return {"functionCallingConfig": {"mode": "NONE"}}
+    return {"functionCallingConfig": {"mode": "AUTO"}}
 
 
 def _post(model, body):
@@ -67,12 +111,33 @@ def respond(messages, model, options=None):
     if system != "":
         body["systemInstruction"] = {"parts": [{"text": system}]}
     if options != None:
-        body["generationConfig"] = options
+        gc = {}
+        for k in options:
+            if k == "tools":
+                body["tools"] = _format_tools(options[k])
+            elif k == "tool_choice":
+                body["toolConfig"] = _format_tool_choice(options[k])
+            else:
+                gc[k] = options[k]
+        if len(gc) > 0:
+            body["generationConfig"] = gc
     d = _post(model, body)
+    calls = []
+    parts = d["candidates"][0]["content"].get("parts", [])
+    for i, p in enumerate(parts):
+        fc = p.get("functionCall")
+        if fc != None:
+            calls.append({
+                "id": fc.get("id") or ("call_" + str(i)),
+                "name": fc.get("name", ""),
+                "arguments": fc.get("args", {}),
+            })
     u = d.get("usageMetadata", {})
+    fr = "tool_calls" if len(calls) > 0 else d["candidates"][0].get("finishReason", "")
     return {
         "text": _text(d),
-        "finish_reason": d["candidates"][0].get("finishReason", ""),
+        "tool_calls": calls,
+        "finish_reason": fr,
         "usage": {
             "input_tokens": u.get("promptTokenCount", 0),
             "output_tokens": u.get("candidatesTokenCount", 0),

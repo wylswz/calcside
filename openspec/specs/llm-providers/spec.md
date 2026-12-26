@@ -56,13 +56,23 @@ The system SHALL let an instance grant the `llm` capability extension, which SHA
 
 ### Requirement: LLM audit records metadata, never content
 
-The system SHALL record provider, model, input and output token counts, finish reason and latency in audit metadata. Audit and hook metadata MUST NOT contain prompts, completions or API keys.
+The system SHALL record provider, model, input and output token counts, finish reason, tool call count, tool call names and latency in audit metadata. Audit and hook metadata MUST NOT contain prompts, completions, tool call arguments or API keys.
 
 #### Scenario: Audit has no prompt text
 
 - **GIVEN** a completed llm call
 - **WHEN** its audit event is read
 - **THEN** it contains model and token metadata and no message content
+
+### Requirement: Providers support normalized tool calling for agent loops
+
+The system SHALL allow `ext.llm.respond` to accept `tools` and `tool_choice` in `options`, and multi-turn `assistant` (`tool_calls`) and `tool` (`tool_call_id`, `name`, `content`) messages across built-in providers. Responses SHALL return normalized `tool_calls` (`[{id, name, arguments}]`) and set `finish_reason` to `"tool_calls"` whenever tool calls are returned. `ext.llm.extension_tools` SHALL derive normalized tool definitions from granted extension manifests.
+
+#### Scenario: A multi-turn agent loop dispatches tool calls
+
+- **GIVEN** an instance granting `ext.llm` and another extension
+- **WHEN** the script passes `ext.llm.extension_tools()` to `ext.llm.respond`, executes returned `tool_calls`, and sends back `ext.llm.tool_result`
+- **THEN** the loop completes with the model's final answer and audit records only tool names and counts without arguments
 
 ### Requirement: Provider streaming is optional
 
