@@ -9,9 +9,15 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote/gen"
+	"calcside/internal/telemetry"
 )
 
 // NewHandler serves the runtime contract over authenticated HTTP, with
@@ -24,7 +30,7 @@ import (
 // request — a worker without it is unreachable, not open.
 func NewHandler(rt runtime.Runtime, key []byte) http.Handler {
 	r := gin.New()
-	r.Use(gin.Recovery(), AuthMiddleware(key))
+	r.Use(gin.Recovery(), traceExtractMiddleware(), AuthMiddleware(key))
 	gen.RegisterHandlers(r, gen.NewStrictHandlerWithOptions(strict{rt: rt},
 		nil,
 		gen.StrictGinServerOptions{
@@ -105,18 +111,53 @@ func envelope(err error) gen.ErrorEnvelope {
 	return e
 }
 
+func traceExtractMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx := otel.GetTextMapPropagator().Extract(c.Request.Context(), propagation.HeaderCarrier(c.Request.Header))
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
+}
+
 func (s strict) RuntimeCreate(ctx context.Context, req gen.RuntimeCreateRequestObject) (gen.RuntimeCreateResponseObject, error) {
-	resp, err := s.rt.Create(requestContext(ctx), req.Body)
+	rctx, span := telemetry.Tracer().Start(requestContext(ctx), "calcside.worker.create",
+		trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(attribute.String("calcside.instance.id", req.Body.InstanceID)),
+	)
+	defer span.End()
+	resp, err := s.rt.Create(rctx, req.Body)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return gen.RuntimeCreatedefaultJSONResponse{Body: envelope(err), StatusCode: statusOf(err)}, nil
 	}
 	return gen.RuntimeCreate200JSONResponse(*resp), nil
 }
 
 func (s strict) RuntimeExec(ctx context.Context, req gen.RuntimeExecRequestObject) (gen.RuntimeExecResponseObject, error) {
-	resp, err := s.rt.Exec(requestContext(ctx), req.Body)
+	rctx, span := telemetry.Tracer().Start(requestContext(ctx), "calcside.worker.exec",
+		trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(
+			attribute.String("calcside.instance.id", req.Body.InstanceID),
+			attribute.String("calcside.section.name", req.Body.SourceName),
+			attribute.String("calcside.section.exec_id", req.Body.ExecID),
+		),
+	)
+	defer span.End()
+	resp, err := s.rt.Exec(rctx, req.Body)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return gen.RuntimeExecdefaultJSONResponse{Body: envelope(err), StatusCode: statusOf(err)}, nil
+	}
+	if resp != nil {
+		span.SetAttributes(
+			attribute.Int64("calcside.section.duration_ms", resp.Result.DurationMs),
+			attribute.Int64("calcside.section.steps", int64(resp.Result.Steps)),
+		)
+		if resp.Result.Error != nil {
+			span.SetStatus(codes.Error, resp.Result.Error.Message)
+		}
 	}
 	return gen.RuntimeExec200JSONResponse(*resp), nil
 }

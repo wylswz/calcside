@@ -13,6 +13,7 @@ import (
 
 	"calcside/cmd/calcside/internal/config"
 	"calcside/cmd/calcside/internal/service/sandbox"
+	"calcside/internal/telemetry"
 )
 
 func main() {
@@ -34,6 +35,16 @@ func main() {
 func serve(cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	otelProv, err := telemetry.Init(ctx, cfg.OTel)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = otelProv.Shutdown(sctx)
+	}()
 
 	app, cleanup, err := initializeApp(ctx, cfg)
 	if err != nil {

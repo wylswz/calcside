@@ -10,6 +10,7 @@ import (
 	"calcside/internal/capability"
 	common "calcside/internal/config"
 	"calcside/internal/placement"
+	"calcside/internal/telemetry"
 )
 
 // WorkerConfig is calcside-worker's configuration — a separate shape
@@ -39,6 +40,7 @@ type WorkerConfig struct {
 	ExtFetchTimeout      time.Duration
 	InstanceMemoryMax    int64
 	InstanceCgroupParent string
+	OTel                 telemetry.Config
 }
 
 // ParseWorker parses calcside-worker's flags. Everything about limits
@@ -71,7 +73,11 @@ func ParseWorker(args []string) (WorkerConfig, error) {
 	fs.DurationVar(&c.ExtFetchTimeout, "ext-fetch-timeout", common.EnvDur("EXT_FETCH_TIMEOUT", 30*time.Second), "remote ext fetch timeout")
 	fs.Int64Var(&c.InstanceMemoryMax, "instance-memory-max", int64(common.EnvInt("INSTANCE_MEMORY_MAX", 64<<20)), "per-instance memory cap in bytes (Linux cgroup v2; 0 disables)")
 	fs.StringVar(&c.InstanceCgroupParent, "instance-cgroup-parent", common.EnvOr("INSTANCE_CGROUP_PARENT", ""), "cgroup v2 group (relative to /sys/fs/cgroup) holding per-instance groups; empty uses this process's own group")
+	telemetry.RegisterFlags(fs, &c.OTel, "calcside-worker")
 	if err := fs.Parse(args); err != nil {
+		return c, err
+	}
+	if err := c.OTel.Normalize(); err != nil {
 		return c, err
 	}
 	for _, s := range strings.Split(netCIDRs, ",") {
