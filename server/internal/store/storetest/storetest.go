@@ -1030,6 +1030,9 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	t.Run("modules", func(t *testing.T) {
 		RunModules(t, newStore(t))
 	})
+	t.Run("extension_connections", func(t *testing.T) {
+		extensionConnectionsSuite(t, newStore(t))
+	})
 }
 
 // Workspace write-lock contention: a held workspace transaction blocks

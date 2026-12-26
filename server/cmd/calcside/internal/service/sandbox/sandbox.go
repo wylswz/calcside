@@ -92,6 +92,9 @@ type Options struct {
 	// Manifests reads pinned extension manifests for environment
 	// binding resolution; required when a spec carries spec.environment.
 	Manifests ManifestReader
+	// Connections resolves workspace-scoped per-extension connections
+	// referenced via capabilities.ext.<alias>.connection.
+	Connections ConnectionResolver
 	// GlobalPolicies is the --policy-dir snapshot, loaded once at
 	// startup and shipped with every create request so that every node
 	// evaluates the same modules.
@@ -106,20 +109,21 @@ type Options struct {
 }
 
 type Service struct {
-	st         store.Store
-	rt         runtime.Runtime
-	secrets    SecretResolver
-	audit      AuditSink
-	reg        *capability.Registry
-	ext        *capext.Inspector
-	limits     capability.ServerLimits
-	access     *access.Checker
-	globalPols map[string]string
-	maxPerUser int
-	now        func() time.Time
-	pinner     SpecPinner
-	manifests  ManifestReader
-	rebind     func(store.Store) (BoundaryBindings, error)
+	st          store.Store
+	rt          runtime.Runtime
+	secrets     SecretResolver
+	audit       AuditSink
+	reg         *capability.Registry
+	ext         *capext.Inspector
+	limits      capability.ServerLimits
+	access      *access.Checker
+	globalPols  map[string]string
+	maxPerUser  int
+	now         func() time.Time
+	pinner      SpecPinner
+	manifests   ManifestReader
+	connections ConnectionResolver
+	rebind      func(store.Store) (BoundaryBindings, error)
 }
 
 // Activity aggregates run stats per instance for the list view; the
@@ -141,7 +145,7 @@ func New(o Options) *Service {
 		reg: o.Registry, ext: capext.NewInspector(o.Ext), limits: o.Limits, rebind: o.Rebind,
 		access: o.Access, globalPols: o.GlobalPolicies,
 		maxPerUser: o.MaxInstancesPerUser, now: o.Now, pinner: o.SpecPinner,
-		manifests: o.Manifests,
+		manifests: o.Manifests, connections: o.Connections,
 	}
 }
 
@@ -414,8 +418,14 @@ func (s *Service) validateSpecWithModules(ctx context.Context, a service.Actor, 
 			return nil, nil, nil, nil, fail(err)
 		}
 	}
-	// Environment bindings merge into ext.config/spec.secrets after
-	// pinning (sums exist) and before capability config validation.
+	// Extension connection bindings and environment bindings merge into
+	// ext.config/spec.secrets after pinning (sums exist) and before
+	// capability config validation.
+	isTestOnly := len(testOnly) > 0 && testOnly[0]
+	rawSpec, connSecrets, err := s.applyConnections(ctx, a.WorkspaceID, rawSpec, resolve && !isTestOnly)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	rawSpec, err = s.applyEnvironment(ctx, a.WorkspaceID, rawSpec)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -433,9 +443,11 @@ func (s *Service) validateSpecWithModules(ctx context.Context, a service.Actor, 
 	}
 	var resolved []runtime.Secret
 	var sanitized map[string]runtime.SecretSpec
-	isTestOnly := len(testOnly) > 0 && testOnly[0]
 	if resolve {
 		resolved, sanitized, err = s.secrets.Resolve(ctx, a.WorkspaceID, spec.Secrets)
+		if err == nil && len(connSecrets) > 0 {
+			resolved = append(resolved, connSecrets...)
+		}
 	} else {
 		sanitized, err = s.secrets.Describe(ctx, a.WorkspaceID, spec.Secrets)
 		if err != nil && isTestOnly {
@@ -889,10 +901,11 @@ func (s *Service) ApplicationReviewBoundary(ctx context.Context, a service.Actor
 // capability options. A transaction-rebound sandbox swaps all of them
 // at once so no lookup escapes to the root store.
 type BoundaryBindings struct {
-	Secrets    SecretResolver
-	SpecPinner SpecPinner
-	Manifests  ManifestReader
-	Ext        *capext.Options
+	Secrets     SecretResolver
+	SpecPinner  SpecPinner
+	Manifests   ManifestReader
+	Connections ConnectionResolver
+	Ext         *capext.Options
 }
 
 // cloneRegistry copies the service's registry — every registered
@@ -934,6 +947,9 @@ func (s *Service) WithStore(st store.Store) (*Service, error) {
 		}
 		nb.pinner = b.SpecPinner
 		nb.manifests = b.Manifests
+		if b.Connections != nil {
+			nb.connections = b.Connections
+		}
 		if b.Ext != nil {
 			nb.ext = capext.NewInspector(b.Ext)
 		}

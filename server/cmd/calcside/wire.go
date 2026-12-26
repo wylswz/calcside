@@ -16,6 +16,7 @@ import (
 	appsvc "calcside/cmd/calcside/internal/service/application"
 	auditsvc "calcside/cmd/calcside/internal/service/audit"
 	"calcside/cmd/calcside/internal/service/catalog"
+	connectionsvc "calcside/cmd/calcside/internal/service/connection"
 	"calcside/cmd/calcside/internal/service/iam"
 	llmprovidersvc "calcside/cmd/calcside/internal/service/llmprovider"
 	policysvc "calcside/cmd/calcside/internal/service/policy"
@@ -41,10 +42,12 @@ func initializeApp(ctx context.Context, cfg config.Config) (*application, func()
 		policysvc.New,
 		llmprovidersvc.New,
 		wire.Bind(new(llmprovidersvc.ExtPinner), new(*extensions.Repository)),
+		connectionsvc.New,
+		wire.Bind(new(connectionsvc.ExtPinner), new(*extensions.Repository)),
 		workspacesvc.New, auditsvc.New, provideExtCatalog, catalog.New,
 		provideAuth, provideBasic, provideAnonymous, provideGoogle, provideWeb, provideArtifacts,
 		provideRenderClient,
-		wire.Struct(new(api.Deps), "IAM", "Vault", "Policy", "Audit", "Catalog", "Sandbox", "Workspace", "Access", "LLMProvider", "Auth", "Basic", "Web", "Anonymous", "Previews", "Application", "Run", "Module", "Render"),
+		wire.Struct(new(api.Deps), "IAM", "Vault", "Policy", "Audit", "Catalog", "Sandbox", "Workspace", "Access", "LLMProvider", "Connection", "Auth", "Basic", "Web", "Anonymous", "Previews", "Application", "Run", "Module", "Render"),
 		provideApplicationService, provideRunService, provideServingService, provideModuleService, provideServer, wire.Struct(new(application), "*"),
 	)
 	return nil, nil, nil

@@ -115,3 +115,13 @@ The system SHALL hide LLM provider extensions from instance creation. Providers 
 - **GIVEN** a workspace with a registered provider
 - **WHEN** the instance extension picker is opened
 - **THEN** the provider adapter is not listed as a selectable extension
+
+### Requirement: Extensions support workspace-scoped named connections
+
+The system SHALL provide workspace-scoped extension connections under `/api/v1/connections`. Each connection SHALL bind to one extension family, store non-secret configuration alongside cipher-encrypted secret fields, derive default `allowed_domains` from `base_url` when omitted, and never return secret values over REST. Instances and applications SHALL be able to reference a connection by name via `capabilities.ext.<alias>.connection`.
+
+#### Scenario: An extension binds by connection name without global secret refs
+
+- **GIVEN** a workspace connection `github-prod` configured for `contrib/github@0.2.0` with a sealed `token`
+- **WHEN** an instance spec configures `capabilities.ext.github` with `connection: "github-prod"`
+- **THEN** the runtime receives the decrypted token scoped to the connection's `allowed_domains` and the persisted spec contains no plaintext

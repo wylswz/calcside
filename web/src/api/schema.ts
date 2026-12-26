@@ -1077,6 +1077,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listConnections"];
+        put?: never;
+        post: operations["createConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getConnection"];
+        put: operations["updateConnection"];
+        post?: never;
+        delete: operations["deleteConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/secrets": {
         parameters: {
             query?: never;
@@ -2176,6 +2208,57 @@ export interface components {
         };
         LLMProvidersResponse: {
             providers?: components["schemas"]["LLMProvider"][];
+        };
+        ExtensionConnection: {
+            id: string;
+            user_id: string;
+            name: components["schemas"]["PolicyName"];
+            extension_family: string;
+            source: string;
+            sum?: string;
+            /** @enum {string} */
+            auth_type: "static" | "oauth2";
+            config: {
+                [key: string]: unknown;
+            };
+            secret_fields: string[];
+            allowed_domains: string[];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ExtensionConnectionRequest: {
+            name: components["schemas"]["PolicyName"];
+            source: string;
+            sum?: string;
+            /** @enum {string} */
+            auth_type?: "static" | "oauth2";
+            config?: {
+                [key: string]: unknown;
+            };
+            secrets?: {
+                [key: string]: string;
+            };
+            allowed_domains?: string[];
+        };
+        ExtensionConnectionUpdateRequest: {
+            name?: components["schemas"]["PolicyName"];
+            source?: string;
+            sum?: string;
+            config?: {
+                [key: string]: unknown;
+            };
+            secrets?: {
+                [key: string]: string;
+            };
+            allowed_domains?: string[];
+        };
+        ExtensionConnectionResponse: {
+            connection?: components["schemas"]["ExtensionConnection"];
+        };
+        ExtensionConnectionsResponse: {
+            connections?: components["schemas"]["ExtensionConnection"][];
         };
         ValidatePolicyRequest: {
             rego: string;
@@ -5298,6 +5381,142 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    listConnections: {
+        parameters: {
+            query?: {
+                workspace?: string;
+                extension?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description workspace extension connections (metadata only, never secret values) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionConnectionsResponse"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    createConnection: {
+        parameters: {
+            query?: {
+                workspace?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtensionConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description created connection */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionConnectionResponse"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    getConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description extension connection metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionConnectionResponse"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    updateConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtensionConnectionUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description updated connection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionConnectionResponse"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    deleteConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
     listSecrets: {
         parameters: {
             query?: {
@@ -5722,6 +5941,8 @@ export const saveNotebookSectionRequestRerunValues: ReadonlyArray<FlattenedDeepR
 export const runSectionsRequestSectionsOneOf0Values: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RunSectionsRequest"]["sections"]> = ["all", "stale"];
 export const runSectionResultStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RunSectionResult"]["status"]> = ["ok", "error", "reused", "skipped", "not_run", "planned"];
 export const policyKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Policy"]["kind"]> = ["builtin", "rego"];
+export const extensionConnectionAuth_typeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ExtensionConnection"]["auth_type"]> = ["static", "oauth2"];
+export const extensionConnectionRequestAuth_typeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ExtensionConnectionRequest"]["auth_type"]> = ["static", "oauth2"];
 export const applicationStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApplicationStatus"]> = ["draft", "preparing", "ready", "degraded", "disabled"];
 export const reviewChangeCategoryValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ReviewChange"]["category"]> = ["sources", "contract", "grants", "rules", "inputs", "requirements"];
 export const reviewChangeKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ReviewChange"]["kind"]> = ["added", "removed", "modified"];
