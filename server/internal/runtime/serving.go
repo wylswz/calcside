@@ -147,6 +147,10 @@ type InvokeRequest struct {
 	// initialized program's environment (with notebook globals, test,
 	// and assert in scope) instead of calling Entry.
 	TestCode string `json:"test_code,omitempty"`
+	// Secrets carries ephemeral per-invocation caller-supplied secrets
+	// (e.g. end-user OAuth tokens). Merged into a fresh cloned secret set
+	// for this call only, wiped on return, and never persisted.
+	Secrets []Secret `json:"secrets,omitempty"`
 }
 
 // InvokeResponse reports one invoke. Audit carries this call's records

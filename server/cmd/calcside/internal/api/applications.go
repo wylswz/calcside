@@ -544,8 +544,17 @@ func (s *strictImpl) InvokeApplication(ctx context.Context, req gen.InvokeApplic
 	if len(input) == 0 {
 		return invokeApplicationResp{rawJSON: appFail(service.BadRequest("input required"))}, nil
 	}
+	// Optional ephemeral caller-supplied credentials via header.
+	var creds application.CallerCredentials
+	if rawCreds := callerCredsHeaderFromCtx(ctx); rawCreds != "" {
+		var perr error
+		creds, perr = application.ParseCallerCredentialsHeader(rawCreds)
+		if perr != nil {
+			return invokeApplicationResp{rawJSON: appFail(service.BadRequest("%s", perr.Error()))}, nil
+		}
+	}
 	d := s.d
 	return invokeApplicationResp{deferred: &appRunResp{ctx: ctx, call: func(cctx context.Context) (*application.RunView, error) {
-		return d.Application.Invoke(cctx, actorOf(p), req.Id, input)
+		return d.Application.InvokeWithCredentials(cctx, actorOf(p), req.Id, input, creds)
 	}}}, nil
 }

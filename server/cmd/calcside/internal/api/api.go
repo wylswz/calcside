@@ -6,6 +6,7 @@ package api
 //go:generate go tool oapi-codegen -config ../../../../../api/oapi-server.yaml ../../../../../api/openapi.yaml
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"log/slog"
@@ -229,7 +230,7 @@ func Handler(d Deps) http.Handler {
 	})
 
 	api := r.Group("/")
-	api.Use(d.authMiddleware(), bodyLimit(), d.Previews.limit())
+	api.Use(d.authMiddleware(), bodyLimit(), d.Previews.limit(), captureCallerCredsHeader())
 	gen.RegisterHandlers(api, strict)
 
 	// auth-raw: session cookie endpoints stay hand-written.
@@ -287,6 +288,22 @@ func (d Deps) resolveOnly() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+type callerCredsCtxKey struct{}
+
+func captureCallerCredsHeader() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if raw := c.Request.Header.Get("X-Calcside-Credentials"); raw != "" {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), callerCredsCtxKey{}, raw))
+		}
+		c.Next()
+	}
+}
+
+func callerCredsHeaderFromCtx(ctx context.Context) string {
+	s, _ := ctx.Value(callerCredsCtxKey{}).(string)
+	return s
 }
 
 func hasBearer(r *http.Request) bool {

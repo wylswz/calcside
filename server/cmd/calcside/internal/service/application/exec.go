@@ -287,6 +287,14 @@ func (s *Service) Test(ctx context.Context, a service.Actor, id string, version 
 
 // Invoke runs the published application against its fenced live replica.
 func (s *Service) Invoke(ctx context.Context, a service.Actor, id string, input json.RawMessage) (*RunView, error) {
+	return s.InvokeWithCredentials(ctx, a, id, input, nil)
+}
+
+// InvokeWithCredentials runs the published application with optional
+// ephemeral caller-supplied credentials (for extensions configured with
+// credential_mode "caller" or "workspace_or_caller"). Caller credentials
+// are validated before worker dispatch and never persisted.
+func (s *Service) InvokeWithCredentials(ctx context.Context, a service.Actor, id string, input json.RawMessage, creds CallerCredentials) (*RunView, error) {
 	app, err := s.o.Access.Application(ctx, a, id, access.Run)
 	if err != nil {
 		return nil, err
@@ -299,12 +307,16 @@ func (s *Service) Invoke(ctx context.Context, a service.Actor, id string, input 
 	if err != nil {
 		return nil, err
 	}
+	rel, rerr := s.o.Store.GetServingRelease(ctx, app.WorkspaceID, rep.ReleaseID)
+	if rerr != nil {
+		return nil, fail(rerr)
+	}
+	ephemeralSecrets, err := ResolveCallerCredentials(rel.Spec, creds)
+	if err != nil {
+		return nil, err
+	}
 	var st *runsvc.Started
 	if s.o.Runs != nil {
-		rel, rerr := s.o.Store.GetServingRelease(ctx, app.WorkspaceID, rep.ReleaseID)
-		if rerr != nil {
-			return nil, fail(rerr)
-		}
 		st, err = s.o.Runs.Begin(ctx, app, rel, store.RunTriggerInvoke, a)
 		if err != nil {
 			return nil, err
@@ -322,6 +334,7 @@ func (s *Service) Invoke(ctx context.Context, a service.Actor, id string, input 
 		ReleaseID: rep.ReleaseID, Generation: rep.Generation, Epoch: rep.Epoch,
 		InvokeID: invokeID, Input: input,
 		RunID: runID, Step: 0, Interrupts: slots,
+		Secrets: ephemeralSecrets,
 	})
 	if out != nil {
 		s.o.Audit.RecordWorkspace(app.WorkspaceID, out.Audit)

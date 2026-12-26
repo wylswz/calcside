@@ -310,6 +310,21 @@ func (m *Manager) Invoke(ctx context.Context, req *runtime.InvokeRequest) (*runt
 	deps := r.deps
 	deps.Context = callCtx
 	deps.Observer = sink
+	if len(req.Secrets) > 0 {
+		ephemeral := r.deps.Secrets.Clone()
+		for _, sc := range req.Secrets {
+			rules, rerr := secrets.ValidateDomains(sc.AllowedDomains)
+			if rerr != nil {
+				return &runtime.InvokeResponse{Result: runtime.ProgramResult{
+					ID:    req.InvokeID,
+					Error: &runtime.ProgramError{Code: "bad_request", Message: "invalid caller secret domains: " + rerr.Error()},
+				}}, nil
+			}
+			ephemeral.Add(sc.Name, []byte(sc.Value), rules)
+		}
+		deps.Secrets = ephemeral
+		defer ephemeral.Wipe()
+	}
 	slots := make([]engine.InterruptSlot, len(req.Interrupts))
 	for i, s := range req.Interrupts {
 		slots[i] = engine.InterruptSlot{
