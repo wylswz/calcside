@@ -381,6 +381,7 @@ type ApplicationTrigger struct {
 	Name            string          `json:"name"`
 	Provider        string          `json:"provider"`
 	Mode            string          `json:"mode"`
+	Handler         string          `json:"handler"`
 	ConnectionID    string          `json:"connection_id,omitempty"`
 	Config          json.RawMessage `json:"config"`
 	EncryptedSecret []byte          `json:"-"`

@@ -11,6 +11,7 @@ interface ApplicationTrigger {
   name: string
   provider: string
   mode: 'webhook' | 'subscription'
+  handler: string
   config: Record<string, unknown>
   enabled: boolean
   created_at: string
@@ -34,8 +35,9 @@ export function AppTriggersModal({ appId, appName, onClose }: {
 }) {
   const qc = useQueryClient()
   const [name, setName] = useState('github-events')
-  const [provider, setProvider] = useState<'github' | 'generic_webhook'>('github')
+  const [provider, setProvider] = useState<'github' | 'feishu' | 'generic_webhook'>('github')
   const [mode, setMode] = useState<'webhook' | 'subscription'>('webhook')
+  const [handler, setHandler] = useState('main')
   const [events, setEvents] = useState('issues, pull_request')
   const [actions, setActions] = useState('opened')
   const [repo, setRepo] = useState('')
@@ -60,6 +62,7 @@ export function AppTriggersModal({ appId, appName, onClose }: {
         name,
         provider,
         mode,
+        handler: handler.trim() || 'main',
         config,
       })
     },
@@ -111,22 +114,30 @@ export function AppTriggersModal({ appId, appName, onClose }: {
 
         <div className="space-y-3 rounded-[4px] border border-line p-3">
           <p className="text-xs font-medium text-ink">Add trigger</p>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Name">
               <input className={inputCls + ' font-mono text-xs'} value={name} onChange={(e) => setName(e.target.value)} placeholder="gh-issues" />
             </Field>
+            <Field label="Handler function (top-level entry)">
+              <input className={inputCls + ' font-mono text-xs'} value={handler} onChange={(e) => setHandler(e.target.value)} placeholder="main, on_github, on_feishu" />
+            </Field>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Provider">
               <Select
                 ariaLabel="Trigger provider"
                 className="w-full"
                 value={provider}
                 onChange={(v) => {
-                  const p = v === 'generic_webhook' ? 'generic_webhook' : 'github'
+                  const p = v === 'feishu' ? 'feishu' : v === 'generic_webhook' ? 'generic_webhook' : 'github'
                   setProvider(p)
                   if (p === 'generic_webhook') setMode('webhook')
+                  if (p === 'feishu') { setEvents('im.message.receive_v1'); setHandler((h) => h === 'main' ? 'on_feishu' : h) }
+                  if (p === 'github') { setEvents('issues, pull_request'); setHandler((h) => h === 'on_feishu' ? 'on_github' : h) }
                 }}
                 options={[
                   { value: 'github', label: 'GitHub' },
+                  { value: 'feishu', label: 'Feishu / Lark' },
                   { value: 'generic_webhook', label: 'Generic Webhook' },
                 ]}
               />
@@ -137,9 +148,9 @@ export function AppTriggersModal({ appId, appName, onClose }: {
                 className="w-full"
                 value={mode}
                 onChange={(v) => setMode(v === 'subscription' ? 'subscription' : 'webhook')}
-                options={provider === 'github'
-                  ? [{ value: 'webhook', label: 'Webhook (push)' }, { value: 'subscription', label: 'Subscription (pull)' }]
-                  : [{ value: 'webhook', label: 'Webhook (push)' }]}
+                options={provider !== 'generic_webhook'
+                  ? [{ value: 'webhook', label: 'Webhook (HTTP push)' }, { value: 'subscription', label: 'Subscription (pull / stream)' }]
+                  : [{ value: 'webhook', label: 'Webhook (HTTP push)' }]}
               />
             </Field>
           </div>
@@ -179,6 +190,7 @@ export function AppTriggersModal({ appId, appName, onClose }: {
                       <span className="font-mono font-medium text-ink">{tr.name}</span>
                       <Tag>{tr.provider}</Tag>
                       <Tag>{tr.mode}</Tag>
+                      <Tag>{tr.handler || 'main'}()</Tag>
                       <Tag>{tr.enabled ? 'enabled' : 'paused'}</Tag>
                     </div>
                     <div className="flex items-center gap-2">
