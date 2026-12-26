@@ -67,6 +67,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 			Name         string          `json:"name"`
 			Provider     string          `json:"provider"`
 			Mode         string          `json:"mode"`
+			Handler      string          `json:"handler"`
 			ConnectionID string          `json:"connection_id"`
 			Config       json.RawMessage `json:"config"`
 			Enabled      *bool           `json:"enabled"`
@@ -79,6 +80,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 			Name:         body.Name,
 			Provider:     body.Provider,
 			Mode:         body.Mode,
+			Handler:      body.Handler,
 			ConnectionID: body.ConnectionID,
 			Config:       body.Config,
 			Enabled:      body.Enabled,
@@ -102,6 +104,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 		}
 		var body struct {
 			Name         *string         `json:"name"`
+			Handler      *string         `json:"handler"`
 			ConnectionID *string         `json:"connection_id"`
 			Config       json.RawMessage `json:"config"`
 			Enabled      *bool           `json:"enabled"`
@@ -112,6 +115,7 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 		}
 		tr, err := d.Trigger.Update(c.Request.Context(), actorOf(p), c.Param("id"), triggersvc.UpdateRequest{
 			Name:         body.Name,
+			Handler:      body.Handler,
 			ConnectionID: body.ConnectionID,
 			Config:       body.Config,
 			Enabled:      body.Enabled,
@@ -158,8 +162,8 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 		rawJSON{http.StatusOK, map[string]any{"deliveries": rows}}.write(c.Writer)
 	})
 
-	// Public signed webhook ingress (authenticated by per-trigger HMAC signature).
-	r.POST("/api/v1/triggers/webhooks/:id", func(c *gin.Context) {
+	// Public signed webhook ingress (POST + GET for verification challenges).
+	webhookHandler := func(c *gin.Context) {
 		if d.Trigger == nil {
 			writeErr(c.Writer, http.StatusServiceUnavailable, types.ErrCodeInternal, "triggers unavailable")
 			return
@@ -178,6 +182,16 @@ func (d Deps) registerTriggerRoutes(r *gin.Engine) {
 			fail(err).write(c.Writer)
 			return
 		}
+		if len(res.ChallengeBody) > 0 {
+			ct := res.ChallengeContentType
+			if ct == "" {
+				ct = "application/json"
+			}
+			c.Data(http.StatusOK, ct, res.ChallengeBody)
+			return
+		}
 		rawJSON{http.StatusOK, res}.write(c.Writer)
-	})
+	}
+	r.POST("/api/v1/triggers/webhooks/:id", webhookHandler)
+	r.GET("/api/v1/triggers/webhooks/:id", webhookHandler)
 }

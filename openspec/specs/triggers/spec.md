@@ -31,3 +31,15 @@ The system SHALL allow workspace editors to register named triggers on an applic
 - **GIVEN** a valid GitHub `issues` webhook already dispatched with `X-GitHub-Delivery: del-1`
 - **WHEN** the same delivery is posted again
 - **THEN** the response reports `deduplicated` and the application is not invoked a second time
+
+### Requirement: Multiple triggers on one application route to named handlers
+
+Each trigger SHALL optionally specify a top-level `handler` function name (default `main`) so one application can bind multiple providers (such as GitHub and Feishu) to separate handlers. Webhook ingress SHALL accept both `POST` and `GET` and return adapter-defined synchronous challenge responses (such as Feishu `url_verification`) without invoking the application.
+
+#### Scenario: Feishu challenge and named handler dispatch
+
+- **GIVEN** an application with a Feishu trigger bound to handler `on_feishu`
+- **WHEN** Feishu posts a `url_verification` challenge with the trigger's verification token
+- **THEN** the endpoint returns `{"challenge":"..."}` synchronously without invoking the application
+- **WHEN** Feishu posts a matching `im.message.receive_v1` event
+- **THEN** the live release is invoked at entry `on_feishu` and duplicate `event_id` deliveries are deduplicated

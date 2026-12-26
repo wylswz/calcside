@@ -19,6 +19,7 @@ type applicationTriggerRow struct {
 	Name            string    `gorm:"column:name;not null"`
 	Provider        string    `gorm:"column:provider;not null"`
 	Mode            string    `gorm:"column:mode;not null"`
+	Handler         string    `gorm:"column:handler;not null"`
 	ConnectionID    string    `gorm:"column:connection_id;not null"`
 	Config          string    `gorm:"column:config;not null"`
 	EncryptedSecret []byte    `gorm:"column:encrypted_secret"`
@@ -47,6 +48,7 @@ func (r applicationTriggerRow) toModel() *store.ApplicationTrigger {
 		Name:            r.Name,
 		Provider:        r.Provider,
 		Mode:            r.Mode,
+		Handler:         r.Handler,
 		ConnectionID:    r.ConnectionID,
 		Config:          cfg,
 		EncryptedSecret: enc,
@@ -99,6 +101,9 @@ func (d *sqlDB) CreateApplicationTrigger(ctx context.Context, t *store.Applicati
 		if t.Mode == "" {
 			t.Mode = "webhook"
 		}
+		if t.Handler == "" {
+			t.Handler = "main"
+		}
 		if len(t.Config) == 0 {
 			t.Config = json.RawMessage(`{}`)
 		}
@@ -112,6 +117,7 @@ func (d *sqlDB) CreateApplicationTrigger(ctx context.Context, t *store.Applicati
 			Name:            t.Name,
 			Provider:        t.Provider,
 			Mode:            t.Mode,
+			Handler:         t.Handler,
 			ConnectionID:    t.ConnectionID,
 			Config:          string(t.Config),
 			EncryptedSecret: append([]byte(nil), t.EncryptedSecret...),
@@ -173,6 +179,7 @@ func (d *sqlDB) UpdateApplicationTrigger(ctx context.Context, t *store.Applicati
 			Where("id = ? AND workspace_id = ?", t.ID, ws).
 			Updates(map[string]any{
 				"name":             t.Name,
+				"handler":          t.Handler,
 				"connection_id":    t.ConnectionID,
 				"config":           string(t.Config),
 				"encrypted_secret": append([]byte(nil), t.EncryptedSecret...),

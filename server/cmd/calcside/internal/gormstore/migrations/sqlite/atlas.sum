@@ -1,4 +1,4 @@
-h1:E1FaoFQJmE7rvJFJjLJGDzz1C6dUAQN/g/LtFVVVtwM=
+h1:HKh+HOb2vwBRldZ+493FafQ3UlvnfERNOmuAhv4ER3A=
 20261024133846_baseline.sql h1:WAcE961iBBEb2148LWqeBhV2SkveXnny/cb8jgtbAs8=
 20261027160000_serving_foundation.sql h1:DBffJjTRMQW6+P/bkN6ZlVWy71r8zbE3rTTJUrwJ8jc=
 20261028090000_applications.sql h1:0GJ3chB6Q1XIDXi8nLK/g43Kk34wS/T/ybVA6xS9Cts=
@@ -24,3 +24,4 @@ h1:E1FaoFQJmE7rvJFJjLJGDzz1C6dUAQN/g/LtFVVVtwM=
 20261205114650_code_test_cases.sql h1:YeVjhi4M1RDlmWwBwGviT96bEeqnu+pUTm5Y8LrJQYc=
 20261226021814_extension_connections.sql h1:BY0Gob+XWFDUVJ1fypTTRWd9hvdYUnNifojrM3X7QDk=
 20261226023338_application_triggers.sql h1:4zpTLiJv4wHRb30MKzKjJx76MSIMCJwnrOEroqhZpRs=
+20261226035046_trigger_handler.sql h1:WDQH4PFrFhrUESW5/4Waz3T58oKZo8YYAZ19CrY6wYI=

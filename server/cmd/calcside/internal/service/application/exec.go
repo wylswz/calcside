@@ -287,7 +287,14 @@ func (s *Service) Test(ctx context.Context, a service.Actor, id string, version 
 
 // Invoke runs the published application against its fenced live replica.
 func (s *Service) Invoke(ctx context.Context, a service.Actor, id string, input json.RawMessage) (*RunView, error) {
-	return s.InvokeWithCredentials(ctx, a, id, input, nil)
+	return s.invokeWithOptions(ctx, a, id, "", input, nil)
+}
+
+// InvokeEntry invokes a named top-level handler (e.g. a trigger handler
+// such as on_github or on_feishu) on the application's live release.
+// Empty or "main" invokes main(input) with full input/output schemas.
+func (s *Service) InvokeEntry(ctx context.Context, a service.Actor, id, entry string, input json.RawMessage) (*RunView, error) {
+	return s.invokeWithOptions(ctx, a, id, entry, input, nil)
 }
 
 // InvokeWithCredentials runs the published application with optional
@@ -295,6 +302,10 @@ func (s *Service) Invoke(ctx context.Context, a service.Actor, id string, input 
 // credential_mode "caller" or "workspace_or_caller"). Caller credentials
 // are validated before worker dispatch and never persisted.
 func (s *Service) InvokeWithCredentials(ctx context.Context, a service.Actor, id string, input json.RawMessage, creds CallerCredentials) (*RunView, error) {
+	return s.invokeWithOptions(ctx, a, id, "", input, creds)
+}
+
+func (s *Service) invokeWithOptions(ctx context.Context, a service.Actor, id, entry string, input json.RawMessage, creds CallerCredentials) (*RunView, error) {
 	app, err := s.o.Access.Application(ctx, a, id, access.Run)
 	if err != nil {
 		return nil, err
@@ -332,7 +343,7 @@ func (s *Service) InvokeWithCredentials(ctx context.Context, a service.Actor, id
 		InstanceID: rep.ID, Owner: owner,
 		Actor:     runtime.Owner{UserID: a.UserID, Email: a.Email},
 		ReleaseID: rep.ReleaseID, Generation: rep.Generation, Epoch: rep.Epoch,
-		InvokeID: invokeID, Input: input,
+		InvokeID: invokeID, Input: input, Entry: entry,
 		RunID: runID, Step: 0, Interrupts: slots,
 		Secrets: ephemeralSecrets,
 	})

@@ -21,12 +21,14 @@ import (
 )
 
 type fakeInvoker struct {
-	calls int
-	last  json.RawMessage
+	calls     int
+	lastEntry string
+	last      json.RawMessage
 }
 
-func (f *fakeInvoker) Invoke(_ context.Context, _ service.Actor, _ string, input json.RawMessage) (*application.RunView, error) {
+func (f *fakeInvoker) InvokeEntry(_ context.Context, _ service.Actor, _, entry string, input json.RawMessage) (*application.RunView, error) {
 	f.calls++
+	f.lastEntry = entry
 	f.last = append(json.RawMessage(nil), input...)
 	return &application.RunView{RunID: "run_trg_1", RunStatus: "succeeded"}, nil
 }
@@ -129,5 +131,45 @@ func TestGitHubWebhookTriggerEndToEnd(t *testing.T) {
 	dels, err := svc.ListDeliveries(ctx, actor, created.Trigger.ID, 20)
 	if err != nil || len(dels) != 2 {
 		t.Fatalf("deliveries: len=%d err=%v", len(dels), err)
+	}
+
+	// 7. Second trigger on the SAME application: Feishu -> named handler on_feishu.
+	feishuTrig, err := svc.Create(ctx, actor, app.ID, "https://calcside.example", CreateRequest{
+		Name:     "feishu-im",
+		Provider: "feishu",
+		Mode:     ModeWebhook,
+		Handler:  "on_feishu",
+		Config:   json.RawMessage(`{"events":["im.message.receive_v1"]}`),
+	})
+	if err != nil {
+		t.Fatalf("create feishu trigger: %v", err)
+	}
+	// Feishu url_verification challenge returns exact {"challenge":...} synchronously without invoking.
+	challengeBody, _ := json.Marshal(map[string]any{
+		"type":      "url_verification",
+		"token":     feishuTrig.WebhookSecret,
+		"challenge": "ch_xyz_123",
+	})
+	chRes, err := svc.HandleWebhook(ctx, feishuTrig.Trigger.ID, http.Header{}, challengeBody)
+	if err != nil || !chRes.Ping || string(chRes.ChallengeBody) != `{"challenge":"ch_xyz_123"}` || inv.calls != 1 {
+		t.Fatalf("feishu challenge: res=%+v body=%s err=%v calls=%d", chRes, chRes.ChallengeBody, err, inv.calls)
+	}
+	// Feishu v2.0 event dispatches to named handler "on_feishu" and deduplicates by header.event_id.
+	feishuEvBody, _ := json.Marshal(map[string]any{
+		"schema": "2.0",
+		"header": map[string]any{
+			"event_id":   "ev_feishu_1",
+			"event_type": "im.message.receive_v1",
+			"token":      feishuTrig.WebhookSecret,
+		},
+		"event": map[string]any{"message": map[string]any{"text": "hello"}},
+	})
+	fRes, err := svc.HandleWebhook(ctx, feishuTrig.Trigger.ID, http.Header{}, feishuEvBody)
+	if err != nil || fRes.Status != "dispatched" || fRes.Handler != "on_feishu" || inv.lastEntry != "on_feishu" || inv.calls != 2 {
+		t.Fatalf("feishu dispatch: res=%+v lastEntry=%q err=%v calls=%d", fRes, inv.lastEntry, err, inv.calls)
+	}
+	fDup, err := svc.HandleWebhook(ctx, feishuTrig.Trigger.ID, http.Header{}, feishuEvBody)
+	if err != nil || fDup.Status != "deduplicated" || inv.calls != 2 {
+		t.Fatalf("feishu dedup: res=%+v err=%v calls=%d", fDup, err, inv.calls)
 	}
 }

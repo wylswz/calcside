@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -30,20 +31,22 @@ const (
 )
 
 // Invoker dispatches a normalized trigger payload to an application's
-// live release (satisfied by *application.Service).
+// live release at the specified handler entry (satisfied by *application.Service).
 type Invoker interface {
-	Invoke(ctx context.Context, a service.Actor, id string, input json.RawMessage) (*application.RunView, error)
+	InvokeEntry(ctx context.Context, a service.Actor, id, entry string, input json.RawMessage) (*application.RunView, error)
 }
 
 // WebhookEvent is the platform-neutral normalized result of verifying
 // one inbound webhook request.
 type WebhookEvent struct {
-	DeliveryID string
-	EventType  string
-	Action     string
-	Ping       bool
-	Matched    bool
-	Payload    json.RawMessage
+	DeliveryID           string
+	EventType            string
+	Action               string
+	Ping                 bool
+	Matched              bool
+	Payload              json.RawMessage
+	ChallengeBody        []byte
+	ChallengeContentType string
 }
 
 // Adapter is the platform-neutral contract every trigger provider
@@ -73,6 +76,7 @@ func New(st store.Store, ac *access.Checker, cipher *vaultcipher.Cipher, invoker
 		now:      time.Now,
 	}
 	s.RegisterAdapter(&githubAdapter{})
+	s.RegisterAdapter(&feishuAdapter{})
 	s.RegisterAdapter(&genericWebhookAdapter{})
 	return s
 }
@@ -85,6 +89,7 @@ type CreateRequest struct {
 	Name         string
 	Provider     string
 	Mode         string
+	Handler      string
 	ConnectionID string
 	Config       json.RawMessage
 	Enabled      *bool
@@ -98,16 +103,33 @@ type CreateResult struct {
 
 type UpdateRequest struct {
 	Name         *string
+	Handler      *string
 	ConnectionID *string
 	Config       json.RawMessage
 	Enabled      *bool
 }
 
 type WebhookResult struct {
-	Status     string `json:"status"`
-	Ping       bool   `json:"ping,omitempty"`
-	DeliveryID string `json:"delivery_id,omitempty"`
-	RunID      string `json:"run_id,omitempty"`
+	Status               string `json:"status"`
+	Ping                 bool   `json:"ping,omitempty"`
+	DeliveryID           string `json:"delivery_id,omitempty"`
+	RunID                string `json:"run_id,omitempty"`
+	Handler              string `json:"handler,omitempty"`
+	ChallengeBody        []byte `json:"-"`
+	ChallengeContentType string `json:"-"`
+}
+
+var handlerNameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
+
+func normalizeHandler(h string) (string, error) {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return "main", nil
+	}
+	if !handlerNameRe.MatchString(h) {
+		return "", service.BadRequest("handler must be a public top-level function name ([a-zA-Z][a-zA-Z0-9_]{0,63})")
+	}
+	return h, nil
 }
 
 func triggerAAD(wsID, id string) string { return wsID + "/trigger/" + id }
@@ -155,6 +177,10 @@ func (s *Service) Create(ctx context.Context, a service.Actor, appID, publicOrig
 	if mode != ModeWebhook && mode != ModeSubscription {
 		return nil, service.BadRequest("trigger mode must be webhook or subscription")
 	}
+	handler, err := normalizeHandler(req.Handler)
+	if err != nil {
+		return nil, err
+	}
 	cfg := req.Config
 	if len(cfg) == 0 || string(cfg) == "null" {
 		cfg = json.RawMessage(`{}`)
@@ -191,6 +217,7 @@ func (s *Service) Create(ctx context.Context, a service.Actor, appID, publicOrig
 		Name:            req.Name,
 		Provider:        provider,
 		Mode:            mode,
+		Handler:         handler,
 		ConnectionID:    req.ConnectionID,
 		Config:          cfg,
 		EncryptedSecret: encSecret,
@@ -223,6 +250,13 @@ func (s *Service) Update(ctx context.Context, a service.Actor, triggerID string,
 			return nil, service.BadRequest("trigger name must match [A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 		}
 		tr.Name = *req.Name
+	}
+	if req.Handler != nil {
+		h, err := normalizeHandler(*req.Handler)
+		if err != nil {
+			return nil, err
+		}
+		tr.Handler = h
 	}
 	if req.ConnectionID != nil {
 		tr.ConnectionID = *req.ConnectionID
@@ -306,7 +340,13 @@ func (s *Service) HandleWebhook(ctx context.Context, triggerID string, headers h
 		return nil, service.Errf(types.ErrCodeUnauthorized, "%s", err.Error())
 	}
 	if ev.Ping {
-		return &WebhookResult{Status: "ok", Ping: true, DeliveryID: ev.DeliveryID}, nil
+		return &WebhookResult{
+			Status:               "ok",
+			Ping:                 true,
+			DeliveryID:           ev.DeliveryID,
+			ChallengeBody:        ev.ChallengeBody,
+			ChallengeContentType: ev.ChallengeContentType,
+		}, nil
 	}
 	if !tr.Enabled {
 		return &WebhookResult{Status: "disabled", DeliveryID: ev.DeliveryID}, nil
@@ -351,17 +391,25 @@ func (s *Service) HandleWebhook(ctx context.Context, triggerID string, headers h
 		return nil, service.Internal(err)
 	}
 
-	// Dispatch as the trigger owner in the trigger's workspace against the live release.
+	// Dispatch as the trigger owner in the trigger's workspace against the live release's bound handler.
+	handler := tr.Handler
+	if handler == "" {
+		handler = "main"
+	}
+	entry := ""
+	if handler != "main" {
+		entry = handler
+	}
 	actor := service.Actor{UserID: tr.UserID, WorkspaceID: tr.WorkspaceID, Kind: types.AuthSession}
-	rv, invErr := s.invoker.Invoke(ctx, actor, tr.ApplicationID, envelope)
+	rv, invErr := s.invoker.InvokeEntry(ctx, actor, tr.ApplicationID, entry, envelope)
 	if invErr != nil {
 		_ = s.st.UpdateTriggerDelivery(ctx, rec.ID, "failed", "", invErr.Error())
-		return &WebhookResult{Status: "failed", DeliveryID: delID}, invErr
+		return &WebhookResult{Status: "failed", DeliveryID: delID, Handler: handler}, invErr
 	}
 	runID := ""
 	if rv != nil {
 		runID = rv.RunID
 	}
 	_ = s.st.UpdateTriggerDelivery(ctx, rec.ID, "dispatched", runID, "")
-	return &WebhookResult{Status: "dispatched", DeliveryID: delID, RunID: runID}, nil
+	return &WebhookResult{Status: "dispatched", DeliveryID: delID, RunID: runID, Handler: handler}, nil
 }
