@@ -7,12 +7,17 @@ import (
 	"regexp"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
 	runsvc "calcside/cmd/calcside/internal/service/run"
 	"calcside/cmd/calcside/internal/service/sandbox"
 	"calcside/internal/runtime"
 	"calcside/internal/store"
+	"calcside/internal/telemetry"
 	"calcside/internal/types"
 )
 
@@ -306,10 +311,29 @@ func (s *Service) InvokeWithCredentials(ctx context.Context, a service.Actor, id
 }
 
 func (s *Service) invokeWithOptions(ctx context.Context, a service.Actor, id, entry string, input json.RawMessage, creds CallerCredentials) (*RunView, error) {
+	startedAt := time.Now()
+	effEntry := entry
+	if effEntry == "" {
+		effEntry = "main"
+	}
+	ctx, span := telemetry.Tracer().Start(ctx, "calcside.application.invoke",
+		trace.WithAttributes(
+			attribute.String("calcside.application.id", id),
+			attribute.String("calcside.application.entry", effEntry),
+		),
+	)
+	defer span.End()
+
 	app, err := s.o.Access.Application(ctx, a, id, access.Run)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	span.SetAttributes(
+		attribute.String("calcside.workspace.id", app.WorkspaceID),
+		attribute.String("calcside.application.name", app.Name),
+	)
 	rep, pin, err := s.readyReplica(ctx, app)
 	if err != nil {
 		return nil, err
@@ -353,19 +377,52 @@ func (s *Service) invokeWithOptions(ctx context.Context, a service.Actor, id, en
 	if st != nil {
 		oc, cerr := s.completeRun(ctx, st, invokeID, out, err)
 		if cerr != nil {
+			span.RecordError(cerr)
+			span.SetStatus(codes.Error, cerr.Error())
+			telemetry.RecordAppInvoke(ctx, telemetry.AppInvokeMetric{
+				WorkspaceID: app.WorkspaceID, AppID: app.ID, Entry: effEntry,
+				RunID: runID, Status: "error", DurationMs: time.Since(startedAt).Milliseconds(),
+			})
 			return nil, cerr
 		}
 		var res runtime.ProgramResult
 		if out != nil {
 			res = out.Result
 		}
-		return runView(oc, res), nil
+		rv := runView(oc, res)
+		span.SetAttributes(
+			attribute.String("calcside.run.id", rv.RunID),
+			attribute.String("calcside.run.status", string(rv.RunStatus)),
+		)
+		if res.Error != nil {
+			span.SetStatus(codes.Error, res.Error.Message)
+		}
+		telemetry.RecordAppInvoke(ctx, telemetry.AppInvokeMetric{
+			WorkspaceID: app.WorkspaceID, AppID: app.ID, Entry: effEntry,
+			RunID: rv.RunID, Status: string(rv.RunStatus), DurationMs: time.Since(startedAt).Milliseconds(),
+		})
+		return rv, nil
 	}
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		telemetry.RecordAppInvoke(ctx, telemetry.AppInvokeMetric{
+			WorkspaceID: app.WorkspaceID, AppID: app.ID, Entry: effEntry,
+			Status: "error", DurationMs: time.Since(startedAt).Milliseconds(),
+		})
 		return nil, fail(err)
 	}
 	if out == nil {
 		return nil, fail(errNilResult)
 	}
+	stLabel := "succeeded"
+	if out.Result.Error != nil {
+		stLabel = "failed"
+		span.SetStatus(codes.Error, out.Result.Error.Message)
+	}
+	telemetry.RecordAppInvoke(ctx, telemetry.AppInvokeMetric{
+		WorkspaceID: app.WorkspaceID, AppID: app.ID, Entry: effEntry,
+		Status: stLabel, DurationMs: time.Since(startedAt).Milliseconds(),
+	})
 	return runView(nil, out.Result), nil
 }

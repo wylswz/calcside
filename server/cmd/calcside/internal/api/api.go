@@ -17,6 +17,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"calcside/cmd/calcside/internal/api/dto"
 	"calcside/cmd/calcside/internal/api/gen"
@@ -39,6 +44,7 @@ import (
 	"calcside/cmd/calcside/internal/service/vault"
 	workspacesvc "calcside/cmd/calcside/internal/service/workspace"
 	"calcside/internal/store"
+	"calcside/internal/telemetry"
 	"calcside/internal/types"
 )
 
@@ -85,14 +91,37 @@ func writeErr(w http.ResponseWriter, status int, code types.APIErrorCode, msg st
 	writeJSON(w, status, dto.ErrorEnvelope{Error: dto.APIError{Code: code, Message: msg}})
 }
 
-// requestLogger is a slog-based access log (replaces gin's default
-// stdout logger).
+// requestLogger is a slog-based access log + OpenTelemetry HTTP span
+// & metric middleware (extracts W3C traceparent/tracestate and logs
+// with trace correlation).
 func requestLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+		ctx := otel.GetTextMapPropagator().Extract(c.Request.Context(), propagation.HeaderCarrier(c.Request.Header))
+		route := c.FullPath()
+		spanName := c.Request.Method
+		if route != "" {
+			spanName += " " + route
+		}
+		ctx, span := telemetry.Tracer().Start(ctx, spanName,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(
+				attribute.String("http.request.method", c.Request.Method),
+				attribute.String("http.route", route),
+			),
+		)
+		defer span.End()
+		c.Request = c.Request.WithContext(ctx)
 		c.Next()
-		slog.Info("http", "method", c.Request.Method, "path", c.Request.URL.Path,
-			"status", c.Writer.Status(), "dur_ms", time.Since(start).Milliseconds())
+		status := c.Writer.Status()
+		durMs := time.Since(start).Milliseconds()
+		span.SetAttributes(attribute.Int("http.response.status_code", status))
+		if status >= 500 {
+			span.SetStatus(codes.Error, http.StatusText(status))
+		}
+		telemetry.RecordHTTPRequest(ctx, c.Request.Method, route, status, durMs)
+		slog.InfoContext(ctx, "http", "method", c.Request.Method, "path", c.Request.URL.Path,
+			"status", status, "dur_ms", durMs)
 	}
 }
 

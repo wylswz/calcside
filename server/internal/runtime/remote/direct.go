@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
 	"calcside/internal/runtime"
 	"calcside/internal/runtime/remote/gen"
 )
@@ -47,6 +50,10 @@ var _ runtime.ServingRuntime = (*Direct)(nil)
 func NewDirect(baseURL string, hc *http.Client, key []byte, callerNode string) (*Direct, error) {
 	cl, err := gen.NewClientWithResponses(baseURL,
 		gen.WithHTTPClient(hc),
+		gen.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+			otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(r.Header))
+			return nil
+		}),
 		gen.WithRequestEditorFn(SignEditor(key, callerNode, time.Now)))
 	if err != nil {
 		return nil, err

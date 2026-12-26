@@ -13,12 +13,17 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"calcside/cmd/calcside/internal/service"
 	"calcside/cmd/calcside/internal/service/access"
 	"calcside/internal/chart"
 	"calcside/internal/notebook"
 	"calcside/internal/runtime"
 	"calcside/internal/store"
+	"calcside/internal/telemetry"
 	"calcside/internal/types"
 )
 
@@ -1064,13 +1069,36 @@ func (s *Service) DeleteSection(ctx context.Context, a service.Actor, id, name s
 // as its own exec — then runs the section itself. Sectionless calls
 // are plain scratch execs, unchanged.
 func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code string, timeout time.Duration, sec *SectionInput) (*ExecOutcome, error) {
+	spanName := "calcside.notebook.exec_section"
+	targetName := ""
+	if sec != nil {
+		targetName = sec.Name
+	}
+	ctx, parentSpan := telemetry.Tracer().Start(ctx, spanName,
+		trace.WithAttributes(
+			attribute.String("calcside.instance.id", id),
+			attribute.String("calcside.section.name", targetName),
+		),
+	)
+	defer parentSpan.End()
+
 	if len(code) > MaxCodeBytes {
-		return nil, service.Errf(types.ErrCodeTooLarge, "code exceeds 256KB")
+		err := service.Errf(types.ErrCodeTooLarge, "code exceeds 256KB")
+		parentSpan.RecordError(err)
+		parentSpan.SetStatus(codes.Error, err.Error())
+		return nil, err
 	}
 	in, token, err := s.prepareRun(ctx, a, id)
 	if err != nil {
+		parentSpan.RecordError(err)
+		parentSpan.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	parentSpan.SetAttributes(
+		attribute.String("calcside.workspace.id", in.WorkspaceID),
+		attribute.Int64("calcside.notebook.revision", in.NotebookRev),
+		attribute.Int64("calcside.notebook.incarnation", in.Incarnation),
+	)
 	defer s.releaseOp(ctx, in.ID, token)
 	now := s.now().UTC()
 	deadline := renewal(in, now)
@@ -1135,9 +1163,25 @@ func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code str
 			switch pn.Action {
 			case notebook.ActionReuse:
 				upstream = append(upstream, RunSectionResult{Name: pn.Name, Status: "reused", Reason: pn.Reason})
+				parentSpan.AddEvent("section.reused", trace.WithAttributes(
+					attribute.String("calcside.section.name", pn.Name),
+					attribute.String("calcside.section.reason", pn.Reason),
+				))
+				telemetry.RecordSectionExec(ctx, telemetry.SectionMetric{
+					WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: pn.Name,
+					Via: "upstream", Status: "reused",
+				})
 				continue
 			case notebook.ActionSkip:
 				upstream = append(upstream, RunSectionResult{Name: pn.Name, Status: "skipped", Reason: pn.Reason, SkippedReason: pn.Reason})
+				parentSpan.AddEvent("section.skipped", trace.WithAttributes(
+					attribute.String("calcside.section.name", pn.Name),
+					attribute.String("calcside.section.reason", pn.Reason),
+				))
+				telemetry.RecordSectionExec(ctx, telemetry.SectionMetric{
+					WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: pn.Name,
+					Via: "upstream", Status: "skipped",
+				})
 				continue
 			}
 			uresp, uerr := s.execPlannedSection(ctx, in, a, stateByName[pn.Name].sec, token)
@@ -1170,9 +1214,23 @@ func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code str
 		}
 	}
 
-	resp, err := s.rt.Exec(ctx, &runtime.ExecRequest{
+	via := "scratch"
+	if secName != "" {
+		via = "exec_section"
+	}
+	execID := store.NewID(store.PrefixExecution)
+	execCtx, secSpan := telemetry.Tracer().Start(ctx, "calcside.section.exec",
+		trace.WithAttributes(
+			attribute.String("calcside.workspace.id", in.WorkspaceID),
+			attribute.String("calcside.instance.id", in.ID),
+			attribute.String("calcside.section.name", secName),
+			attribute.String("calcside.section.via", via),
+			attribute.String("calcside.section.exec_id", execID),
+		),
+	)
+	resp, err := s.rt.Exec(execCtx, &runtime.ExecRequest{
 		InstanceID: in.ID, Owner: runtime.Owner{UserID: in.UserID},
-		Actor: actorOwner(a), ExecID: store.NewID(store.PrefixExecution),
+		Actor: actorOwner(a), ExecID: execID,
 		Code: code, SourceName: secName,
 		TimeoutMs: timeout.Milliseconds(), RenewedExpiresAt: deadline,
 		Epoch: in.LeaseEpoch,
@@ -1181,13 +1239,46 @@ func (s *Service) ExecSection(ctx context.Context, a service.Actor, id, code str
 		s.audit.Record(resp.Audit)
 	}
 	if err != nil {
+		secSpan.RecordError(err)
+		secSpan.SetStatus(codes.Error, err.Error())
 		if errors.Is(err, runtime.ErrNotFound) {
+			telemetry.RecordSectionExec(execCtx, telemetry.SectionMetric{
+				WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: secName,
+				ExecID: execID, Via: via, Status: "restored",
+			})
+			secSpan.End()
 			return nil, s.lostAndRestore(ctx, a, in, token, now)
 		}
+		telemetry.RecordSectionExec(execCtx, telemetry.SectionMetric{
+			WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: secName,
+			ExecID: execID, Via: via, Status: "error", ErrorType: "runtime",
+		})
+		secSpan.End()
 		return nil, fail(err)
 	}
 	res := &resp.Result
 	sanitizeDisplays(res)
+	secStatus := "ok"
+	var errType string
+	if res.Error != nil {
+		secStatus = "error"
+		errType = string(res.Error.Type)
+		secSpan.SetStatus(codes.Error, res.Error.Message)
+	}
+	secSpan.SetAttributes(
+		attribute.String("calcside.section.status", secStatus),
+		attribute.String("calcside.section.error_type", errType),
+		attribute.Int64("calcside.section.duration_ms", res.DurationMs),
+		attribute.Int64("calcside.section.steps", int64(res.Steps)),
+		attribute.Int64("calcside.section.output_bytes", int64(len(res.Output))),
+		attribute.Int("calcside.section.effects_count", len(execEffects(resp.Audit))),
+	)
+	telemetry.RecordSectionExec(execCtx, telemetry.SectionMetric{
+		WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: secName,
+		ExecID: res.ExecID, Via: via, Status: secStatus, ErrorType: errType,
+		DurationMs: res.DurationMs, Steps: int64(res.Steps), OutputBytes: int64(len(res.Output)),
+	})
+	secSpan.End()
 	s.recordExecutionSection(ctx, in, a, code, res, secName, runSeq)
 
 	// Post-run bookkeeping under the lease.
@@ -1363,7 +1454,22 @@ func execEffects(batch runtime.AuditBatch) []string {
 // record, section stamp. The caller classifies runtime.ErrNotFound
 // (dead child); every other failure is already a typed service error.
 func (s *Service) execPlannedSection(ctx context.Context, in *store.Instance, a service.Actor, sec *store.NotebookSection, token string) (*runtime.ExecResponse, error) {
+	execID := store.NewID(store.PrefixExecution)
+	ctx, span := telemetry.Tracer().Start(ctx, "calcside.section.exec",
+		trace.WithAttributes(
+			attribute.String("calcside.workspace.id", in.WorkspaceID),
+			attribute.String("calcside.instance.id", in.ID),
+			attribute.String("calcside.section.name", sec.Name),
+			attribute.String("calcside.section.via", "upstream"),
+			attribute.String("calcside.section.rerun", sec.Rerun),
+			attribute.String("calcside.section.exec_id", execID),
+		),
+	)
+	defer span.End()
+
 	if ok, rerr := s.st.RefreshInstanceOp(ctx, in.ID, token, s.opLeaseTTL()); rerr != nil {
+		span.RecordError(rerr)
+		span.SetStatus(codes.Error, rerr.Error())
 		return nil, service.Internal(rerr)
 	} else if !ok {
 		return nil, s.leaseErr(ctx, in.ID)
@@ -1379,7 +1485,7 @@ func (s *Service) execPlannedSection(ctx context.Context, in *store.Instance, a 
 	deadline := renewal(in, now)
 	resp, err := s.rt.Exec(ctx, &runtime.ExecRequest{
 		InstanceID: in.ID, Owner: runtime.Owner{UserID: in.UserID},
-		Actor: actorOwner(a), ExecID: store.NewID(store.PrefixExecution),
+		Actor: actorOwner(a), ExecID: execID,
 		Code: sec.Code, SourceName: sec.Name,
 		TimeoutMs: 0, RenewedExpiresAt: deadline, Epoch: in.LeaseEpoch,
 	})
@@ -1387,6 +1493,16 @@ func (s *Service) execPlannedSection(ctx context.Context, in *store.Instance, a 
 		s.audit.Record(resp.Audit)
 	}
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		st := "error"
+		if errors.Is(err, runtime.ErrNotFound) {
+			st = "restored"
+		}
+		telemetry.RecordSectionExec(ctx, telemetry.SectionMetric{
+			WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: sec.Name,
+			ExecID: execID, Via: "upstream", Status: st, ErrorType: "runtime",
+		})
 		return resp, err
 	}
 	res := &resp.Result
@@ -1399,9 +1515,25 @@ func (s *Service) execPlannedSection(ctx context.Context, in *store.Instance, a 
 	in.LastActiveAt, in.ExpiresAt = now, deadline
 	s.recordExecutionSection(ctx, in, a, sec.Code, res, sec.Name, runSeq)
 	status := "ok"
+	var errType string
 	if res.Error != nil {
 		status = "error"
+		errType = string(res.Error.Type)
+		span.SetStatus(codes.Error, res.Error.Message)
 	}
+	span.SetAttributes(
+		attribute.String("calcside.section.status", status),
+		attribute.String("calcside.section.error_type", errType),
+		attribute.Int64("calcside.section.duration_ms", res.DurationMs),
+		attribute.Int64("calcside.section.steps", int64(res.Steps)),
+		attribute.Int64("calcside.section.output_bytes", int64(len(res.Output))),
+		attribute.Int("calcside.section.effects_count", len(execEffects(resp.Audit))),
+	)
+	telemetry.RecordSectionExec(ctx, telemetry.SectionMetric{
+		WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: sec.Name,
+		ExecID: res.ExecID, Via: "upstream", Status: status, ErrorType: errType,
+		DurationMs: res.DurationMs, Steps: int64(res.Steps), OutputBytes: int64(len(res.Output)),
+	})
 	if _, serr := s.st.StampSectionRun(ctx, in.ID, sec.Name, res.ExecID, status,
 		in.Incarnation, runSeq, now, execEffects(resp.Audit), res.Error == nil, sec.CodeSHA256, token); serr != nil {
 		if errors.Is(serr, store.ErrConflict) {
@@ -1469,10 +1601,26 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 	if dryRun {
 		return s.planRun(ctx, a, id, sel, revision)
 	}
+	ctx, runSpan := telemetry.Tracer().Start(ctx, "calcside.notebook.run_sections",
+		trace.WithAttributes(
+			attribute.String("calcside.instance.id", id),
+			attribute.Bool("calcside.notebook.select_all", sel.All),
+			attribute.Bool("calcside.notebook.select_stale", sel.Stale),
+		),
+	)
+	defer runSpan.End()
+
 	in, token, err := s.prepareRun(ctx, a, id)
 	if err != nil {
+		runSpan.RecordError(err)
+		runSpan.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	runSpan.SetAttributes(
+		attribute.String("calcside.workspace.id", in.WorkspaceID),
+		attribute.Int64("calcside.notebook.revision", in.NotebookRev),
+		attribute.Int64("calcside.notebook.incarnation", in.Incarnation),
+	)
 	defer s.releaseOp(ctx, in.ID, token)
 	if revision != nil && *revision != in.NotebookRev {
 		return nil, service.Conflict("notebook changed since your revision; reload and retry")
@@ -1490,6 +1638,7 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 	if len(plan.Blocked) > 0 {
 		return nil, graphBlockedErr(plan.Blocked, "")
 	}
+	runSpan.SetAttributes(attribute.Int("calcside.notebook.planned_count", len(plan.Nodes)))
 	report := &RunReport{
 		InstanceID: in.ID, Incarnation: in.Incarnation,
 		Revision: in.NotebookRev, Drift: in.Drift, Results: []RunSectionResult{},
@@ -1513,15 +1662,35 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 			row.Status = "skipped"
 			row.SkippedReason = pn.Reason
 			report.Results = append(report.Results, row)
+			runSpan.AddEvent("section.skipped", trace.WithAttributes(
+				attribute.String("calcside.section.name", pn.Name),
+				attribute.String("calcside.section.reason", pn.Reason),
+			))
+			telemetry.RecordSectionExec(ctx, telemetry.SectionMetric{
+				WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: pn.Name,
+				Via: "run_sections", Status: "skipped",
+			})
 			continue
 		case notebook.ActionReuse:
 			row.Status = "reused"
 			report.Results = append(report.Results, row)
+			runSpan.AddEvent("section.reused", trace.WithAttributes(
+				attribute.String("calcside.section.name", pn.Name),
+				attribute.String("calcside.section.reason", pn.Reason),
+			))
+			telemetry.RecordSectionExec(ctx, telemetry.SectionMetric{
+				WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: pn.Name,
+				Via: "run_sections", Status: "reused",
+			})
 			continue
 		}
 		if stopped {
 			row.Status = "not_run"
 			report.Results = append(report.Results, row)
+			telemetry.RecordSectionExec(ctx, telemetry.SectionMetric{
+				WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: pn.Name,
+				Via: "run_sections", Status: "not_run",
+			})
 			continue
 		}
 		st := stateByName[pn.Name]
@@ -1549,9 +1718,21 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 		// restoration must reuse the original expiry byte-for-byte.
 		// in.ExpiresAt stays untouched until then for the same reason.
 		execAt := lastActive
-		resp, err := s.rt.Exec(ctx, &runtime.ExecRequest{
+		execID := store.NewID(store.PrefixExecution)
+		secCtx, secSpan := telemetry.Tracer().Start(ctx, "calcside.section.exec",
+			trace.WithAttributes(
+				attribute.String("calcside.workspace.id", in.WorkspaceID),
+				attribute.String("calcside.instance.id", in.ID),
+				attribute.String("calcside.section.name", st.sec.Name),
+				attribute.String("calcside.section.via", "run_sections"),
+				attribute.String("calcside.section.reason", pn.Reason),
+				attribute.String("calcside.section.rerun", st.sec.Rerun),
+				attribute.String("calcside.section.exec_id", execID),
+			),
+		)
+		resp, err := s.rt.Exec(secCtx, &runtime.ExecRequest{
 			InstanceID: in.ID, Owner: runtime.Owner{UserID: in.UserID},
-			Actor: actorOwner(a), ExecID: store.NewID(store.PrefixExecution),
+			Actor: actorOwner(a), ExecID: execID,
 			Code: st.sec.Code, SourceName: st.sec.Name,
 			TimeoutMs: 0, RenewedExpiresAt: deadline, Epoch: in.LeaseEpoch,
 		})
@@ -1559,7 +1740,14 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 			s.audit.Record(resp.Audit)
 		}
 		if err != nil {
+			secSpan.RecordError(err)
+			secSpan.SetStatus(codes.Error, err.Error())
 			if errors.Is(err, runtime.ErrNotFound) {
+				telemetry.RecordSectionExec(secCtx, telemetry.SectionMetric{
+					WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: st.sec.Name,
+					ExecID: execID, Via: "run_sections", Status: "restored",
+				})
+				secSpan.End()
 				marked, merr := s.st.MarkInstanceLost(ctx, in.ID, token, execAt)
 				if merr != nil {
 					return nil, service.Internal(merr)
@@ -1594,11 +1782,17 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 				report.StoppedReason = "instance_restored"
 				report.Warnings = append(report.Warnings,
 					"instance was restored during the run: earlier sections executed in the previous runtime; do not blindly retry side effects")
+				runSpan.SetAttributes(attribute.Bool("calcside.notebook.restored", true))
 				stopped = true
 				row.Status = "not_run"
 				report.Results = append(report.Results, row)
 				continue
 			}
+			telemetry.RecordSectionExec(secCtx, telemetry.SectionMetric{
+				WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: st.sec.Name,
+				ExecID: execID, Via: "run_sections", Status: "error", ErrorType: "runtime",
+			})
+			secSpan.End()
 			return nil, fail(err)
 		}
 		res := &resp.Result
@@ -1607,22 +1801,40 @@ func (s *Service) RunSections(ctx context.Context, a service.Actor, id string, s
 		// Definitive response received: NOW persist the renewed TTL
 		// and heartbeat for this section.
 		if touched, terr := s.st.TouchInstanceLive(ctx, in.ID, token, lastActive, deadline, 0); terr != nil {
+			secSpan.End()
 			return nil, service.Internal(terr)
 		} else if !touched {
+			secSpan.End()
 			return nil, s.leaseErr(ctx, in.ID)
 		}
 		in.LastActiveAt, in.ExpiresAt = lastActive, deadline
 		s.recordExecutionSection(ctx, in, a, st.sec.Code, res, st.sec.Name, runSeq)
 		status := "ok"
-		var errMsg string
+		var errMsg, errType string
 		if res.Error != nil {
 			status = "error"
+			errType = string(res.Error.Type)
 			errMsg = res.Error.Message
 			if res.Error.Backtrace != "" {
 				errMsg += "\n" + res.Error.Backtrace
 			}
+			secSpan.SetStatus(codes.Error, res.Error.Message)
 		}
 		effects := execEffects(resp.Audit)
+		secSpan.SetAttributes(
+			attribute.String("calcside.section.status", status),
+			attribute.String("calcside.section.error_type", errType),
+			attribute.Int64("calcside.section.duration_ms", res.DurationMs),
+			attribute.Int64("calcside.section.steps", int64(res.Steps)),
+			attribute.Int64("calcside.section.output_bytes", int64(len(res.Output))),
+			attribute.Int("calcside.section.effects_count", len(effects)),
+		)
+		telemetry.RecordSectionExec(secCtx, telemetry.SectionMetric{
+			WorkspaceID: in.WorkspaceID, InstanceID: in.ID, Section: st.sec.Name,
+			ExecID: res.ExecID, Via: "run_sections", Status: status, ErrorType: errType,
+			DurationMs: res.DurationMs, Steps: int64(res.Steps), OutputBytes: int64(len(res.Output)),
+		})
+		secSpan.End()
 		if _, err := s.st.StampSectionRun(ctx, in.ID, st.sec.Name, res.ExecID, status,
 			in.Incarnation, runSeq, execAt, effects, res.Error == nil, st.sec.CodeSHA256, token); err != nil {
 			if errors.Is(err, store.ErrConflict) {
