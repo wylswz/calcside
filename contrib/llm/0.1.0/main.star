@@ -61,3 +61,32 @@ def choose(provider, instruction, options, model=None):
 
 def rank(provider, instruction, items, model=None):
     return rank_impl(structured, provider, instruction, items, model)
+
+
+def extension_tools(alias=None, ops=None):
+    out = []
+    if alias != None:
+        if alias not in extension_tool_schemas:
+            fail("llm: unknown extension alias " + str(alias))
+        aliases = [alias]
+    else:
+        aliases = sorted(extension_tool_schemas.keys())
+    for a in aliases:
+        for t in extension_tool_schemas[a]:
+            if ops != None and t["op"] not in ops and t["name"] not in ops:
+                continue
+            out.append({
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["parameters"],
+            })
+    return out
+
+
+def tool_result(tool_call_id, name, content):
+    return {
+        "role": "tool",
+        "tool_call_id": tool_call_id,
+        "name": name,
+        "content": content,
+    }

@@ -17,12 +17,67 @@ def _auth():
     return {"Authorization": "Bearer " + key}
 
 
+def _format_tools(tools):
+    out = []
+    for t in tools:
+        item = {
+            "type": "function",
+            "name": t["name"],
+            "description": t.get("description", ""),
+            "parameters": t.get("parameters", {"type": "object", "properties": {}}),
+        }
+        out.append(item)
+    return out
+
+
+def _format_tool_choice(tc):
+    if type(tc) == "dict" and "name" in tc:
+        return {"type": "function", "name": tc["name"]}
+    return tc
+
+
+def _format_input(messages):
+    out = []
+    for m in messages:
+        role = m.get("role", "user")
+        if role == "tool":
+            content = m.get("content", "")
+            if type(content) != "string":
+                content = json.encode(content)
+            out.append({
+                "type": "function_call_output",
+                "call_id": m.get("tool_call_id", ""),
+                "output": content,
+            })
+        elif role == "assistant" and m.get("tool_calls"):
+            txt = m.get("content", "")
+            if txt != "":
+                out.append({"role": "assistant", "content": txt})
+            for tc in m["tool_calls"]:
+                args = tc.get("arguments", {})
+                if type(args) != "string":
+                    args = json.encode(args)
+                out.append({
+                    "type": "function_call",
+                    "call_id": tc.get("id", ""),
+                    "name": tc["name"],
+                    "arguments": args,
+                })
+        else:
+            out.append(m)
+    return out
+
+
 def _options(options):
     out = {}
     if options != None:
         for k in options:
             if k == "max_tokens":
                 out["max_output_tokens"] = options[k]
+            elif k == "tools":
+                out["tools"] = _format_tools(options[k])
+            elif k == "tool_choice":
+                out["tool_choice"] = _format_tool_choice(options[k])
             else:
                 out[k] = options[k]
     return out
@@ -85,15 +140,33 @@ def _usage(d):
     }
 
 
+def _tool_calls(d):
+    calls = []
+    for item in d.get("output", []):
+        if item.get("type") != "function_call":
+            continue
+        raw_args = item.get("arguments", "{}")
+        args = json.decode(raw_args) if type(raw_args) == "string" else raw_args
+        calls.append({
+            "id": item.get("call_id") or item.get("id", ""),
+            "name": item.get("name", ""),
+            "arguments": args,
+        })
+    return calls
+
+
 def respond(messages, model, options=None):
-    body = {"model": model, "input": messages}
+    body = {"model": model, "input": _format_input(messages)}
     opts = _options(options)
     for k in opts:
         body[k] = opts[k]
     d = _post(body)
+    calls = _tool_calls(d)
+    fr = "tool_calls" if len(calls) > 0 else d.get("status", "")
     return {
         "text": _text(d),
-        "finish_reason": d.get("status", ""),
+        "tool_calls": calls,
+        "finish_reason": fr,
         "usage": _usage(d),
     }
 

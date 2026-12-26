@@ -9,12 +9,70 @@ def _err(r):
     fail("llm provider: status " + str(r["status"]) + ": " + body)
 
 
+def _format_tools(tools):
+    out = []
+    for t in tools:
+        out.append({
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t.get("description", ""),
+                "parameters": t.get("parameters", {"type": "object", "properties": {}}),
+            },
+        })
+    return out
+
+
+def _format_tool_choice(tc):
+    if type(tc) == "dict" and "name" in tc:
+        return {"type": "function", "function": {"name": tc["name"]}}
+    return tc
+
+
+def _format_messages(messages):
+    out = []
+    for m in messages:
+        role = m.get("role", "user")
+        if role == "tool":
+            content = m.get("content", "")
+            if type(content) != "string":
+                content = json.encode(content)
+            out.append({
+                "role": "tool",
+                "tool_call_id": m.get("tool_call_id", ""),
+                "content": content,
+            })
+        elif role == "assistant" and m.get("tool_calls"):
+            tcs = []
+            for tc in m["tool_calls"]:
+                args = tc.get("arguments", {})
+                if type(args) != "string":
+                    args = json.encode(args)
+                tcs.append({
+                    "id": tc.get("id", ""),
+                    "type": "function",
+                    "function": {"name": tc["name"], "arguments": args},
+                })
+            out.append({
+                "role": "assistant",
+                "content": m.get("content", "") or None,
+                "tool_calls": tcs,
+            })
+        else:
+            out.append(m)
+    return out
+
+
 def _options(options):
     out = {}
     if options != None:
         for k in options:
             if k == "max_output_tokens":
                 out["max_tokens"] = options[k]
+            elif k == "tools":
+                out["tools"] = _format_tools(options[k])
+            elif k == "tool_choice":
+                out["tool_choice"] = _format_tool_choice(options[k])
             else:
                 out[k] = options[k]
     return out
@@ -70,12 +128,25 @@ def _decode(text):
 
 
 def respond(messages, model, options=None):
-    d = _chat(messages, model, _options(options))
+    d = _chat(_format_messages(messages), model, _options(options))
     c = d["choices"][0]
+    msg = c["message"]
     u = d.get("usage", {})
+    calls = []
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function", {})
+        raw_args = fn.get("arguments", "{}")
+        args = json.decode(raw_args) if type(raw_args) == "string" else raw_args
+        calls.append({
+            "id": tc.get("id", ""),
+            "name": fn.get("name", ""),
+            "arguments": args,
+        })
+    fr = "tool_calls" if len(calls) > 0 else c.get("finish_reason", "")
     return {
-        "text": c["message"].get("content", ""),
-        "finish_reason": c.get("finish_reason", ""),
+        "text": msg.get("content") or "",
+        "tool_calls": calls,
+        "finish_reason": fr,
         "usage": {
             "input_tokens": u.get("prompt_tokens", 0),
             "output_tokens": u.get("completion_tokens", 0),
